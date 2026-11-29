@@ -121,9 +121,9 @@ Server Members and Message Content default **on**, Presence defaults **off**. Se
 
 | Intent | Env var | Modules that need it |
 |---|---|---|
-| Server Members | `INTENT_GUILD_MEMBERS` | logging, roles, verification, welcome, leveling, server-stats, invite-tracker |
+| Server Members | `INTENT_GUILD_MEMBERS` | logging, roles, verification, welcome, leveling, server-stats, invite-tracker, live-role |
 | Message Content | `INTENT_MESSAGE_CONTENT` | logging, autoresponder, counting, automod, starboard; the Quote board's `/quote save <message link>` (its "Save quote" menu works without) |
-| Presence | `INTENT_GUILD_PRESENCES` | live-role; the **Online members** counter of server-stats. Processed as it arrives, never stored |
+| Presence | `INTENT_GUILD_PRESENCES` | live-role (with Server Members); the **Online members** counter of server-stats. Processed as it arrives, never stored |
 
 Enable them on the Discord Developer Portal (**Bot → Privileged Gateway
 Intents**). If you don't want those modules, set the env var to `false` and Sylo

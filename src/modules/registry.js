@@ -358,7 +358,8 @@ export const MODULES = [
     description:
       'Give members a role while they stream (their Discord status shows "Streaming"), and optionally post a link to the stream.',
     icon: '🔴',
-    requiredIntents: ['GuildPresences'],
+    // Presence to see who streams; the member list so Discord's role data in the cache is current.
+    requiredIntents: ['GuildPresences', 'GuildMembers'],
     defaultEnabled: false,
     configurable: true,
     beta: true,

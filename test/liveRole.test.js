@@ -1,31 +1,43 @@
-// Live role end to end with fake Discord objects: the presence filter in front of the dispatch, the role
-// given and taken on presence updates (required role, opt-outs, bots), the "is live" post with its
-// cooldown, the reconcile pass and its cap, clearing the role, Sylo lacking Manage Roles or rank, and
-// Fluxer. Nothing about a presence may end up in the database.
+// Live role end to end with fake Discord objects that behave like discord.js's cache (helpers/liveWorld.js):
+// the presence filter and the real gateway listener, the role given and taken on presence updates (required
+// role, opt-outs, bots, members that arrive without roles), the "is live" post with its cooldown, the reconcile
+// pass with uncached holders, its caps and the safety stop, the queue, clearing an old role, creating the role,
+// Sylo lacking Manage Roles or rank, and Fluxer. Nothing about a presence may end up in the database.
+import './helpers/presenceIntentOn.js';
 import './helpers/tmpDb.js';
 import test, { afterEach, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { ActivityType } from 'discord.js';
+import { EventEmitter } from 'node:events';
+import { ActivityType, Events } from 'discord.js';
 import { runtime } from '../src/runtime.js';
 import { db } from '../src/db/index.js';
-import { setGuildModule } from '../src/db/modules.js';
+import { getGuildModule, setGuildModule } from '../src/db/modules.js';
 import { addLiveOptOut } from '../src/db/liveRole.js';
 import { dispatch } from '../src/modules/dispatch.js';
 import { getModule, missingIntents } from '../src/modules/registry.js';
+import { log } from '../src/lib/log.js';
 import {
+  LIVE_ROLE_NAME,
   MAX_CHANGES_PER_PASS,
+  MAX_REMOVALS,
   _setChangeGapMs,
-  clearLiveRole,
+  afterLiveRoleChange,
+  createLiveRole,
   liveMessage,
-  liveRoleInUse,
+  liveNowCount,
+  liveRoleInput,
+  liveRoleProblem,
   normaliseLiveRoleConfig,
+  queueClear,
   queueReconcile,
   reconcileGuild,
   resetLiveRole,
-  liveRoleProblem,
   streamingActivity,
   streamingChanged,
+  syncMember,
 } from '../src/modules/liveRole.js';
+import { moduleProblems } from '../src/web/lib/overviewAttention.js';
+import { register as registerModuleEvents } from '../src/bot/events/moduleEvents.js';
 import { liveWorld, playing, streaming } from './helpers/liveWorld.js';
 
 _setChangeGapMs(0);
@@ -35,23 +47,24 @@ afterEach(() => {
   runtime.clients.fluxer = null;
 });
 
-/** A world with the module on and a live role. */
+/** A world with the module on and a live role Sylo created. */
 async function setup({ requiredRole = false, announce = false, ...opts } = {}) {
   const w = liveWorld(opts);
-  const live = w.addRole('Live now', { position: 2 });
+  const live = w.addRole(LIVE_ROLE_NAME, { position: 2 });
   const streamer = requiredRole ? w.addRole('Streamer', { position: 3 }) : null;
-  const cfg = {
+  const cfg = normaliseLiveRoleConfig({
     roleId: live.id,
     requiredRoleId: streamer?.id ?? '',
     announceChannelId: announce ? w.channel.id : '',
-  };
+    createdRoleIds: [live.id],
+  });
   await setGuildModule(w.key, 'live-role', { enabled: true, config: cfg });
   return { ...w, live, streamer, cfg };
 }
 
 /** Send a presence update the way the gateway listener does (only the ones that pass the filter). */
-async function presenceUpdate(w, member, activities, { old } = {}) {
-  const before = old === undefined ? w.guild.presences.cache.get(member.id) : old;
+async function presenceUpdate(w, member, activities) {
+  const before = w.guild.presences.cache.get(member.id);
   const prev = before ? { ...before, activities: [...before.activities] } : null;
   const next = w.setPresence(member, { activities });
   if (!streamingChanged(prev, next)) return false;
@@ -59,24 +72,52 @@ async function presenceUpdate(w, member, activities, { old } = {}) {
   return true;
 }
 
-test('the module: Presence intent, Discord only, normalised config', () => {
+/** Capture log.warn lines while fn runs. */
+async function warnings(fn) {
+  const lines = [];
+  const orig = log.warn;
+  log.warn = (...args) => lines.push(args.join(' '));
+  try {
+    await fn();
+  } finally {
+    log.warn = orig;
+  }
+  return lines;
+}
+
+test('the module: Presence and Server Members, Discord only, normalised config', () => {
   const def = getModule('live-role');
-  assert.deepEqual(def.requiredIntents, ['GuildPresences']);
+  assert.deepEqual(def.requiredIntents, ['GuildPresences', 'GuildMembers']);
   assert.deepEqual(def.platforms, ['discord']);
   assert.equal(def.defaultEnabled, false);
+  assert.deepEqual(missingIntents(def), [], 'both on in this test');
   assert.deepEqual(normaliseLiveRoleConfig({ roleId: 'x', requiredRoleId: 5, announceChannelId: null }), {
     roleId: '',
     requiredRoleId: '',
     announceChannelId: '',
+    createdRoleIds: [],
+    paused: '',
+    pausedCount: 0,
   });
   const id = '100000000000000777';
-  assert.deepEqual(
-    normaliseLiveRoleConfig({ roleId: id, requiredRoleId: id }).requiredRoleId,
-    '',
-    'not itself'
-  );
-  // Off by default, so an upgrade never asks Discord for an intent the bot was not given.
-  assert.deepEqual(missingIntents(def), ['GuildPresences'], 'the intent is off by default');
+  assert.equal(normaliseLiveRoleConfig({ roleId: id, requiredRoleId: id }).requiredRoleId, '', 'not itself');
+});
+
+test('liveRoleInput keeps only a role Sylo created, takes the bot fields from what is stored, and resumes', () => {
+  const made = '100000000000000771';
+  const other = '100000000000000772';
+  const prev = { roleId: made, createdRoleIds: [made], paused: 'mass-removal', pausedCount: 40 };
+  const kept = liveRoleInput({ roleId: made, announceChannelId: '100000000000000773' }, prev);
+  assert.equal(kept.droppedRole, false);
+  assert.equal(kept.config.roleId, made);
+  assert.equal(kept.config.paused, '', 'a save resumes');
+  assert.deepEqual(kept.config.createdRoleIds, [made]);
+
+  const forged = liveRoleInput({ roleId: other, createdRoleIds: [other], paused: 'mass-removal' }, prev);
+  assert.equal(forged.droppedRole, true);
+  assert.equal(forged.config.roleId, '', 'a role Sylo did not make is dropped');
+  assert.deepEqual(forged.config.createdRoleIds, [made], 'the list never comes from the input');
+  assert.equal(liveRoleInput({ roleId: made }, {}).config.roleId, '', 'another server never made it');
 });
 
 test('streamingActivity and the filter in front of the dispatch', () => {
@@ -89,14 +130,31 @@ test('streamingActivity and the filter in front of the dispatch', () => {
   assert.equal(streamingChanged(on, off), true, 'a stream ends');
   assert.equal(streamingChanged(off, { activities: [] }), false, 'a game change is not passed on');
   assert.equal(streamingChanged(on, { activities: [streaming({ details: 'new title' })] }), false);
-  assert.equal(streamingChanged(null, off), true, 'the first presence of a member may carry an old role');
+  assert.equal(streamingChanged(null, off), false, 'a first presence that is not a stream goes nowhere');
+  assert.equal(streamingChanged(null, on), true);
 });
 
-test('a member who starts streaming gets the role, and loses it when they stop', async () => {
+test('the gateway listener hands only streams that start or end to the module', async () => {
+  const w = await setup();
+  const client = new EventEmitter();
+  registerModuleEvents(client);
+  const m = w.addMember('Ada', { presence: { activities: [playing()] } });
+  const old = w.guild.presences.cache.get(m.id);
+  client.emit(Events.PresenceUpdate, old, { ...old, activities: [playing(), playing()] });
+  await new Promise((r) => setTimeout(r, 30));
+  assert.equal(w.fetches.one, 0, 'a game change reaches no module');
+  const next = w.setPresence(m, { activities: [streaming()] });
+  client.emit(Events.PresenceUpdate, old, next);
+  for (let i = 0; i < 50 && !w.has(m, w.live); i += 1) await new Promise((r) => setTimeout(r, 10));
+  assert.ok(w.has(m, w.live));
+});
+
+test('a member who starts streaming gets the role, and loses it when they stop; the cache follows', async () => {
   const w = await setup();
   const m = w.addMember('Ada', { presence: { activities: [playing()] } });
   assert.equal(await presenceUpdate(w, m, [playing(), streaming()]), true);
-  assert.ok(m.roles.cache.has(w.live.id));
+  assert.ok(w.has(m, w.live));
+  assert.ok(m.roles.cache.has(w.live.id), 'the returned copy is written back to the cached member');
   assert.deepEqual(w.changes.at(-1), {
     userId: m.id,
     roleId: w.live.id,
@@ -104,9 +162,29 @@ test('a member who starts streaming gets the role, and loses it when they stop',
     reason: 'Live role: streaming',
   });
   assert.equal(await presenceUpdate(w, m, [playing()]), true);
+  assert.ok(!w.has(m, w.live));
   assert.ok(!m.roles.cache.has(w.live.id));
-  assert.equal(w.changes.at(-1).op, 'remove');
   assert.equal(w.posts.length, 0, 'no channel picked: no post');
+});
+
+test('a member that arrived with a presence (no roles cached) is read fresh, so the required role counts', async () => {
+  const w = await setup({ requiredRole: true });
+  const m = w.addMember('Bo', { roles: [w.streamer], placeholder: true, presence: { activities: [] } });
+  assert.ok(!m.roles.cache.has(w.streamer.id), 'the cache does not know the role');
+  await presenceUpdate(w, m, [streaming()]);
+  assert.ok(w.has(m, w.live));
+  assert.ok(w.fetches.one >= 1);
+  // A member Sylo had not cached at all is fetched too.
+  const n = w.addMember('Cy', { roles: [w.streamer], cached: false });
+  const presence = {
+    guild: w.guild,
+    userId: n.id,
+    member: null,
+    status: 'online',
+    activities: [streaming()],
+  };
+  await dispatch('presenceUpdate', w.key, { old: null, new: presence });
+  assert.ok(w.has(n, w.live));
 });
 
 test('nothing about the presence is written to the database', async () => {
@@ -142,6 +220,15 @@ test('the required role, opt-outs and bots', async () => {
   );
 });
 
+test('an opt-out made after a pass read the list still wins over an add', async () => {
+  const w = await setup();
+  const m = w.addMember('Ada', { presence: { activities: [streaming()] } });
+  await addLiveOptOut(w.key, m.id);
+  const r = await syncMember(w.guild, m, w.cfg, { activity: streaming(), optedOut: false });
+  assert.equal(r, null);
+  assert.ok(!w.has(m, w.live));
+});
+
 test('the "is live" post: plain text with the link, no pings, once per half hour', async () => {
   const w = await setup({ announce: true });
   const m = w.addMember('Ada *bold*', { presence: { activities: [] } });
@@ -153,10 +240,9 @@ test('the "is live" post: plain text with the link, no pings, once per half hour
     payload.content,
     /^🔴 \*\*Ada \\\*bold\\\*\*\* is live: Speedrun @everyone\nhttps:\/\/www\.twitch\.tv\/someone$/
   );
-  // The stream drops and comes back: the role follows, the post does not repeat.
   await presenceUpdate(w, m, []);
   await presenceUpdate(w, m, [streaming()]);
-  assert.ok(m.roles.cache.has(w.live.id));
+  assert.ok(w.has(m, w.live));
   assert.equal(w.posts.length, 1);
 });
 
@@ -176,14 +262,14 @@ test('a failing post or role change is logged, never thrown', async () => {
   w.channel.fail = true;
   const m = w.addMember('Ada', { presence: { activities: [] } });
   await presenceUpdate(w, m, [streaming()]);
-  assert.ok(m.roles.cache.has(w.live.id), 'the role is given even if the post fails');
+  assert.ok(w.has(m, w.live), 'the role is given even if the post fails');
   const n = w.addMember('Ned', { presence: { activities: [] } });
   n.failRoleChanges = true;
   await presenceUpdate(w, n, [streaming()]);
-  assert.ok(!n.roles.cache.has(w.live.id));
+  assert.ok(!w.has(n, w.live));
 });
 
-test('without Manage Roles, or with the role above Sylo, nothing is changed', async () => {
+test('without Manage Roles, with the role above Sylo, or with powerful permissions, nothing is given', async () => {
   const noPerm = await setup({ manageRoles: false });
   const a = noPerm.addMember('Ada', { presence: { activities: [] } });
   await presenceUpdate(noPerm, a, [streaming()]);
@@ -196,37 +282,97 @@ test('without Manage Roles, or with the role above Sylo, nothing is changed', as
   assert.equal(low.changes.length, 0);
   assert.equal(liveRoleProblem(low.guild, low.live), 'hierarchy');
   assert.equal(liveRoleProblem(low.guild, { ...low.live, managed: true }), 'managed');
+
+  const admin = await setup();
+  admin.live.permissions.bitfield = 8n; // Administrator, added by hand after Sylo made the role
+  const c = admin.addMember('Cy', { presence: { activities: [] } });
+  await presenceUpdate(admin, c, [streaming()]);
+  assert.equal(admin.changes.length, 0);
 });
 
-test('the module switched off: no role changes', async () => {
+test('the module switched off, or paused: no role changes', async () => {
   const w = await setup();
   await setGuildModule(w.key, 'live-role', { enabled: false });
   const m = w.addMember('Ada', { presence: { activities: [] } });
   await presenceUpdate(w, m, [streaming()]);
   assert.equal(w.changes.length, 0);
+
+  const p = await setup();
+  await setGuildModule(p.key, 'live-role', { config: { ...p.cfg, paused: 'mass-removal', pausedCount: 30 } });
+  const n = p.addMember('Bo', { presence: { activities: [] } });
+  await presenceUpdate(p, n, [streaming()]);
+  assert.equal(p.changes.length, 0);
+  assert.deepEqual(await reconcileGuild(p.guild, (await getGuildModule(p.key, 'live-role')).config), {
+    added: 0,
+    removed: 0,
+    skipped: 0,
+  });
 });
 
-test('reconcile: gives the role to streamers and takes it from everyone else who has it', async () => {
+test('reconcile: loads the member list, gives the role to streamers and takes it from uncached holders', async () => {
   const w = await setup();
   const streamer = w.addMember('Ada', { presence: { activities: [streaming()] } });
   const stale = w.addMember('Bob', { roles: [w.live], presence: { activities: [playing()] } });
-  const offline = w.addMember('Cy', { roles: [w.live] }); // no presence: offline
+  const offline = w.addMember('Cy', { roles: [w.live], cached: false }); // only the member list shows them
+  const ghost = w.addMember('Gus', { roles: [w.live], placeholder: true }); // cached without roles
   const optedOut = w.addMember('Di', { roles: [w.live], presence: { activities: [streaming()] } });
   const keeps = w.addMember('Ed', { roles: [w.live], presence: { activities: [streaming()] } });
   await addLiveOptOut(w.key, optedOut.id);
 
   const result = await reconcileGuild(w.guild, w.cfg);
-  assert.deepEqual(result, { added: 1, removed: 3, skipped: 0 });
-  assert.ok(streamer.roles.cache.has(w.live.id));
-  for (const m of [stale, offline, optedOut]) assert.ok(!m.roles.cache.has(w.live.id), m.displayName);
-  assert.ok(keeps.roles.cache.has(w.live.id));
-  assert.equal(w.fetches.all, 0, 'no member list fetch unless asked');
+  assert.deepEqual(result, { added: 1, removed: 4, skipped: 0 });
+  assert.ok(w.has(streamer, w.live));
+  for (const m of [stale, offline, ghost, optedOut]) assert.ok(!w.has(m, w.live), m.displayName);
+  assert.ok(w.has(keeps, w.live));
+  assert.equal(w.fetches.all, 1);
+  await reconcileGuild(w.guild, w.cfg);
+  assert.equal(w.fetches.all, 1, 'the member list is loaded once per sweep window');
 });
 
-test('reconcile loads the member list when asked (the Server Members intent is on)', async () => {
+test(`safety stop: a pass that would take the role from more than ${MAX_REMOVALS} members changes nothing`, async () => {
   const w = await setup();
-  await reconcileGuild(w.guild, w.cfg, { fetchMembers: true });
-  assert.equal(w.fetches.all, 1);
+  const holders = [];
+  for (let i = 0; i < MAX_REMOVALS + 5; i += 1) {
+    holders.push(w.addMember(`H${i}`, { roles: [w.live], cached: false })); // not in the cache at all
+  }
+  const streamer = w.addMember('Ada', { presence: { activities: [streaming()] } });
+  const lines = await warnings(async () => {
+    const result = await reconcileGuild(w.guild, w.cfg);
+    assert.equal(result.paused, true);
+  });
+  assert.equal(w.changes.length, 0, 'not one role was changed');
+  assert.ok(holders.every((m) => w.has(m, w.live)));
+  assert.ok(!w.has(streamer, w.live), 'not even the add');
+  assert.ok(
+    lines.some((l) => /paused in .* from 30 members/.test(l)),
+    lines.join('\n')
+  );
+  const stored = normaliseLiveRoleConfig((await getGuildModule(w.key, 'live-role')).config);
+  assert.equal(stored.paused, 'mass-removal');
+  assert.equal(stored.pausedCount, MAX_REMOVALS + 5);
+  assert.match(
+    moduleProblems('live-role', stored, w.guild)[0],
+    /^Paused: one check would have taken the live role from 30 members/
+  );
+
+  // A presence update does nothing while paused; switching off and on resumes (and the pass stops again).
+  await presenceUpdate(w, w.addMember('Zed', { presence: { activities: [] } }), [streaming()]);
+  assert.equal(w.changes.length, 0);
+  await setGuildModule(w.key, 'live-role', { enabled: false });
+  await afterLiveRoleChange(w.guild, { prevConfig: stored, prevEnabled: true }); // clears the role
+  await queueReconcile(w.guild);
+  assert.ok(
+    holders.every((m) => !w.has(m, w.live)),
+    'switching off takes the role off everyone'
+  );
+});
+
+test(`exactly ${MAX_REMOVALS} removals still go through, and adds never count`, async () => {
+  const w = await setup();
+  for (let i = 0; i < MAX_REMOVALS; i += 1) w.addMember(`H${i}`, { roles: [w.live] });
+  for (let i = 0; i < 30; i += 1) w.addMember(`S${i}`, { presence: { activities: [streaming()] } });
+  const result = await reconcileGuild(w.guild, w.cfg);
+  assert.deepEqual(result, { added: 30, removed: MAX_REMOVALS, skipped: 0 });
 });
 
 test('reconcile changes at most MAX_CHANGES_PER_PASS roles and leaves the rest for the next pass', async () => {
@@ -241,33 +387,81 @@ test('reconcile changes at most MAX_CHANGES_PER_PASS roles and leaves the rest f
   assert.deepEqual(second, { added: 3, removed: 0, skipped: 0 });
 });
 
-test('the reconcile queue: one pass per server, throttled unless forced, only while the module is on', async () => {
+test('the queue: throttled unless forced, only while the module is on; guildAvailable is not forced', async () => {
   const w = await setup();
-  w.addMember('Ada', { presence: { activities: [streaming()] } });
+  const a = w.addMember('Ada', { presence: { activities: [streaming()] } });
   await queueReconcile(w.guild);
-  assert.equal(w.changes.length, 1);
+  assert.ok(w.has(a, w.live));
   const later = w.addMember('Bob', { presence: { activities: [streaming()] } });
   await queueReconcile(w.guild);
-  assert.ok(!later.roles.cache.has(w.live.id), 'a second pass within minutes is skipped');
+  assert.ok(!w.has(later, w.live), 'a second pass within minutes is skipped');
+  await dispatch('guildAvailable', w.key, w.guild);
+  await queueReconcile(w.guild);
+  assert.ok(!w.has(later, w.live), 'a server becoming available does not force a pass');
   await queueReconcile(w.guild, { force: true });
-  assert.ok(later.roles.cache.has(w.live.id), 'a forced pass runs');
+  assert.ok(w.has(later, w.live), 'a forced pass runs');
   await setGuildModule(w.key, 'live-role', { enabled: false });
   w.addMember('Cy', { presence: { activities: [streaming()] } });
   await queueReconcile(w.guild, { force: true });
   assert.equal(w.changes.length, 2, 'off: no pass');
 });
 
-test('clearLiveRole takes the role off everyone; liveRoleInUse counts holders who are not streaming', async () => {
+test('the queue waits while a platform is still connecting', async () => {
+  const w = await setup();
+  const a = w.addMember('Ada', { presence: { activities: [streaming()] } });
+  w.client.isReady = () => false;
+  await queueReconcile(w.guild, { force: true });
+  assert.ok(!w.has(a, w.live));
+  w.client.isReady = () => true;
+  await queueReconcile(w.guild, { force: true });
+  assert.ok(w.has(a, w.live));
+});
+
+test('queueClear takes an old role off everyone, including members not in the cache', async () => {
+  const w = await setup();
+  const old = w.addRole('Old live', { position: 2 });
+  const a = w.addMember('Ada', { roles: [old], presence: { activities: [streaming()] } });
+  const b = w.addMember('Bob', { roles: [old], cached: false });
+  await queueClear(w.guild, old.id);
+  assert.ok(!w.has(a, old) && !w.has(b, old));
+});
+
+test('afterLiveRoleChange: a replaced role comes off, the new one goes to streamers', async () => {
+  const w = await setup();
+  const a = w.addMember('Ada', { roles: [w.live], presence: { activities: [streaming()] } });
+  const next = w.addRole(LIVE_ROLE_NAME, { position: 2 });
+  const cfg = { ...w.cfg, roleId: next.id, createdRoleIds: [w.live.id, next.id] };
+  await setGuildModule(w.key, 'live-role', { config: cfg });
+  await afterLiveRoleChange(w.guild, { prevConfig: w.cfg, prevEnabled: true });
+  await queueReconcile(w.guild);
+  assert.ok(!w.has(a, w.live), 'the old role came off');
+  assert.ok(w.has(a, next), 'the new one was given');
+});
+
+test('liveNowCount counts streaming members who hold the role', async () => {
   const w = await setup();
   w.addMember('Ada', { roles: [w.live], presence: { activities: [streaming()] } });
-  w.addMember('Bob', { roles: [w.live] });
-  assert.equal(liveRoleInUse(w.guild, w.live.id), 1);
-  const other = w.addRole('Members');
-  w.addMember('Cy', { roles: [other] });
-  assert.equal(liveRoleInUse(w.guild, other.id), 1);
-  assert.equal(liveRoleInUse(w.guild, '100000000000000001'), 0, 'an unknown role');
-  assert.equal(await clearLiveRole(w.guild, w.live.id), 2);
-  assert.equal(w.live.members.size, 0);
+  w.addMember('Bob', { roles: [w.live], presence: { activities: [] } });
+  w.addMember('Cy', { presence: { activities: [streaming()] } });
+  assert.equal(liveNowCount(w.guild, w.live.id), 1);
+});
+
+test('createLiveRole: a plain role just below Sylo, or a clear error', async () => {
+  const w = await setup({ botRank: 7 });
+  const made = await createLiveRole(w.guild);
+  assert.ok(made.role);
+  assert.deepEqual(w.created[0], {
+    name: LIVE_ROLE_NAME,
+    permissions: [],
+    mentionable: false,
+    hoist: false,
+    position: 6,
+    reason: 'Live role module',
+  });
+  w.guild.failCreate = true;
+  assert.match((await createLiveRole(w.guild)).error, /could not create the role/);
+  const noPerm = liveWorld({ manageRoles: false });
+  assert.match((await createLiveRole(noPerm.guild)).error, /Manage Roles/);
 });
 
 test('on Fluxer nothing happens', async () => {
@@ -276,21 +470,6 @@ test('on Fluxer nothing happens', async () => {
   await presenceUpdate(w, m, [streaming()]);
   assert.equal(w.changes.length, 0);
   assert.deepEqual(await reconcileGuild(w.guild, w.cfg), { added: 0, removed: 0, skipped: 0 });
-  assert.equal(await clearLiveRole(w.guild, w.live.id), 0);
-});
-
-test('a member Sylo does not have yet is fetched on their presence update', async () => {
-  const w = await setup();
-  const m = w.addMember('Ada', { cached: false });
-  const presence = {
-    guild: w.guild,
-    userId: m.id,
-    member: null,
-    status: 'online',
-    activities: [streaming()],
-  };
-  // The fetch finds them (the fake fetch only knows cached members, so add them now as Discord would).
-  w.guild.members.cache.set(m.id, m);
-  await dispatch('presenceUpdate', w.key, { old: null, new: presence });
-  assert.ok(m.roles.cache.has(w.live.id));
+  await queueClear(w.guild, w.live.id);
+  assert.equal(w.changes.length, 0);
 });

@@ -1,14 +1,36 @@
+import { useState } from 'react';
+import { useParams } from 'react-router-dom';
 import { useCmd } from '../platformContext.jsx';
 import PickerHealth from '../components/PickerHealth.jsx';
 import LoadError from '../components/LoadError.jsx';
 import SaveBar from '../components/SaveBar.jsx';
 import { useModuleForm } from '../components/useModuleForm.js';
+import { createLiveRole } from '../api.js';
+import { notify } from '../notify.js';
 
-// Live role (src/modules/liveRole.js): a role while a member streams, an optional required role, and an
-// optional channel for "X is live" posts. Discord only: on Fluxer the server answers `available: false`.
+const INTENT_NAMES = { GuildPresences: 'Presence', GuildMembers: 'Server Members' };
+
+// Live role (src/modules/liveRole.js): a role Sylo creates and gives while a member streams, an optional required
+// role, and an optional channel for "X is live" posts. Discord only: on Fluxer the server answers `available: false`.
 export default function LiveRole() {
   const cmd = useCmd();
-  const { data, form, setForm, status, error, dirty, saving, save, reset } = useModuleForm('live-role');
+  const { guildId } = useParams();
+  const { data, setData, form, setForm, status, error, dirty, saving, save, reset } = useModuleForm(
+    'live-role',
+    {
+      fromForm: (f) => ({
+        roleId: f.roleId,
+        requiredRoleId: f.requiredRoleId,
+        announceChannelId: f.announceChannelId,
+      }),
+      // The answer is the whole page (the role's name, a resumed pause): the form is rebuilt from it.
+      afterSave: (result) => {
+        setData(result);
+        return undefined;
+      },
+    }
+  );
+  const [creating, setCreating] = useState(false);
 
   if (status === 'error') return <LoadError error={error} what="Live role settings" />;
   if (status === 'loading') return <p className="v2-state">Loading…</p>;
@@ -27,35 +49,74 @@ export default function LiveRole() {
   const set = (patch) => setForm((f) => ({ ...f, ...patch }));
   const roles = data.roles ?? [];
   const channels = data.channels ?? [];
+  const role = data.role;
+  const missing = (data.missingIntents ?? []).map((i) => INTENT_NAMES[i] ?? i);
+
+  async function create() {
+    if (creating) return;
+    setCreating(true);
+    try {
+      setData(await createLiveRole(guildId));
+      notify('The live role was created.', 'info');
+    } catch (err) {
+      notify(err.message || 'Sylo could not create the role.');
+    } finally {
+      setCreating(false);
+    }
+  }
 
   return (
     <>
       <h1 className="v2-section-title">Live role</h1>
       <p className="v2-field-hint">
         While a member streams (Discord shows them as "Streaming", for example when they go live on Twitch or
-        YouTube with the account connected to Discord), Sylo gives them the role below, and takes it off when
+        YouTube with the account connected to Discord), Sylo gives them the live role, and takes it off when
         they stop. Sylo does not store what anyone streams or their status: only the list of members who opted
         out. Members opt out with <code>{cmd('/live optout')}</code> and back in with{' '}
         <code>{cmd('/live optin')}</code>.
       </p>
+      {missing.length ? (
+        <p className="v2-note v2-row-warn">
+          Needs the {missing.join(' and ')} intent{missing.length === 1 ? '' : 's'}. Until they are switched
+          on for the bot, Sylo does not touch the role.
+        </p>
+      ) : null}
+      {form.paused ? (
+        <p className="v2-note v2-row-warn">
+          Paused: one check would have taken the live role from {form.pausedCount} members at once, so Sylo
+          changed nothing. Check who has the role, then save the settings to resume.
+        </p>
+      ) : null}
 
       <form onSubmit={save} data-savebar>
         <div className="v2-field">
-          <label htmlFor="lr-role">Live role</label>
-          <select id="lr-role" value={form.roleId} onChange={(e) => set({ roleId: e.target.value })}>
-            <option value="">— pick a role —</option>
-            {roles.map((r) => (
-              <option key={r.id} value={r.id}>
-                @{r.name}
-              </option>
-            ))}
-          </select>
-          <PickerHealth kind="role" value={form.roleId} />
+          <strong className="v2-field-name">Live role</strong>
+          {role && !role.deleted ? (
+            <p data-testid="lr-role">
+              <strong>@{role.name}</strong>
+            </p>
+          ) : role?.deleted ? (
+            <p className="v2-row-warn" data-testid="lr-role">
+              The live role was deleted. The module is paused until you create a new one.
+            </p>
+          ) : (
+            <p data-testid="lr-role">No live role yet.</p>
+          )}
+          <PickerHealth kind="role" value={role && !role.deleted ? role.id : ''} />
+          <button
+            id="lr-create"
+            type="button"
+            className="v2-btn-ghost"
+            onClick={create}
+            disabled={creating || dirty}
+          >
+            {role && !role.deleted ? 'Create a new live role' : 'Create live role'}
+          </button>
           <p className="v2-field-hint">
-            Use a role only for this, for example a new role called "Live now": Sylo takes it off everyone who
-            is not streaming. A role other members already have is refused. Turn on "Display role members
-            separately" on the role to show who is live at the top of the member list. Sylo's highest role
-            must sit above this one, and it needs <strong>Manage Roles</strong>.
+            Sylo makes a plain role called "🔴 Live" (no permissions) just below its own highest role, and
+            only uses a role it made: anyone who has it and is not streaming loses it. A new role replaces the
+            old one, which comes off everyone. You can rename it, or turn on "Display role members
+            separately", in Discord. Sylo needs <strong>Manage Roles</strong>.
           </p>
         </div>
 

@@ -131,6 +131,7 @@ const FORMAT = {
     ...(isOn(l, 'Event pages') ? ['event pages'] : []),
   ],
   'live-role': (l) => [
+    ...(find(l, 'Paused') ? ['Paused'] : []),
     ...(isOn(l, 'Live role') ? [`${name(value(l, 'Live role'))} role`] : ['No role yet']),
     ...(num(l, 'Live now') ? [`${num(l, 'Live now')} live now`] : []),
     ...(isOn(l, 'Posts in') ? [`posts in ${value(l, 'Posts in')}`] : []),

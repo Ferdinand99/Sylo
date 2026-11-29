@@ -56,7 +56,14 @@ test('the admin of the server gets in, and a POST needs the CSRF token', async (
 
   const read = await b.get(url, { headers: { accept: 'application/json' } });
   assert.equal(read.status, 200);
-  assert.deepEqual((await read.json()).config, { roleId: '', requiredRoleId: '', announceChannelId: '' });
+  assert.deepEqual((await read.json()).config, {
+    roleId: '',
+    requiredRoleId: '',
+    announceChannelId: '',
+    createdRoleIds: [],
+    paused: '',
+    pausedCount: 0,
+  });
 
   assert.equal((await post({})).status, 403, 'no token');
   assert.equal((await post({ 'x-csrf-token': 'not-the-token' })).status, 403, 'wrong token');

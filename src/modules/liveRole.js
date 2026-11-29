@@ -3,45 +3,89 @@
 // they stop. Optionally Sylo posts "X is live" with the stream link in a channel.
 //
 // config shape (see normaliseLiveRoleConfig):
-//   { roleId,               // the role to give while streaming
+//   { roleId,               // the role to give while streaming; always one Sylo created (createLiveRole)
 //     requiredRoleId,       // optional: only members who already have this role are eligible
-//     announceChannelId }   // optional: post "X is live" with the link here ('' = no posts)
+//     announceChannelId,    // optional: post "X is live" with the link here ('' = no posts)
+//     createdRoleIds,       // kept by the bot: the roles Sylo created for this server (never from a form or a file)
+//     paused,               // kept by the bot: 'mass-removal' when a check stopped itself (see MAX_REMOVALS)
+//     pausedCount }         // how many members that check would have taken the role from
 //
 // No presence data is stored. The role itself is the state: a presence update that starts or ends a
-// stream adds or removes it, and a reconcile pass (shortly after start, when a server becomes
-// available again, every 30 minutes, and after the settings change) compares the role's holders with
-// the presences in Discord's cache. The only stored data is the list of members who opted out with
-// /live optout (src/db/liveRole.js).
+// stream adds or removes it, and a reconcile pass (shortly after start, every 30 minutes, and after the
+// settings change) compares the role's holders with the presences in Discord's cache. The only stored
+// member data is the list of members who opted out with /live optout (src/db/liveRole.js).
 //
-// Sylo manages the chosen role completely: anyone who has it and is not streaming loses it. That is why
-// the dashboard only takes a role nobody holds yet (see liveRoleInUse), and why switching the module
-// off, or picking another role, takes the old role off everyone.
+// Sylo manages the role completely: anyone who has it and is not streaming loses it. That is why the role
+// is one Sylo creates itself (no existing role can be picked, so no role used for something else is ever
+// stripped), why a check that would take it from many members at once stops and pauses the module instead,
+// and why switching the module off, or creating another role, takes the old role off everyone.
 //
-// Discord only: Fluxer sends bots no presence, so the module is hidden there (registry `platforms`).
+// Needs the Presence and the Server Members intents (without the member list Discord's role data in the cache
+// is stale); with either off, nothing here touches a role. Discord only: Fluxer sends bots no presence, so the
+// module is hidden there (registry `platforms`).
 import { ActivityType, escapeMarkdown } from 'discord.js';
 import { on } from './dispatch.js';
 import { every } from './schedule.js';
 import { log } from '../lib/log.js';
 import { config } from '../config.js';
-import { getGuildModule, listEnabledModuleConfigs } from '../db/modules.js';
+import { getGuildModule, listEnabledModuleConfigs, setGuildModule } from '../db/modules.js';
 import { isLiveOptedOut, liveOptOutIds } from '../db/liveRole.js';
 import { allClientsReady, guildByKey, guildKey, guildSupports } from '../platform/platformOf.js';
+import { isElevated } from '../mirror/permissions.js';
 
 const MODULE = 'live-role';
 const isId = (v) => /^\d{17,20}$/.test(String(v ?? ''));
+/** The name of the role Sylo creates. */
+export const LIVE_ROLE_NAME = '🔴 Live';
+/** How many created role ids are remembered (an admin who deletes and recreates the role a few times). */
+const CREATED_KEPT = 10;
 
-/** Coerce stored or submitted config into the canonical shape. */
+/** Coerce stored config into the canonical shape. */
 export function normaliseLiveRoleConfig(raw = {}) {
   const r = raw && typeof raw === 'object' ? raw : {};
   const roleId = isId(r.roleId) ? String(r.roleId) : '';
   const requiredRoleId =
     isId(r.requiredRoleId) && r.requiredRoleId !== roleId ? String(r.requiredRoleId) : '';
+  const createdRoleIds = [...new Set((Array.isArray(r.createdRoleIds) ? r.createdRoleIds : []).map(String))]
+    .filter(isId)
+    .slice(-CREATED_KEPT);
+  const paused = r.paused === 'mass-removal' ? 'mass-removal' : '';
   return {
     roleId,
     requiredRoleId,
     announceChannelId: isId(r.announceChannelId) ? String(r.announceChannelId) : '',
+    createdRoleIds,
+    paused,
+    pausedCount: paused ? Math.max(0, Math.floor(Number(r.pausedCount) || 0)) : 0,
   };
 }
+
+/**
+ * Settings from a form, an import file or an undo, laid over what is stored (`prev`). The bot-kept fields come
+ * from `prev`, never the input, and a role id is kept only when Sylo created that role for this server.
+ * Saving resumes a paused module.
+ * @returns {{ config: ReturnType<typeof normaliseLiveRoleConfig>, droppedRole: boolean }}
+ */
+export function liveRoleInput(input, prev) {
+  const before = normaliseLiveRoleConfig(prev);
+  const raw = input && typeof input === 'object' ? input : {};
+  const next = normaliseLiveRoleConfig({
+    roleId: raw.roleId,
+    requiredRoleId: raw.requiredRoleId,
+    announceChannelId: raw.announceChannelId,
+    createdRoleIds: before.createdRoleIds,
+  });
+  const droppedRole = Boolean(next.roleId) && !before.createdRoleIds.includes(next.roleId);
+  if (droppedRole) next.roleId = '';
+  return { config: next, droppedRole };
+}
+
+/** Both intents the module needs are switched on (it does nothing at all otherwise). */
+export function liveRoleReady() {
+  return Boolean(config.intentGuildPresences && config.intentGuildMembers);
+}
+
+const runsIn = (guild) => Boolean(guild) && liveRoleReady() && guildSupports(guild, 'presences');
 
 // --- presence -----------------------------------------------------------------------------------
 
@@ -55,13 +99,11 @@ export function streamingActivity(presence) {
 /**
  * Whether a presence update can change the live role, so the gateway listener only hands those to the
  * module (src/bot/events/moduleEvents.js): presence updates are by far the most frequent event, and the
- * module dispatch reads the database. A stream starting or ending counts, and so does the first update
- * Sylo sees for a member (no earlier presence in the cache), which may carry a role left from before.
+ * module dispatch reads the database. Only a stream that starts or ends counts; no earlier presence counts as
+ * not streaming (a role left from before Sylo started is the sweep's job).
  */
 export function streamingChanged(oldPresence, newPresence) {
-  const now = Boolean(streamingActivity(newPresence));
-  if (!oldPresence) return true;
-  return Boolean(streamingActivity(oldPresence)) !== now;
+  return Boolean(streamingActivity(oldPresence)) !== Boolean(streamingActivity(newPresence));
 }
 
 /** Whether the member meets the module's requirement (the optional required role). */
@@ -116,12 +158,12 @@ const PROBLEM_TEXT = {
 };
 
 /** The live role when Sylo can use it, or null (and a warning in the log at most once an hour). */
-function usableRole(guild, cfg) {
+function usableRole(guild, roleId) {
   const key = guildKey(guild);
-  if (!cfg.roleId) return null;
-  const role = guild.roles?.cache?.get(cfg.roleId);
+  if (!roleId) return null;
+  const role = guild.roles?.cache?.get(roleId);
   if (!role) {
-    warnOnce(key, 'missing-role', `the live role ${cfg.roleId} no longer exists in ${key}`);
+    warnOnce(key, 'missing-role', `the live role ${roleId} no longer exists in ${key}: the module is paused`);
     return null;
   }
   const problem = liveRoleProblem(guild, role);
@@ -132,7 +174,23 @@ function usableRole(guild, cfg) {
   return role;
 }
 
+const elevated = (role) => {
+  try {
+    return isElevated(role.permissions?.bitfield ?? 0n);
+  } catch {
+    return false;
+  }
+};
+
 // --- one member -----------------------------------------------------------------------------------
+
+/**
+ * Put the roles a role change returned on the cached member. discord.js returns a changed copy and leaves the
+ * cached member as it was until a member update arrives, so without this the next check reads stale roles.
+ */
+function keepRoles(member, updated) {
+  if (Array.isArray(updated?._roles)) member._roles = [...updated._roles];
+}
 
 /**
  * Give or take the live role so it matches what the member is doing now.
@@ -143,16 +201,28 @@ export async function syncMember(guild, member, cfg, { activity, optedOut }) {
   const want = Boolean(activity) && !optedOut && !member.user?.bot && meetsRequirement(member, cfg);
   const has = Boolean(member.roles?.cache?.has(cfg.roleId));
   if (want === has) return null;
-  const role = usableRole(guild, cfg);
+  const role = usableRole(guild, cfg.roleId);
   if (!role) return null;
+  const key = guildKey(guild);
+  if (want) {
+    // A role someone gave powerful permissions after Sylo made it is not handed out.
+    if (elevated(role)) {
+      warnOnce(key, 'elevated', `the live role @${role.name} in ${key} has powerful permissions: not given`);
+      return null;
+    }
+    // An opt-out made while a long pass was running wins over the list read at its start.
+    if (await isLiveOptedOut(key, member.id)) return null;
+  }
   try {
-    if (want) await member.roles.add(role, 'Live role: streaming');
-    else await member.roles.remove(role, 'Live role: not streaming');
+    const updated = want
+      ? await member.roles.add(role, 'Live role: streaming')
+      : await member.roles.remove(role, 'Live role: not streaming');
+    keepRoles(member, updated);
   } catch (err) {
     warnOnce(
-      guildKey(guild),
+      key,
       'role-change',
-      `could not ${want ? 'give' : 'take'} the live role in ${guildKey(guild)}: ${err?.message}`
+      `could not ${want ? 'give' : 'take'} the live role in ${key}: ${err?.message}`
     );
     return null;
   }
@@ -215,11 +285,18 @@ async function announce(guild, member, activity, channelId) {
 
 async function onPresence({ new: presence }, rawConfig, guildId) {
   const guild = presence?.guild;
-  if (!guild || !guildSupports(guild, 'presences')) return;
+  if (!runsIn(guild)) return;
   const cfg = normaliseLiveRoleConfig(rawConfig);
-  if (!cfg.roleId) return;
-  let member = presence.member ?? guild.members?.cache?.get(presence.userId) ?? null;
-  if (!member && presence.userId) member = await guild.members.fetch(presence.userId).catch(() => null);
+  if (!cfg.roleId || cfg.paused) return;
+  const id = presence.userId ?? presence.member?.id;
+  if (!id) return;
+  // A member Discord sent with the presence carries no roles yet: read the member fresh (only streams that start
+  // or end get here, so this is rare). The cached one is the fallback.
+  const member =
+    (await guild.members.fetch({ user: id, force: true }).catch(() => null)) ??
+    presence.member ??
+    guild.members?.cache?.get(id) ??
+    null;
   if (!member) return;
   const activity = streamingActivity(presence);
   const optedOut = activity ? await isLiveOptedOut(guildId, member.id) : false;
@@ -234,31 +311,64 @@ on(MODULE, 'presenceUpdate', onPresence);
 
 /** At most this many role changes in one pass for one server; the rest wait for the next pass. */
 export const MAX_CHANGES_PER_PASS = 100;
-/** A pass for the same server at most this often, unless it is forced (settings saved, server back). */
+/**
+ * A pass that would take the role from more members than this does nothing and pauses the module: something is
+ * wrong (the role was handed out by hand, Discord sent no presences), and taking it from all of them is not
+ * what anyone wants. Saving the settings, or switching the module off and on, resumes it.
+ */
+export const MAX_REMOVALS = 25;
+/** A pass for the same server at most this often, unless it is forced (settings saved, an opt-in). */
 export const RECONCILE_MIN_MS = 5 * 60 * 1000;
+/** The member list is loaded at most this often per server, so a sweep loads it once. */
+export const FETCH_EVERY_MS = 25 * 60 * 1000;
 let gapMs = 500; // between two role changes, to stay well inside Discord's rate limit
+let guildGapMs = 2000; // between two servers
 
-/** Tests: no wait between role changes. */
-export function _setChangeGapMs(ms) {
+/** Tests: no waits between role changes and servers. */
+export function _setChangeGapMs(ms, guildMs = ms) {
   gapMs = ms;
+  guildGapMs = guildMs;
 }
 
 const sleep = (ms) => (ms > 0 ? new Promise((r) => setTimeout(r, ms).unref?.()) : Promise.resolve());
 
+const lastFetch = new Map(); // guildKey -> timestamp of the last full member list
+
+/** Load the server's member list unless that was done in the last FETCH_EVERY_MS. */
+async function freshMembers(guild) {
+  const key = guildKey(guild);
+  const now = Date.now();
+  if (now - (lastFetch.get(key) ?? 0) < FETCH_EVERY_MS) return;
+  lastFetch.set(key, now);
+  await guild.members
+    .fetch()
+    .catch((err) => log.debug(MODULE, `member list of ${key} not loaded:`, err?.message));
+}
+
+/** Pause the module for this server, with the reason the overview shows. */
+async function pause(guild, cfg, count) {
+  const key = guildKey(guild);
+  log.warn(
+    MODULE,
+    `paused in ${key}: one check would have taken the live role from ${count} members (more than ${MAX_REMOVALS}); nothing was changed`
+  );
+  await setGuildModule(key, MODULE, { config: { ...cfg, paused: 'mass-removal', pausedCount: count } });
+}
+
 /**
  * Bring one server's live role in line with the presences in the cache: give it to eligible members who
- * stream, take it from everyone else who has it.
- * `fetchMembers`: load the whole member list first (needs the Server Members intent), so a role left on a
- * member who is offline, and so not in the cache, is found too.
- * @returns {Promise<{ added: number, removed: number, skipped: number }>}
+ * stream, take it from everyone else who has it. The member list is loaded first (at most every
+ * FETCH_EVERY_MS), so holders who are offline are found too.
+ * @returns {Promise<{ added: number, removed: number, skipped: number, paused?: boolean }>}
  */
-export async function reconcileGuild(guild, rawConfig, { fetchMembers = false } = {}) {
+export async function reconcileGuild(guild, rawConfig) {
   const out = { added: 0, removed: 0, skipped: 0 };
-  if (!guild || !guildSupports(guild, 'presences')) return out;
+  if (!runsIn(guild)) return out;
   const cfg = normaliseLiveRoleConfig(rawConfig);
-  const role = usableRole(guild, cfg);
+  if (cfg.paused) return out;
+  const role = usableRole(guild, cfg.roleId);
   if (!role) return out;
-  if (fetchMembers && config.intentGuildMembers) await guild.members.fetch().catch(() => null);
+  await freshMembers(guild);
 
   const optOuts = await liveOptOutIds(guildKey(guild));
   const streaming = new Map(); // userId -> activity
@@ -266,21 +376,33 @@ export async function reconcileGuild(guild, rawConfig, { fetchMembers = false } 
     const activity = streamingActivity(presence);
     if (activity) streaming.set(presence.userId ?? presence.user?.id, activity);
   }
-  const candidates = new Set([...(role.members?.keys?.() ?? []), ...streaming.keys()]);
+
+  // First what would change, so a pass that would strip the role from many members can stop before it starts.
+  const plan = [];
+  let removals = 0;
+  for (const id of new Set([...(role.members?.keys?.() ?? []), ...streaming.keys()])) {
+    const member = id ? guild.members?.cache?.get(id) : null;
+    if (!member) continue;
+    const activity = streaming.get(id) ?? null;
+    const optedOut = optOuts.has(id);
+    const want = Boolean(activity) && !optedOut && !member.user?.bot && meetsRequirement(member, cfg);
+    const has = Boolean(member.roles?.cache?.has(role.id));
+    if (want === has) continue;
+    if (!want) removals += 1;
+    plan.push({ member, activity, optedOut });
+  }
+  if (removals > MAX_REMOVALS) {
+    await pause(guild, cfg, removals);
+    return { ...out, paused: true };
+  }
 
   let changes = 0;
-  for (const id of candidates) {
-    if (!id) continue;
+  for (const { member, activity, optedOut } of plan) {
     if (changes >= MAX_CHANGES_PER_PASS) {
       out.skipped += 1;
       continue;
     }
-    const member = guild.members?.cache?.get(id) ?? (await guild.members.fetch(id).catch(() => null));
-    if (!member) continue;
-    const result = await syncMember(guild, member, cfg, {
-      activity: streaming.get(id) ?? null,
-      optedOut: optOuts.has(id),
-    });
+    const result = await syncMember(guild, member, cfg, { activity, optedOut });
     if (!result) continue;
     out[result === 'added' ? 'added' : 'removed'] += 1;
     changes += 1;
@@ -296,19 +418,19 @@ export async function reconcileGuild(guild, rawConfig, { fetchMembers = false } 
 }
 
 /**
- * Take a role off everyone who has it (the module was switched off, or another role was picked). Members
- * not in the cache keep it; with the Server Members intent the list is loaded first.
+ * Take a role off everyone who has it (the module was switched off, or another role was created). Only ever a
+ * role Sylo created for the module. The member list is loaded first.
  * @returns {Promise<number>} how many lost the role
  */
 export async function clearLiveRole(guild, roleId) {
-  if (!guild || !isId(roleId) || !guildSupports(guild, 'presences')) return 0;
-  const role = usableRole(guild, { roleId });
+  if (!runsIn(guild) || !isId(roleId)) return 0;
+  const role = usableRole(guild, roleId);
   if (!role) return 0;
-  if (config.intentGuildMembers) await guild.members.fetch().catch(() => null);
+  await freshMembers(guild);
   let removed = 0;
   for (const member of [...(role.members?.values?.() ?? [])]) {
     try {
-      await member.roles.remove(role, 'Live role: module switched off or role changed');
+      keepRoles(member, await member.roles.remove(role, 'Live role: module switched off or role replaced'));
       removed += 1;
     } catch (err) {
       warnOnce(guildKey(guild), 'clear', `could not take the old live role off a member: ${err?.message}`);
@@ -319,82 +441,160 @@ export async function clearLiveRole(guild, roleId) {
 }
 
 /**
- * The members who have this role now but are not streaming (from the cache), for the dashboard: Sylo
- * would take the role off them, so a role in use for something else is refused.
+ * The members who have the role and are streaming now, from the cache: the "Live now" number of the overview.
  */
-export function liveRoleInUse(guild, roleId) {
-  const role = guild?.roles?.cache?.get(roleId);
-  if (!role) return 0;
+export function liveNowCount(guild, roleId) {
+  if (!roleId) return 0;
   let count = 0;
-  for (const member of role.members?.values?.() ?? []) {
-    const presence = guild.presences?.cache?.get(member.id) ?? member.presence;
-    if (!streamingActivity(presence)) count += 1;
+  for (const presence of guild?.presences?.cache?.values?.() ?? []) {
+    if (!streamingActivity(presence)) continue;
+    const id = presence.userId ?? presence.user?.id;
+    if (guild.members?.cache?.get(id)?.roles?.cache?.has(roleId)) count += 1;
   }
   return count;
 }
 
-// One server at a time, in the order asked, so a restart with many servers does not flood Discord.
-const pending = new Map(); // guildKey -> { force, fetchMembers }
+// One task at a time, in the order asked, with a pause between servers, so a restart with many servers does not
+// flood Discord. A task is a reconcile of a server or the clearing of an old role.
+const pending = new Map(); // task id -> { kind, key, force?, roleId? }
 const lastPass = new Map(); // guildKey -> timestamp
 let draining = null;
 
+async function runTask(task) {
+  const guild = guildByKey(task.key);
+  if (!guild) return;
+  if (task.kind === 'clear') {
+    await clearLiveRole(guild, task.roleId);
+    return;
+  }
+  const { enabled, config: cfg } = await getGuildModule(task.key, MODULE);
+  if (!enabled) return;
+  const now = Date.now();
+  if (!task.force && now - (lastPass.get(task.key) ?? 0) < RECONCILE_MIN_MS) return;
+  lastPass.set(task.key, now);
+  const result = await reconcileGuild(guild, cfg);
+  // More to do than one pass may change: go again, behind the other servers in the queue.
+  if (result.skipped) queueReconcile(guild, { force: true });
+}
+
 async function drain() {
   while (pending.size) {
-    const [key, opts] = pending.entries().next().value;
-    pending.delete(key);
-    try {
-      const guild = guildByKey(key);
-      if (!guild) continue;
-      const { enabled, config: cfg } = await getGuildModule(key, MODULE);
-      if (!enabled) continue;
-      const now = Date.now();
-      if (!opts.force && now - (lastPass.get(key) ?? 0) < RECONCILE_MIN_MS) continue;
-      lastPass.set(key, now);
-      const result = await reconcileGuild(guild, cfg, opts);
-      // More to do than one pass may change: go again soon, behind the other servers in the queue.
-      if (result.skipped) queueReconcile(guild, { force: true });
-    } catch (err) {
-      log.error(MODULE, `reconcile failed for ${key}:`, err);
+    // With an intent off nothing is done; a platform still connecting leaves the queue for the next call.
+    if (!liveRoleReady()) {
+      pending.clear();
+      return;
     }
+    if (!allClientsReady()) return;
+    const [id, task] = pending.entries().next().value;
+    pending.delete(id);
+    try {
+      await runTask(task);
+    } catch (err) {
+      log.error(MODULE, `${task.kind} failed for ${task.key}:`, err);
+    }
+    if (pending.size) await sleep(guildGapMs);
   }
 }
 
-/** Ask for a reconcile pass of one server (see reconcileGuild). Returns the queue's promise. */
-export function queueReconcile(guild, { force = false, fetchMembers = false } = {}) {
-  if (!guild || !guildSupports(guild, 'presences')) return draining ?? Promise.resolve();
-  const key = guildKey(guild);
-  const prev = pending.get(key);
-  pending.set(key, {
-    force: force || Boolean(prev?.force),
-    fetchMembers: fetchMembers || Boolean(prev?.fetchMembers),
-  });
+function enqueue(id, task) {
+  const prev = pending.get(id);
+  pending.set(id, { ...task, force: Boolean(task.force || prev?.force) });
   if (!draining) draining = drain().finally(() => (draining = null));
   return draining;
+}
+
+/** Ask for a reconcile pass of one server (see reconcileGuild). Returns the queue's promise. */
+export function queueReconcile(guild, { force = false } = {}) {
+  if (!runsIn(guild)) return draining ?? Promise.resolve();
+  const key = guildKey(guild);
+  return enqueue(`reconcile:${key}`, { kind: 'reconcile', key, force });
+}
+
+/** Ask for an old live role to be taken off everyone (one task per server and role). */
+export function queueClear(guild, roleId) {
+  if (!runsIn(guild) || !isId(roleId)) return draining ?? Promise.resolve();
+  const key = guildKey(guild);
+  return enqueue(`clear:${key}:${roleId}`, { kind: 'clear', key, roleId });
+}
+
+/**
+ * The work after the module's settings or switch changed, from anywhere (the dashboard, a config import, an
+ * undo): an old role comes off everyone when the module went off or the role was replaced, a module switched on
+ * is resumed if it was paused, and a pass runs for the module as it is now. Nothing with an intent off.
+ * @param {any} guild
+ * @param {{ prevConfig?: object, prevEnabled?: boolean }} before  the stored state before the change
+ */
+export async function afterLiveRoleChange(guild, { prevConfig = {}, prevEnabled = false } = {}) {
+  if (!runsIn(guild)) return;
+  const key = guildKey(guild);
+  const { enabled, config: stored } = await getGuildModule(key, MODULE);
+  const before = normaliseLiveRoleConfig(prevConfig);
+  const now = normaliseLiveRoleConfig(stored);
+  if (prevEnabled && before.roleId && (!enabled || before.roleId !== now.roleId)) {
+    queueClear(guild, before.roleId).catch(() => {});
+  }
+  if (enabled && !prevEnabled && now.paused) {
+    await setGuildModule(key, MODULE, { config: { ...now, paused: '', pausedCount: 0 } });
+  }
+  if (enabled && now.roleId) queueReconcile(guild, { force: true }).catch(() => {});
+}
+
+/**
+ * Create the live role: a plain role (no permissions, not mentionable) just below Sylo's highest role, so Sylo
+ * can give it. Its id is remembered as one Sylo created, which is the only kind of role the module takes.
+ * @returns {Promise<{ role: any } | { error: string }>}
+ */
+export async function createLiveRole(guild) {
+  const me = guild?.members?.me;
+  if (!me || !hasManageRoles(me))
+    return { error: 'Sylo needs the Manage Roles permission to create the role.' };
+  const top = me.roles?.highest?.position ?? 1;
+  try {
+    const role = await guild.roles.create({
+      name: LIVE_ROLE_NAME,
+      permissions: [],
+      mentionable: false,
+      hoist: false,
+      position: Math.max(1, top - 1),
+      reason: 'Live role module',
+    });
+    return { role };
+  } catch (err) {
+    log.warn(MODULE, `could not create the live role in ${guildKey(guild)}:`, err?.message);
+    return { error: 'Sylo could not create the role. Check that it has Manage Roles, then try again.' };
+  }
 }
 
 /** Tests: forget the queue, the throttles and the post cooldowns. */
 export function resetLiveRole() {
   pending.clear();
   lastPass.clear();
+  lastFetch.clear();
   warnedAt.clear();
   announcedAt.clear();
 }
 
-// A server that comes back after an outage: what changed meanwhile is unknown.
+/** Drop the in-memory entries that no longer matter, so the maps do not grow for the life of the process. */
+function prune(now = Date.now()) {
+  for (const [k, t] of announcedAt) if (now - t >= ANNOUNCE_COOLDOWN_MS) announcedAt.delete(k);
+  for (const [k, t] of warnedAt) if (now - t >= WARN_EVERY_MS) warnedAt.delete(k);
+  for (const [k, t] of lastPass) if (now - t >= RECONCILE_MIN_MS) lastPass.delete(k);
+  for (const [k, t] of lastFetch) if (now - t >= FETCH_EVERY_MS) lastFetch.delete(k);
+}
+
+// A server that comes back after an outage. At start every server is "available" once; the first sweep covers
+// those, so nothing is queued before every platform is connected, and the pass is not forced.
 on(MODULE, 'guildAvailable', (guild) => {
-  queueReconcile(guild, { force: true, fetchMembers: true }).catch(() => {});
+  if (allClientsReady()) queueReconcile(guild).catch(() => {});
 });
 
-let firstSweep = true;
-
-/** Every server with the module on gets a pass; the first one after start also loads the member lists. */
+/** Every server with the module on gets a pass (throttled), one at a time. */
 export async function sweepLiveRoles() {
-  if (!config.intentGuildPresences || !allClientsReady()) return;
-  const fetchMembers = firstSweep;
-  firstSweep = false;
+  if (!liveRoleReady() || !allClientsReady()) return;
+  prune();
   for (const { guildId } of await listEnabledModuleConfigs(MODULE)) {
     const guild = guildByKey(guildId);
-    if (guild) queueReconcile(guild, { force: fetchMembers, fetchMembers });
+    if (guild) queueReconcile(guild).catch(() => {});
   }
 }
 

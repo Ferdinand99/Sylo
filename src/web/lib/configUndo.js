@@ -60,7 +60,7 @@ import { normaliseWelcomeConfig } from '../../modules/welcome.js';
 import { normaliseEconomyConfig } from '../../modules/economy.js';
 import { syncGuildAutomod } from '../../bot/lib/automodSync.js';
 import { guildTextChannels } from './discord.js';
-import { liveRoleInUse, normaliseLiveRoleConfig } from '../../modules/liveRole.js';
+import { afterLiveRoleChange, liveRoleInput } from '../../modules/liveRole.js';
 import { canPostInChannel } from './modlogChannel.js';
 import { shouldSaveBotMasters } from './botMasters.js';
 import {
@@ -137,13 +137,13 @@ export const UNDOABLE = {
       }),
   },
   birthdays: { normalise: (cfg) => normaliseBirthdaysConfig(cfg) },
-  // A role that members now have for something else is not put back (see the route in v2Api.js).
+  // Only a role Sylo created for this server is put back, and the same work as after a dashboard save follows.
   'live-role': {
-    normalise: (cfg, { guild }) => {
-      const out = normaliseLiveRoleConfig(cfg);
-      if (out.roleId && liveRoleInUse(guild, out.roleId) > 0) out.roleId = '';
-      return out;
-    },
+    normalise: (cfg, { prev }) => liveRoleInput(cfg, prev).config,
+    after: ({ guild, prev }, _config) =>
+      getGuildModule(guild.id, 'live-role').then(({ enabled }) =>
+        afterLiveRoleChange(guild, { prevConfig: prev, prevEnabled: enabled })
+      ),
   },
   counting: { normalise: (cfg) => normaliseCountingConfig(cfg) },
   economy: { normalise: (cfg) => normaliseEconomyConfig(cfg) },

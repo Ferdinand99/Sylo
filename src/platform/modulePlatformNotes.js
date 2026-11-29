@@ -22,7 +22,7 @@ const FLUXER_NOTES = {
   suggestions: ({ prefix }) =>
     `Fluxer has no buttons or threads yet: members vote by reacting to the suggestion (👍 or 👎; reacting again takes the vote back) and no discussion thread is opened. Members and staff use chat commands, for example ${prefix}suggest text:"Add a movie night" and ${prefix}suggestion approve id:12 reason:"Starting next week". The dashboard works as on Discord.`,
   'live-role': () =>
-    'Fluxer does not tell bots who is streaming (it sends no presence), so the live role only works on Discord servers.',
+    'Fluxer does not tell bots who is streaming (it sends no presence), so the live role only works on Discord servers. The server mirror does not copy it.',
   'temp-roles': ({ prefix }) =>
     `Fluxer has no slash commands: staff use chat commands, for example ${prefix}temprole add @member @role 7d reason:"Trial period" and ${prefix}temprole list. Roles still expire on their own. The dashboard works as on Discord.`,
   'quote-board': ({ prefix }) =>

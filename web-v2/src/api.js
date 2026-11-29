@@ -181,6 +181,9 @@ export const deleteQuote = (guildId, number) =>
   postJson(`/api/v2/guilds/${gid(guildId)}/modules/quote-board/${number}/delete`, {});
 export const publishIntroPrompt = (guildId, body) =>
   postJson(`/api/v2/guilds/${gid(guildId)}/modules/introductions/prompt/publish`, body);
+// Live role: Sylo creates the role itself (a plain role just below its own); the answer is the settings page data.
+export const createLiveRole = (guildId) =>
+  postJson(`/api/v2/guilds/${gid(guildId)}/modules/live-role/create-role`, {});
 export const unpublishIntroPrompt = (guildId) =>
   postJson(`/api/v2/guilds/${gid(guildId)}/modules/introductions/prompt/unpublish`, {});
 export const getTempRoles = (guildId, { q = '', roleId = '' } = {}) =>

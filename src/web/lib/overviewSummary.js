@@ -6,6 +6,7 @@ import { PermissionFlagsBits } from 'discord.js';
 import { config } from '../../config.js';
 import { MODULES, getModule, missingIntents, moduleOnPlatform } from '../../modules/registry.js';
 import { NEEDS_PRESENCE } from '../../modules/serverStats.js';
+import { liveNowCount, normaliseLiveRoleConfig } from '../../modules/liveRole.js';
 import { getGuildModules } from '../../db/modules.js';
 import { getGuildSettings } from '../../db/guildSettings.js';
 import { getCommandOverrides } from '../../db/commandOverrides.js';
@@ -379,17 +380,19 @@ async function moduleLines(id, guild, cfg) {
       ];
     }
     case 'live-role': {
-      const role = cfg.roleId ? guild.roles?.cache?.get(cfg.roleId) : null;
-      const required = cfg.requiredRoleId ? guild.roles?.cache?.get(cfg.requiredRoleId) : null;
-      const announce = channelName(guild, cfg.announceChannelId);
-      // Who has the role now is who is live (the role is the module's only state).
-      const live = role ? (role.members?.size ?? 0) : 0;
-      return [
-        role ? on('Live role', `@${role.name}`) : off('Live role', 'not set'),
+      const lr = normaliseLiveRoleConfig(cfg);
+      const role = lr.roleId ? guild.roles?.cache?.get(lr.roleId) : null;
+      const required = lr.requiredRoleId ? guild.roles?.cache?.get(lr.requiredRoleId) : null;
+      const announce = channelName(guild, lr.announceChannelId);
+      const lines = [
+        role ? on('Live role', `@${role.name}`) : off('Live role', lr.roleId ? 'deleted' : 'not created'),
         required ? on('Only members with', `@${required.name}`) : neutral('Only members with', 'everyone'),
         announce ? on('Posts in', `#${announce}`) : off('Posts in', 'off'),
-        neutral('Live now', String(live)),
+        // Streaming members who hold the role, from the presences Sylo has (the role is the module's only state).
+        neutral('Live now', String(role ? liveNowCount(guild, role.id) : 0)),
       ];
+      if (lr.paused) lines.push(off('Paused', `would have removed ${lr.pausedCount} at once`));
+      return lines;
     }
     case 'auto-threads': {
       const rules = Array.isArray(cfg.rules) ? cfg.rules.length : 0;

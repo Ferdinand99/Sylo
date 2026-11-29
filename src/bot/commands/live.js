@@ -6,7 +6,12 @@ import { SlashCommandBuilder, InteractionContextType, MessageFlags } from 'disco
 import { getGuildModule } from '../../db/modules.js';
 import { addLiveOptOut, removeLiveOptOut } from '../../db/liveRole.js';
 import { guildKey, guildSupports } from '../../platform/platformOf.js';
-import { normaliseLiveRoleConfig, queueReconcile, liveRoleProblem } from '../../modules/liveRole.js';
+import {
+  liveRoleProblem,
+  liveRoleReady,
+  normaliseLiveRoleConfig,
+  queueReconcile,
+} from '../../modules/liveRole.js';
 
 export const data = new SlashCommandBuilder()
   .setName('live')
@@ -42,12 +47,16 @@ export async function execute(interaction) {
     const member = interaction.member?.roles?.cache
       ? interaction.member
       : await guild.members.fetch(interaction.user.id).catch(() => null);
-    if (role && member?.roles?.cache?.has(role.id)) {
+    // With an intent this Sylo does not request, the module does nothing, and that includes taking the role off.
+    if (liveRoleReady() && role && member?.roles?.cache?.has(role.id)) {
       const problem = liveRoleProblem(guild, role);
       const ok =
         !problem &&
         (await member.roles.remove(role, 'Live role: the member opted out').then(
-          () => true,
+          (updated) => {
+            if (Array.isArray(updated?._roles)) member._roles = [...updated._roles];
+            return true;
+          },
           () => false
         ));
       note = ok

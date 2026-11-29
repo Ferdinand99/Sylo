@@ -13,7 +13,6 @@ import {
   guildSupports,
   platformOfGuild,
   primaryClient,
-  rawGuildId,
 } from '../../platform/platformOf.js';
 import { COMMAND_PREFIX_MAX, commandPrefixError } from '../../lib/commandPrefix.js';
 import { createRequire } from 'node:module';
@@ -211,10 +210,10 @@ import {
 } from '../../modules/moderation.js';
 import { normaliseServerStats, statTypesFor } from '../../modules/serverStats.js';
 import {
-  clearLiveRole,
-  liveRoleInUse,
+  afterLiveRoleChange,
+  createLiveRole,
+  liveRoleInput,
   normaliseLiveRoleConfig,
-  queueReconcile as queueLiveRoleReconcile,
 } from '../../modules/liveRole.js';
 import { normaliseAutoresponder, AR_MATCH_MODES, AR_PLACEHOLDERS } from '../../modules/autoresponder.js';
 import { normaliseInviteTrackerConfig } from '../../modules/inviteTracker.js';
@@ -346,7 +345,7 @@ import {
 } from '../../db/backup.js';
 import { roleRisks, lastRolePrivileges, ROLE_DOCS_URL } from '../../db/dbRole.js';
 import { offsiteBackupStatus } from '../../db/offsiteBackup.js';
-import { BETA_PAGES, MODULES, getModule, moduleOnPlatform } from '../../modules/registry.js';
+import { BETA_PAGES, MODULES, getModule, missingIntents, moduleOnPlatform } from '../../modules/registry.js';
 import { timeAgo, formatUptime, formatBytes } from '../lib/format.js';
 import { log } from '../../lib/log.js';
 import { refreshPagePosts } from '../../modules/events.js';
@@ -711,13 +710,16 @@ router.post(
       ),
     ];
     const enabled = Boolean(req.body.enabled);
+    // The live role is never switched on without the intents it needs (it would see nobody streaming).
+    if (enabled && ids.includes('live-role') && liveRoleBlocked(req.guild))
+      ids.splice(ids.indexOf('live-role'), 1);
     // Switching modules on brings back what their settings hand out: if the person may not do that for one of
     // them, none is switched on (a half-applied bulk change would be shown wrongly by the page).
     if (enabled) await checkSwitchOn(req.guild.id, ids);
     for (const id of ids) {
       const wasLiveRole = id === 'live-role' ? await getGuildModule(req.guild.id, id) : null;
       await setGuildModule(req.guild.id, id, { enabled });
-      if (wasLiveRole) liveRoleSwitched(req.guild, wasLiveRole, enabled);
+      if (wasLiveRole) liveRoleSwitched(req.guild, wasLiveRole);
       if (id === 'introductions' && !enabled) cancelIntroductionSessions(req.guild.id);
       if (id === 'applications' && !enabled) cancelApplicationSessions(req.guild.id);
       if (id === 'events') {
@@ -752,25 +754,19 @@ router.post(
   })
 );
 
+/** Whether the live role is missing an intent it needs on this server (Discord only; Fluxer is refused anyway). */
+function liveRoleBlocked(guild) {
+  return platformOfGuild(guild) === 'discord' && missingIntents(getModule('live-role')).length > 0;
+}
+
 /**
- * The live role after its switch moved: switched on, the role goes to whoever is streaming now; switched
- * off, Sylo takes it off everyone (nobody would ever lose it otherwise). In the background: a big server
- * takes a while, and the switch answers at once.
+ * The live role after its switch moved (see afterLiveRoleChange): switched off, Sylo takes the role off
+ * everyone; switched on, it goes to whoever is streaming now. In the background: the switch answers at once.
  */
-function liveRoleSwitched(guild, before, enabled) {
-  if (Boolean(before?.enabled) === enabled) return;
-  if (enabled) {
-    queueLiveRoleReconcile(guild, { force: true, fetchMembers: true }).catch((err) =>
-      log.warn('live-role', 'could not reconcile after the switch:', err.message)
-    );
-    return;
-  }
-  const { roleId } = normaliseLiveRoleConfig(before?.config);
-  if (roleId) {
-    clearLiveRole(guild, roleId).catch((err) =>
-      log.warn('live-role', 'could not take the role off after the switch:', err.message)
-    );
-  }
+function liveRoleSwitched(guild, before) {
+  afterLiveRoleChange(guild, { prevConfig: before?.config, prevEnabled: Boolean(before?.enabled) }).catch(
+    (err) => log.warn('live-role', 'the work after the switch failed:', err.message)
+  );
 }
 
 // Toggle a module on/off. Per-module side effects on enable/disable: re-sync custom commands,
@@ -785,9 +781,15 @@ router.post(
     if (enabled && !moduleOnPlatform(mod, platformOfGuild(req.guild))) {
       return res.status(400).json({ error: `${mod.name} is not available on this platform.` });
     }
+    if (enabled && mod.id === 'live-role' && liveRoleBlocked(req.guild)) {
+      return res.status(400).json({
+        error:
+          'The live role needs the Presence and Server Members intents, which this Sylo does not request.',
+      });
+    }
     const wasLiveRole = mod.id === 'live-role' ? await getGuildModule(req.guild.id, mod.id) : null;
     await setGuildModule(req.guild.id, mod.id, { enabled });
-    if (wasLiveRole) liveRoleSwitched(req.guild, wasLiveRole, enabled);
+    if (wasLiveRole) liveRoleSwitched(req.guild, wasLiveRole);
     // Members in the middle of the questions are told it stopped.
     if (mod.id === 'introductions' && !enabled) cancelIntroductionSessions(req.guild.id);
     if (mod.id === 'applications' && !enabled) cancelApplicationSessions(req.guild.id);
@@ -1473,20 +1475,34 @@ router.post(
   })
 );
 
+/** The live role as the settings page shows it: its name, or that it was deleted. */
+function liveRoleView(guild, cfg) {
+  if (!cfg.roleId) return null;
+  const role = guild.roles.cache.get(cfg.roleId);
+  return role
+    ? { id: role.id, name: role.name, deleted: false }
+    : { id: cfg.roleId, name: '', deleted: true };
+}
+
+const liveRolePage = (guild, cfg) => ({
+  config: cfg,
+  role: liveRoleView(guild, cfg),
+  channels: guildTextChannels(guild),
+  roles: assignableRoles(guild),
+  // Fluxer sends no presence: the page says so instead of offering settings that do nothing.
+  available: moduleOnPlatform(getModule('live-role'), platformOfGuild(guild)),
+  missingIntents: platformOfGuild(guild) === 'discord' ? missingIntents(getModule('live-role')) : [],
+});
+
 router.get(
   '/guilds/:guildId/modules/live-role/config',
   asyncHandler(async (req, res) => {
     const { config: cfg } = await getGuildModule(req.guild.id, 'live-role');
-    res.json({
-      config: normaliseLiveRoleConfig(cfg),
-      channels: guildTextChannels(req.guild),
-      roles: assignableRoles(req.guild),
-      // Fluxer sends no presence: the page says so instead of offering settings that do nothing.
-      available: moduleOnPlatform(getModule('live-role'), platformOfGuild(req.guild)),
-    });
+    res.json(liveRolePage(req.guild, normaliseLiveRoleConfig(cfg)));
   })
 );
 
+// The role is one Sylo creates (see modules/liveRole.js): a form can keep it or clear it, never name another.
 router.post(
   '/guilds/:guildId/modules/live-role/config',
   asyncHandler(async (req, res) => {
@@ -1495,25 +1511,11 @@ router.post(
       return res.status(400).json({ error: 'Live role is not available on this platform.' });
     }
     const before = await getGuildModule(guild.id, 'live-role');
-    const prev = normaliseLiveRoleConfig(before.config);
-    const config = normaliseLiveRoleConfig({
-      roleId: req.body?.roleId,
-      requiredRoleId: req.body?.requiredRoleId,
-      announceChannelId: req.body?.announceChannelId,
-    });
-    const role = config.roleId ? guild.roles.cache.get(config.roleId) : null;
-    if (config.roleId && (!role || role.managed || role.id === rawGuildId(guild))) {
-      return res.status(400).json({ error: 'Pick a role of this server that Sylo can give.' });
-    }
-    // Sylo takes the live role off everyone who is not streaming, so a role members already have for
-    // something else would be taken from them. A new role (or the current one) is fine.
-    if (config.roleId && config.roleId !== prev.roleId) {
-      const inUse = liveRoleInUse(guild, config.roleId);
-      if (inUse > 0) {
-        return res.status(400).json({
-          error: `${inUse} member${inUse === 1 ? ' has' : 's have'} @${role.name} now. Sylo takes the live role off everyone who is not streaming, so pick a role used only for this (make a new one, for example "Live now").`,
-        });
-      }
+    const { config, droppedRole } = liveRoleInput(req.body, before.config);
+    if (droppedRole) {
+      return res
+        .status(400)
+        .json({ error: 'Create the live role with the button: Sylo only uses a role it made.' });
     }
     if (config.requiredRoleId && !guild.roles.cache.get(config.requiredRoleId)) config.requiredRoleId = '';
     if (
@@ -1528,16 +1530,43 @@ router.post(
       action: 'module:live-role',
       detail: 'settings saved',
     });
-    if (before.enabled) {
-      // The old role comes off everyone; the new one goes to whoever streams now.
-      if (prev.roleId && prev.roleId !== config.roleId) {
-        clearLiveRole(guild, prev.roleId).catch((err) =>
-          log.warn('live-role', 'could not take the old role off:', err.message)
-        );
-      }
-      queueLiveRoleReconcile(guild, { force: true }).catch(() => {});
+    afterLiveRoleChange(guild, { prevConfig: before.config, prevEnabled: before.enabled }).catch((err) =>
+      log.warn('live-role', 'the work after saving failed:', err.message)
+    );
+    res.json(liveRolePage(guild, config));
+  })
+);
+
+// "Create live role": Sylo makes a plain role just below its own highest role and uses it from now on. An earlier
+// live role comes off everyone (it is no longer the module's).
+router.post(
+  '/guilds/:guildId/modules/live-role/create-role',
+  platformActionLimit,
+  asyncHandler(async (req, res) => {
+    const guild = req.guild;
+    if (!moduleOnPlatform(getModule('live-role'), platformOfGuild(guild))) {
+      return res.status(400).json({ error: 'Live role is not available on this platform.' });
     }
-    res.json({ config });
+    const before = await getGuildModule(guild.id, 'live-role');
+    const prev = normaliseLiveRoleConfig(before.config);
+    const made = await createLiveRole(guild);
+    if (made.error) return res.status(400).json({ error: made.error });
+    const config = normaliseLiveRoleConfig({
+      ...prev,
+      roleId: made.role.id,
+      createdRoleIds: [...prev.createdRoleIds, made.role.id],
+      paused: '',
+    });
+    await setGuildModule(guild.id, 'live-role', { config });
+    await recordAudit(guild.id, {
+      actor: moderatorDisplayName(req),
+      action: 'module:live-role',
+      detail: `created the live role @${made.role.name}`,
+    });
+    afterLiveRoleChange(guild, { prevConfig: before.config, prevEnabled: before.enabled }).catch((err) =>
+      log.warn('live-role', 'the work after creating the role failed:', err.message)
+    );
+    res.json(liveRolePage(guild, config));
   })
 );
 

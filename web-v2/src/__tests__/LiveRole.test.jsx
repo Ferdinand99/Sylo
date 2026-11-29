@@ -9,8 +9,9 @@ vi.mock('../api.js', () => ({
   getModuleConfig: vi.fn(),
   saveModuleConfig: vi.fn(),
   getModuleLimits: vi.fn(),
+  createLiveRole: vi.fn(),
 }));
-const { getModuleConfig, saveModuleConfig, getModuleLimits } = await import('../api.js');
+const { getModuleConfig, saveModuleConfig, getModuleLimits, createLiveRole } = await import('../api.js');
 
 const GUILD = '123456789012345678';
 const LIVE = '777777777777777771';
@@ -18,20 +19,33 @@ const STREAMER = '777777777777777772';
 const CHANNEL = '555555555555555555';
 
 const roles = [
-  { id: LIVE, name: 'Live now' },
+  { id: LIVE, name: '🔴 Live' },
   { id: STREAMER, name: 'Streamer' },
 ];
 const channels = [{ id: CHANNEL, name: 'go-live' }];
+const config = (over = {}) => ({
+  roleId: LIVE,
+  requiredRoleId: '',
+  announceChannelId: '',
+  createdRoleIds: [LIVE],
+  paused: '',
+  pausedCount: 0,
+  ...over,
+});
+const page = (over = {}) => ({
+  config: config(),
+  role: { id: LIVE, name: '🔴 Live', deleted: false },
+  channels,
+  roles,
+  available: true,
+  missingIntents: [],
+  ...over,
+});
 
 beforeEach(() => {
   vi.resetAllMocks();
   getModuleLimits.mockResolvedValue({ _embed: {} });
-  getModuleConfig.mockResolvedValue({
-    config: { roleId: LIVE, requiredRoleId: '', announceChannelId: '' },
-    channels,
-    roles,
-    available: true,
-  });
+  getModuleConfig.mockResolvedValue(page());
 });
 
 describe('Live role form', () => {
@@ -39,14 +53,42 @@ describe('Live role form', () => {
     expect(MODULE_FORMS['live-role']).toBeTruthy();
   });
 
-  it('shows the saved role, says nothing is stored, and names the opt-out commands', async () => {
+  it('shows the role Sylo made, says nothing is stored, and names the opt-out commands', async () => {
     renderAtGuild(<LiveRole />, GUILD);
     expect(await screen.findByRole('heading', { name: 'Live role' })).toBeTruthy();
     expect(getModuleConfig).toHaveBeenCalledWith(GUILD, 'live-role');
-    expect(screen.getByLabelText('Live role').value).toBe(LIVE);
+    expect(screen.getByTestId('lr-role').textContent).toBe('@🔴 Live');
+    expect(screen.getByRole('button', { name: 'Create a new live role' })).toBeTruthy();
     expect(screen.getByText(/does not store what anyone streams/)).toBeTruthy();
     expect(screen.getByText('/live optout')).toBeTruthy();
-    expect(screen.getByLabelText(/Post when someone goes live/).value).toBe('');
+    expect(screen.queryByRole('combobox', { name: 'Live role' })).toBeNull();
+  });
+
+  it('without a role it offers "Create live role" and shows what the server answers', async () => {
+    getModuleConfig.mockResolvedValue(
+      page({ config: config({ roleId: '', createdRoleIds: [] }), role: null })
+    );
+    createLiveRole.mockResolvedValue(page());
+    renderAtGuild(<LiveRole />, GUILD);
+    expect((await screen.findByTestId('lr-role')).textContent).toBe('No live role yet.');
+    fireEvent.click(screen.getByRole('button', { name: 'Create live role' }));
+    await waitFor(() => expect(createLiveRole).toHaveBeenCalledWith(GUILD));
+    await waitFor(() => expect(screen.getByTestId('lr-role').textContent).toBe('@🔴 Live'));
+  });
+
+  it('a deleted role, a pause and missing intents are each explained', async () => {
+    getModuleConfig.mockResolvedValue(
+      page({
+        config: config({ paused: 'mass-removal', pausedCount: 31 }),
+        role: { id: LIVE, name: '', deleted: true },
+        missingIntents: ['GuildPresences'],
+      })
+    );
+    renderAtGuild(<LiveRole />, GUILD);
+    expect((await screen.findByTestId('lr-role')).textContent).toMatch(/was deleted/);
+    expect(screen.getByText(/taken the live role from 31 members at once/)).toBeTruthy();
+    expect(screen.getByText(/Needs the Presence intent/)).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Create live role' })).toBeTruthy();
   });
 
   it('does not offer the live role itself as the required role', async () => {
@@ -59,14 +101,15 @@ describe('Live role form', () => {
     ).toEqual(['— everyone —', '@Streamer']);
   });
 
-  it('saves the three settings', async () => {
-    saveModuleConfig.mockResolvedValue({
-      config: { roleId: LIVE, requiredRoleId: STREAMER, announceChannelId: CHANNEL },
-    });
+  it('saves the role it has with the two other settings, nothing the bot keeps', async () => {
+    saveModuleConfig.mockResolvedValue(
+      page({ config: config({ requiredRoleId: STREAMER, announceChannelId: CHANNEL }) })
+    );
     renderAtGuild(<LiveRole />, GUILD);
-    await screen.findByLabelText('Live role');
+    await screen.findByTestId('lr-role');
     fireEvent.change(screen.getByLabelText(/Only for members with/), { target: { value: STREAMER } });
     fireEvent.change(screen.getByLabelText(/Post when someone goes live/), { target: { value: CHANNEL } });
+    expect(screen.getByRole('button', { name: 'Create a new live role' }).disabled).toBe(true);
     const save = screen.getByRole('button', { name: 'Save' });
     await waitFor(() => expect(save.disabled).toBe(false));
     fireEvent.click(save);
@@ -79,14 +122,9 @@ describe('Live role form', () => {
   });
 
   it('on a server where the module cannot run it says so and offers no settings', async () => {
-    getModuleConfig.mockResolvedValue({
-      config: { roleId: '', requiredRoleId: '', announceChannelId: '' },
-      channels,
-      roles,
-      available: false,
-    });
+    getModuleConfig.mockResolvedValue(page({ available: false }));
     renderAtGuild(<LiveRole />, GUILD);
     expect(await screen.findByText(/only works on Discord/)).toBeTruthy();
-    expect(screen.queryByLabelText('Live role')).toBeNull();
+    expect(screen.queryByTestId('lr-role')).toBeNull();
   });
 });

@@ -107,7 +107,11 @@ export async function forgetMember(guild, userId, { reason = '', actor }) {
         inline: true,
       },
       { name: 'Invite records', value: String(r.invites), inline: true },
-      { name: 'Live role opt-out', value: String(r.liveRoleOptOut), inline: true },
+      {
+        name: 'Live role opt-out (removed: the live role may be given again)',
+        value: String(r.liveRoleOptOut),
+        inline: true,
+      },
       { name: 'Settings history entries', value: String(r.configHistory), inline: true },
       { name: 'Not affected', value: MEMBER_DATA_UNAFFECTED }
     )

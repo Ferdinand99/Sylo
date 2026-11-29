@@ -9,19 +9,23 @@ link to the stream in a channel. Beta, Discord only.
 
 ## Needs
 
-- **Manage Roles**, with Sylo's highest role above the live role.
+- **Manage Roles**. Sylo creates the live role itself, just below its own highest role, so it
+  can always give it.
 - **Send Messages** in the announcement channel, if you use one.
-- The **Presence** intent: switch on **Presence Intent** on the Discord Developer Portal and set
-  `INTENT_GUILD_PRESENCES=true` (it is off by default). Without it the module is shown as blocked.
-- Optional: the **Server Members** intent. With it, Sylo also finds a live role left on a member
-  who is offline when it starts (otherwise that member loses it the next time they come online).
+- The **Presence** and **Server Members** intents: switch on **Presence Intent** and **Server
+  Members Intent** on the Discord Developer Portal, and set `INTENT_GUILD_PRESENCES=true` (it is off
+  by default; `INTENT_GUILD_MEMBERS` is on by default). Without both the module is shown as blocked,
+  cannot be switched on, and Sylo does not touch the role at all.
 
 ## Settings
 
-- **Live role** — the role to give while a member streams. Use a role only for this (for example
-  a new role called "Live now"): Sylo takes it off everyone who is not streaming. The dashboard
-  refuses a role that other members already have. Turn on "Display role members separately"
-  on the role in Discord to show who is live at the top of the member list.
+- **Live role** — press **Create live role**. Sylo makes a plain role called "🔴 Live" (no
+  permissions, not mentionable) just below its own highest role and uses it from then on. An
+  existing role cannot be picked: Sylo takes the live role off everyone who is not streaming, so
+  it only ever uses a role it made. **Create a new live role** replaces it; the old one comes off
+  everyone. You can rename the role, or turn on "Display role members separately" in Discord to
+  show who is live at the top of the member list. If someone gives the role powerful permissions
+  (Administrator, Manage Server and the like), Sylo stops giving it.
 - **Only for members with** — optional. Only members who already have this role get the live
   role (for example a "Streamer" role you hand out yourself).
 - **Post when someone goes live** — optional, off by default. A channel where Sylo posts
@@ -44,13 +48,21 @@ member's opt-out, and removing Sylo from the server deletes them all.
 
 ## Notes
 
-- Sylo checks the role shortly after it starts, when a server comes back after a Discord
-  outage, every 30 minutes, and after the settings are saved. In between, a stream that starts
-  or ends changes the role right away.
-- Switching the module off, or picking another role, takes the old role off everyone who has it.
+- Sylo checks the role shortly after it starts, every 30 minutes, after the settings are saved
+  and when a server comes back after a Discord outage. Each check loads the member list (at most
+  every 25 minutes per server), so a member who is offline is found too. In between, a stream that
+  starts or ends changes the role right away. Servers are checked one at a time.
+- **Safety stop:** a check that would take the role from more than 25 members at once changes
+  nothing and pauses the module. The overview and the module page say so. Check who has the role
+  (someone may have handed it out by hand), then save the settings, or switch the module off and
+  on, to resume.
+- If the live role is deleted, the module pauses until you create a new one; the overview says so.
+- Switching the module off, or creating a new live role, takes the old role off everyone who has
+  it. A config import or an undo that does the same does the same clean-up.
 - A member who gets or loses the required role while streaming is updated at the next check.
 - Role changes are spaced out (at most 100 per check and server), so a big server can take a
   few checks after the module is switched on.
-- If Sylo cannot manage the role (no Manage Roles, or the role is above Sylo's), it skips the
-  change, logs it at most once an hour, and the dashboard shows a warning on the module.
-- Fluxer does not send bots any presence, so the module is not offered on Fluxer servers.
+- If Sylo cannot manage the role (no Manage Roles, or the role was moved above Sylo's), it skips
+  the change, logs it at most once an hour, and the dashboard shows a warning on the module.
+- Fluxer does not send bots any presence, so the module is not offered on Fluxer servers, and the
+  server mirror does not copy it.

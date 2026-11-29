@@ -1,5 +1,6 @@
 // /live optout and /live optin: the opt-out is stored and the role comes off at once, opting back in removes
 // the row, and Fluxer gets a plain "Discord only" answer.
+import './helpers/presenceIntentOn.js';
 import './helpers/tmpDb.js';
 import test, { afterEach } from 'node:test';
 import assert from 'node:assert/strict';
@@ -54,7 +55,8 @@ test('opt out: stored, the role comes off, and a second opt-out says so', async 
   assert.match(first.content, /^Done: Sylo will not give you the live role/);
   assert.match(first.content, /taken off you/);
   assert.equal(first.flags, 64, 'a private reply');
-  assert.ok(!m.roles.cache.has(live.id));
+  assert.ok(!w.has(m, live));
+  assert.ok(!m.roles.cache.has(live.id), 'and the cached member knows');
   assert.equal(await isLiveOptedOut(w.key, m.id), true);
 
   const again = await run(w, m, 'optout');
@@ -73,7 +75,7 @@ test('opt in: the row goes, and a streaming member gets the role back', async ()
   assert.equal(await isLiveOptedOut(w.key, m.id), false);
   // The reconcile runs in the background: wait for the queue.
   await queueReconcile(w.guild);
-  assert.ok(m.roles.cache.has(live.id));
+  assert.ok(w.has(m, live));
 
   const again = await run(w, m, 'optin');
   assert.match(again.content, /You have not opted out/);

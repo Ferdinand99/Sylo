@@ -8,6 +8,7 @@
 import { MODULES, getModule, moduleOnPlatform } from '../../modules/registry.js';
 import { config as appConfig } from '../../config.js';
 import { NEEDS_PRESENCE } from '../../modules/serverStats.js';
+import { normaliseLiveRoleConfig } from '../../modules/liveRole.js';
 import { getGuildModules } from '../../db/modules.js';
 import { countOpenAppeals } from '../../db/appeals.js';
 import { openTicketCount } from '../../db/tickets.js';
@@ -87,6 +88,18 @@ export function moduleProblems(id, cfg, guild) {
     }
     if (config.joinEnabled && !config.joinChannel) out.push('The welcome message has no channel');
     if (config.leaveEnabled && !config.leaveChannel) out.push('The leave message has no channel');
+  }
+  if (id === 'live-role') {
+    const lr = normaliseLiveRoleConfig(config);
+    if (lr.paused === 'mass-removal') {
+      out.push(
+        `Paused: one check would have taken the live role from ${lr.pausedCount} members at once. Check who has the role, then save the settings to resume`
+      );
+    }
+    if (lr.roleId && hasRole(guild, lr.roleId) === false) {
+      // REQUIRED already says the role no longer exists; this says what that means.
+      out.push('The module is paused until you create a new live role');
+    }
   }
   if (id === 'server-stats') {
     const online = (Array.isArray(config.channels) ? config.channels : []).some((c) =>

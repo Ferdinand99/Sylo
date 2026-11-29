@@ -10,7 +10,17 @@ import { config } from '../src/config.js';
 import { setGuildModule } from '../src/db/modules.js';
 import { getModule, intentsSatisfied, missingIntents } from '../src/modules/registry.js';
 import { normaliseServerStats, refreshGuild } from '../src/modules/serverStats.js';
-import { sweepLiveRoles } from '../src/modules/liveRole.js';
+import {
+  _setChangeGapMs,
+  afterLiveRoleChange,
+  queueClear,
+  queueReconcile,
+  reconcileGuild,
+  sweepLiveRoles,
+} from '../src/modules/liveRole.js';
+import { dispatch } from '../src/modules/dispatch.js';
+import { execute as liveCommand } from '../src/bot/commands/live.js';
+import { addLiveOptOut, isLiveOptedOut } from '../src/db/liveRole.js';
 import { moduleProblems } from '../src/web/lib/overviewAttention.js';
 import { buildOverview } from '../src/web/lib/overviewSummary.js';
 import { fakeGuild } from './helpers/fakeGuild.js';
@@ -84,12 +94,48 @@ test('"Online members" is left as it is, and the overview says why', async () =>
   ]);
 });
 
-test('the live role sweep does nothing', async () => {
+test('every live role path does nothing: sweep, queue, reconcile, clear, a server becoming available, the switch, /live', async () => {
+  _setChangeGapMs(0);
   const w = liveWorld();
-  const live = w.addRole('Live now', { position: 2 });
-  await setGuildModule(w.key, 'live-role', { enabled: true, config: { roleId: live.id } });
-  w.addMember('Ada', { presence: { activities: [streaming()] } });
+  const live = w.addRole('🔴 Live', { position: 2 });
+  const cfg = { roleId: live.id, createdRoleIds: [live.id] };
+  await setGuildModule(w.key, 'live-role', { enabled: true, config: cfg });
+  const streamer = w.addMember('Ada', { presence: { activities: [streaming()] } });
+  const holder = w.addMember('Bob', { roles: [live] });
+  const offline = w.addMember('Cy', { roles: [live], cached: false });
+
   await sweepLiveRoles();
-  await new Promise((r) => setTimeout(r, 10));
-  assert.equal(w.changes.length, 0);
+  await queueReconcile(w.guild, { force: true });
+  assert.deepEqual(await reconcileGuild(w.guild, cfg), { added: 0, removed: 0, skipped: 0 });
+  await queueClear(w.guild, live.id);
+  await dispatch('guildAvailable', w.key, w.guild);
+  await afterLiveRoleChange(w.guild, { prevConfig: cfg, prevEnabled: false });
+  await setGuildModule(w.key, 'live-role', { enabled: false });
+  await afterLiveRoleChange(w.guild, { prevConfig: cfg, prevEnabled: true });
+  await dispatch('presenceUpdate', w.key, {
+    old: null,
+    new: { guild: w.guild, userId: streamer.id, status: 'online', activities: [streaming()] },
+  });
+
+  // /live: the choice is still recorded, but the role is not touched.
+  await setGuildModule(w.key, 'live-role', { enabled: true });
+  const replies = [];
+  const run = (member, sub) =>
+    liveCommand({
+      inGuild: () => true,
+      guild: w.guild,
+      user: { id: member.id },
+      member,
+      options: { getSubcommand: () => sub },
+      reply: async (p) => replies.push(p),
+    });
+  await run(holder, 'optout');
+  assert.equal(await isLiveOptedOut(w.key, holder.id), true);
+  await addLiveOptOut(w.key, streamer.id);
+  await run(streamer, 'optin');
+  await queueReconcile(w.guild, { force: true });
+
+  assert.deepEqual(w.changes, [], 'no role was given or taken');
+  assert.equal(w.fetches.all, 0, 'no member list was loaded');
+  assert.ok(w.has(holder, live) && w.has(offline, live) && !w.has(streamer, live));
 });
