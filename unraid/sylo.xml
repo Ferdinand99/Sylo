@@ -20,7 +20,7 @@
 
 Setup: create a Discord application at https://discord.com/developers/applications, then set DISCORD_TOKEN (Bot tab) and DISCORD_CLIENT_ID (General Information). Invite the bot with the scopes "bot" and "applications.commands".
 
-Intents: the member/message-driven modules (logging, welcome, reaction roles, verification, leveling, server statistics, invite tracker, auto-moderation, counting, autoresponder, starboard) need the "Server Members" and/or "Message Content" intents enabled on the Developer Portal Bot page, and the live role and the online-members statistic need "Presence". Leave INTENT_GUILD_MEMBERS / INTENT_MESSAGE_CONTENT / INTENT_GUILD_PRESENCES at their defaults, or set one to false to boot without that intent (its modules stay unavailable).
+Intents: the member/message-driven modules (logging, welcome, reaction roles, verification, leveling, server statistics, invite tracker, auto-moderation, counting, autoresponder, starboard) need the "Server Members" and/or "Message Content" intents enabled on the Developer Portal Bot page, and the live role and the online-members statistic need "Presence". Leave INTENT_GUILD_MEMBERS / INTENT_MESSAGE_CONTENT at their defaults, or set one to false to boot without that intent (its modules stay unavailable). INTENT_GUILD_PRESENCES is off by default: enable Presence on the Developer Portal first, then set it to true.
 
 Dashboard: runs open by default (use only on a trusted LAN). To require "Log in with Discord" for server admins, set DISCORD_CLIENT_SECRET and add http://[UNRAID-IP]:[HOST-PORT]/auth/discord/callback to the app's OAuth2 Redirects.
 
@@ -113,12 +113,12 @@ Community &amp; support: https://discord.gg/GAzR9k5hhS</Overview>
   <Config
     Name="INTENT_GUILD_PRESENCES"
     Target="INTENT_GUILD_PRESENCES"
-    Default="true"
-    Description="Whether to request the Presence privileged intent (needed by the live role and the Online members server statistic; presence is never stored). Must also be enabled on the Developer Portal Bot page. Set to false to boot without it - those features then stay unavailable."
+    Default="false"
+    Description="Whether to request the Presence privileged intent (needed by the live role and the Online members server statistic; presence is never stored). Off by default. Enable Presence Intent on the Developer Portal Bot page first, then set this to true - with it off those features stay unavailable."
     Type="Variable"
     Display="advanced"
     Required="false"
-    Mask="false">true</Config>
+    Mask="false">false</Config>
   <Config
     Name="INTENT_MESSAGE_CONTENT"
     Target="INTENT_MESSAGE_CONTENT"

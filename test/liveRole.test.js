@@ -75,7 +75,8 @@ test('the module: Presence intent, Discord only, normalised config', () => {
     '',
     'not itself'
   );
-  assert.deepEqual(missingIntents(def), [], 'the intent is on by default');
+  // Off by default, so an upgrade never asks Discord for an intent the bot was not given.
+  assert.deepEqual(missingIntents(def), ['GuildPresences'], 'the intent is off by default');
 });
 
 test('streamingActivity and the filter in front of the dispatch', () => {

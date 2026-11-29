@@ -10,7 +10,7 @@ a role's member count, the boost count, or the members who are online. MEE6-styl
 - **Manage Channels** (to rename), **Connect** on the stat channels (so they
   render), and ideally lock them so members can't join.
 - **Server Members** intent (`INTENT_GUILD_MEMBERS`) for accurate member counts.
-- **Presence** intent (`INTENT_GUILD_PRESENCES`, on by default) for **Online members**.
+- **Presence** intent (`INTENT_GUILD_PRESENCES=true`, off by default) for **Online members**.
 
 ## Settings
 

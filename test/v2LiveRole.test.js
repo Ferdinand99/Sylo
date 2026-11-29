@@ -2,6 +2,7 @@
 // the normalising and the audit row, refusing a role other members already have, the switch (on reconciles,
 // off takes the role off everyone), and Fluxer (no card, no switch, no saving). Who may call these routes is
 // in v2.permissions*.test.js.
+import './helpers/presenceIntentOn.js';
 import { startWebApp } from './helpers/webApp.js';
 import { v2Open, auditRows } from './helpers/v2Open.js';
 import { GID, CH, ROLE, fakeGuild } from './helpers/fakeGuild.js';

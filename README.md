@@ -198,9 +198,10 @@ The dashboard is then on `http://<host>:3000` (`WEB_PORT`).
 | `OWNER_IDS` | Your Discord user id(s); limits `/health` and the bot-wide pages to you |
 
 At least one platform must be configured. Keep an open dashboard on `localhost`
-or a trusted LAN only. The three privileged gateway intents are on by default; turn
-off the ones you don't need with `INTENT_GUILD_MEMBERS=false` /
-`INTENT_MESSAGE_CONTENT=false` / `INTENT_GUILD_PRESENCES=false`. Everything else (alert API keys, backups,
+or a trusted LAN only. The Server Members and Message Content intents are on by
+default; turn off the ones you don't need with `INTENT_GUILD_MEMBERS=false` /
+`INTENT_MESSAGE_CONTENT=false`. The Presence intent (live role, online members) is
+off until you enable it in the Developer Portal and set `INTENT_GUILD_PRESENCES=true`. Everything else (alert API keys, backups,
 logging, push) is optional and listed in [`.env.example`](.env.example) and the
 [environment variable table](docs/self-hosting.md#environment-variables).
 

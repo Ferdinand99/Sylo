@@ -1,4 +1,4 @@
-// A Sylo started with INTENT_GUILD_PRESENCES=false: the intent is not requested, the live role module is
+// A Sylo started with INTENT_GUILD_PRESENCES=false (the default): the intent is not requested, the live role module is
 // blocked (and its card says why), the overview warns when a presence feature is on, the "Online members"
 // channel is left as it is, and the live role does nothing.
 import './helpers/noPresenceIntent.js';

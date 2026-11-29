@@ -37,8 +37,8 @@ stored so staff can read the thread from the Dashboard (see section 2).
 
 ## 1a. Presence (online status and activities)
 
-Sylo uses the Discord *Presence* privileged intent (it is enabled by default). With
-it, Discord tells Sylo whether a member is online, idle, on do not disturb or offline,
+Sylo uses the Discord *Presence* privileged intent (the instances covered by this
+policy have it enabled). With it, Discord tells Sylo whether a member is online, idle, on do not disturb or offline,
 and what they are doing (for example streaming, with a link to the stream). Two
 optional features use it:
 
@@ -421,6 +421,11 @@ Consider your own legal obligations for the data your instance stores.
 This policy may be updated; the "Last updated" date will change and the revised
 version will be published at the same URL.
 
+- **29 November 2026** — added presence (section 1a): the Live role module and the
+  "Online members" server statistic use the Discord Presence intent; presence is
+  processed in real time and never stored, and the only data kept is the list of
+  members who opted out of the live role, which `/live optin`, `/forget` and the
+  removal of the Bot delete (section 7, retention schedule).
 - **2 November 2026** — event pages for events in private channels: the Dashboard login
   is now also used to check that a member may open such a page (sections 2, 3 and 4), so
   ordinary members, not only server administrators, can have a dashboard account and a

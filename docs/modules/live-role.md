@@ -11,8 +11,8 @@ link to the stream in a channel. Beta, Discord only.
 
 - **Manage Roles**, with Sylo's highest role above the live role.
 - **Send Messages** in the announcement channel, if you use one.
-- The **Presence** intent (`INTENT_GUILD_PRESENCES`, on by default). Without it the module is
-  shown as blocked.
+- The **Presence** intent: switch on **Presence Intent** on the Discord Developer Portal and set
+  `INTENT_GUILD_PRESENCES=true` (it is off by default). Without it the module is shown as blocked.
 - Optional: the **Server Members** intent. With it, Sylo also finds a live role left on a member
   who is offline when it starts (otherwise that member loses it the next time they come online).
 

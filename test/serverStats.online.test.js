@@ -2,6 +2,7 @@
 // do not disturb count; offline does not), kept by the normaliser, not offered on Fluxer, and a channel that
 // cannot be counted (Fluxer; no Presence intent: presenceIntentOff.test.js) is left as it is
 // instead of renamed to 0.
+import './helpers/presenceIntentOn.js';
 import './helpers/tmpDb.js';
 import test, { afterEach } from 'node:test';
 import assert from 'node:assert/strict';
