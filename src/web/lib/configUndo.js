@@ -60,6 +60,7 @@ import { normaliseWelcomeConfig } from '../../modules/welcome.js';
 import { normaliseEconomyConfig } from '../../modules/economy.js';
 import { syncGuildAutomod } from '../../bot/lib/automodSync.js';
 import { guildTextChannels } from './discord.js';
+import { liveRoleInUse, normaliseLiveRoleConfig } from '../../modules/liveRole.js';
 import { canPostInChannel } from './modlogChannel.js';
 import { shouldSaveBotMasters } from './botMasters.js';
 import {
@@ -136,6 +137,14 @@ export const UNDOABLE = {
       }),
   },
   birthdays: { normalise: (cfg) => normaliseBirthdaysConfig(cfg) },
+  // A role that members now have for something else is not put back (see the route in v2Api.js).
+  'live-role': {
+    normalise: (cfg, { guild }) => {
+      const out = normaliseLiveRoleConfig(cfg);
+      if (out.roleId && liveRoleInUse(guild, out.roleId) > 0) out.roleId = '';
+      return out;
+    },
+  },
   counting: { normalise: (cfg) => normaliseCountingConfig(cfg) },
   economy: { normalise: (cfg) => normaliseEconomyConfig(cfg) },
   'free-games': {

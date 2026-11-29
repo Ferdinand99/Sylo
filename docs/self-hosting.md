@@ -98,6 +98,7 @@ At least one platform must be configured.
 | `ITAD_API_KEY`            | —                               | IsThereAnyDeal key — adds non-Epic stores to the Free games module |
 | `INTENT_GUILD_MEMBERS`    | `true`                          | Request the Server Members privileged intent |
 | `INTENT_MESSAGE_CONTENT`  | `true`                          | Request the Message Content privileged intent |
+| `INTENT_GUILD_PRESENCES`  | `true`                          | Request the Presence privileged intent |
 | `GAMETOOLS_API_BASE`      | `https://api.gametools.network` | Stats API base URL |
 | `STATS_CACHE_TTL_MINUTES` | `5`                             | How long stats lookups are cached |
 | `DATABASE_PATH`           | `./data/sylo.db`                | SQLite file path |
@@ -116,12 +117,13 @@ At least one platform must be configured.
 
 ### Privileged intents
 
-Both privileged intents default **on**. Several modules need them:
+All three privileged intents default **on**. Several modules need them:
 
 | Intent | Env var | Modules that need it |
 |---|---|---|
 | Server Members | `INTENT_GUILD_MEMBERS` | logging, roles, verification, welcome, leveling, server-stats, invite-tracker |
 | Message Content | `INTENT_MESSAGE_CONTENT` | logging, autoresponder, counting, automod, starboard; the Quote board's `/quote save <message link>` (its "Save quote" menu works without) |
+| Presence | `INTENT_GUILD_PRESENCES` | live-role; the **Online members** counter of server-stats. Processed as it arrives, never stored |
 
 Enable them on the Discord Developer Portal (**Bot → Privileged Gateway
 Intents**). If you don't want those modules, set the env var to `false` and Sylo
@@ -475,6 +477,16 @@ and the Sylo app shows the same to operators (see [mobile-app.md](mobile-app.md#
   Sylo's Wise Wren token on behalf of whoever sent the request. Set up a login, or set
   `WISE_WREN_ALLOW_OPEN_MODE=true` if you accept that on a network you trust.
 
+### Upgrading to 5.4
+
+- **Sylo now asks Discord for the Presence intent** (`INTENT_GUILD_PRESENCES`, on by default), for
+  the new Live role module and the **Online members** server statistic. Before you start 5.4,
+  switch on **Presence Intent** on the Discord Developer Portal (**Bot → Privileged Gateway
+  Intents**), or set `INTENT_GUILD_PRESENCES=false`. Otherwise Discord refuses the login with
+  "Used disallowed intents". A verified bot (100+ servers) needs Discord's approval for it.
+- **No database steps.** The new table for live role opt-outs is created on start, with the
+  usual pre-migration snapshot.
+
 ### Upgrading to 5.0
 
 Sylo 5.0 removes the classic dashboard. There are no database steps: just upgrade as
@@ -539,7 +551,7 @@ described above.
 
 | Symptom | Cause / fix |
 |---|---|
-| `Used disallowed intents` on start | A privileged intent is requested but not enabled in the Developer Portal. Enable it, or set `INTENT_GUILD_MEMBERS=false` / `INTENT_MESSAGE_CONTENT=false`. |
+| `Used disallowed intents` on start | A privileged intent is requested but not enabled in the Developer Portal. Enable it, or set `INTENT_GUILD_MEMBERS=false` / `INTENT_MESSAGE_CONTENT=false` / `INTENT_GUILD_PRESENCES=false`. |
 | Slash commands don't appear | Global registration takes up to ~1 hour. Set `DISCORD_DEV_GUILD_IDS` for instant per-server registration, or wait. `npm run register` re-syncs. |
 | "Log in with Discord" loops / `redirect_uri` mismatch | The Developer Portal **Redirect** must exactly equal `<DASHBOARD_URL>/auth/discord/callback`, scheme and port included. |
 | `SQLITE_CANTOPEN` | The data directory isn't writable by uid 100. `chown -R 100:101 <data path>`. |

@@ -5,6 +5,7 @@ import { guildKey, guildKeyOf } from '../../platform/platformOf.js';
 import { Events } from 'discord.js';
 import { dispatch } from '../../modules/dispatch.js';
 import { clearTempBan } from '../../db/tempBans.js';
+import { streamingChanged } from '../../modules/liveRole.js';
 import '../../modules/index.js'; // side-effect: registers module handlers
 
 /** @param {import('discord.js').Client} client */
@@ -51,6 +52,16 @@ export function register(client) {
   client.on(Events.InviteCreate, (invite) => dispatch('inviteCreate', guildKeyOf(invite), invite));
   client.on(Events.InviteDelete, (invite) => dispatch('inviteDelete', guildKeyOf(invite), invite));
   client.on(Events.GuildCreate, (guild) => dispatch('guildCreate', guildKey(guild), guild));
+  // A server that was unavailable (a Discord outage) is back; what happened meanwhile was not seen.
+  client.on(Events.GuildAvailable, (guild) => dispatch('guildAvailable', guildKey(guild), guild));
+
+  // Presence updates (Presence intent) are the busiest event by far, and a dispatch reads the database, so
+  // only the ones that can change the live role go through: a stream that starts or ends, or the first
+  // presence Sylo sees for a member. Nothing from a presence is stored.
+  client.on(Events.PresenceUpdate, (oldPresence, newPresence) => {
+    if (!newPresence?.guild || !streamingChanged(oldPresence, newPresence)) return;
+    dispatch('presenceUpdate', guildKey(newPresence.guild), { old: oldPresence, new: newPresence });
+  });
 
   client.on(Events.ChannelCreate, (channel) => {
     if (guildKeyOf(channel)) dispatch('channelCreate', guildKeyOf(channel), channel);

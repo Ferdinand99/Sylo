@@ -5,7 +5,9 @@
 // (information for the operator alone: nothing an admin can fix), and the work that is waiting for a
 // person (open tickets, appeals, applications and suggestions). Every module item carries the dashboard
 // address of the page where it is fixed.
-import { MODULES, getModule } from '../../modules/registry.js';
+import { MODULES, getModule, moduleOnPlatform } from '../../modules/registry.js';
+import { config as appConfig } from '../../config.js';
+import { NEEDS_PRESENCE } from '../../modules/serverStats.js';
 import { getGuildModules } from '../../db/modules.js';
 import { countOpenAppeals } from '../../db/appeals.js';
 import { openTicketCount } from '../../db/tickets.js';
@@ -43,6 +45,7 @@ export const REQUIRED = {
   'auto-react': [[LIST, 'rules', 'Auto-react rules']],
   'custom-commands': [[LIST, 'commands', 'Commands']],
   'temp-voice': [[LIST, 'hubs', 'Hub channels']],
+  'live-role': [[ROLE, 'roleId', 'The live role']],
   'server-stats': [[LIST, 'channels', 'Statistics channels']],
   honeypot: [[LIST, 'channels', 'Honeypot channels']],
   'apple-connect': [[CHANNEL, 'channelId', 'The channel']],
@@ -85,6 +88,18 @@ export function moduleProblems(id, cfg, guild) {
     if (config.joinEnabled && !config.joinChannel) out.push('The welcome message has no channel');
     if (config.leaveEnabled && !config.leaveChannel) out.push('The leave message has no channel');
   }
+  if (id === 'server-stats') {
+    const online = (Array.isArray(config.channels) ? config.channels : []).some((c) =>
+      NEEDS_PRESENCE.has(c?.type)
+    );
+    if (online && platformOfGuild(guild) !== 'discord') {
+      out.push('Online members is not available on Fluxer, so that channel is not updated');
+    } else if (online && !appConfig.intentGuildPresences) {
+      out.push(
+        'Online members needs the Presence intent, which this Sylo does not request, so that channel is not updated'
+      );
+    }
+  }
   return out;
 }
 
@@ -109,8 +124,10 @@ export async function buildAttention(guild, { owner = true, modules, openTickets
   ]);
   const problems = [];
   const waitingForOwner = [];
+  const platform = platformOfGuild(guild);
   for (const def of MODULES) {
     if (!owner && def.ownerOnly) continue;
+    if (!moduleOnPlatform(def, platform)) continue;
     const row = rows.get(def.id);
     if (!(row?.enabled ?? def.defaultEnabled)) continue;
     const keys = owner ? missingOwnerKeys(def.id) : null;
@@ -123,7 +140,7 @@ export async function buildAttention(guild, { owner = true, modules, openTickets
   return {
     problems,
     waitingForOwner,
-    platform: platformOfGuild(guild),
+    platform,
     missingPermissions: missingPermissions(guild),
     waiting: { tickets, appeals, applications, suggestions },
     health: await healthOf(guild, { owner, modules: [...rows.values()] }),

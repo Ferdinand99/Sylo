@@ -130,6 +130,11 @@ const FORMAT = {
     ...(num(l, 'Upcoming events') ? [`${num(l, 'Upcoming events')} upcoming`] : []),
     ...(isOn(l, 'Event pages') ? ['event pages'] : []),
   ],
+  'live-role': (l) => [
+    ...(isOn(l, 'Live role') ? [`${name(value(l, 'Live role'))} role`] : ['No role yet']),
+    ...(num(l, 'Live now') ? [`${num(l, 'Live now')} live now`] : []),
+    ...(isOn(l, 'Posts in') ? [`posts in ${value(l, 'Posts in')}`] : []),
+  ],
   'temp-roles': (l) =>
     num(l, 'Active temporary roles') ? [`${num(l, 'Active temporary roles')} active`] : [],
   suggestions: (l) => [

@@ -106,6 +106,9 @@ export function moduleGrantSites(moduleId, cfg = {}) {
       return [{ roleId: String(cfg.verifiedRoleId ?? ''), site: `verified:${cfg.channelId ?? ''}` }];
     case 'birthdays':
       return [{ roleId: String(cfg.roleId ?? ''), site: 'birthday' }];
+    case 'live-role':
+      // Who receives it: everyone who streams, or only the members with the required role.
+      return [{ roleId: String(cfg.roleId ?? ''), site: `live:${cfg.requiredRoleId ?? ''}` }];
     case 'auto-react':
       return list(cfg.rules)
         .filter((r) => r?.roleAction !== 'remove')

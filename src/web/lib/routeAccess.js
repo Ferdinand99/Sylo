@@ -66,6 +66,8 @@ export const ROUTE_ACCESS = Object.freeze({
   'POST /guilds/:guildId/modules/automod/config': 'edit',
   'GET /guilds/:guildId/modules/sticky/config': 'view',
   'POST /guilds/:guildId/modules/sticky/config': 'edit',
+  'GET /guilds/:guildId/modules/live-role/config': 'view',
+  'POST /guilds/:guildId/modules/live-role/config': 'edit',
   'GET /guilds/:guildId/modules/auto-threads/config': 'view',
   'POST /guilds/:guildId/modules/auto-threads/config': 'edit',
   'GET /guilds/:guildId/modules/server-stats/config': 'view',

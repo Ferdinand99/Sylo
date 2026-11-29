@@ -32,7 +32,8 @@ export async function execute(interaction) {
       flags: MessageFlags.Ephemeral,
       content:
         `This permanently deletes your **XP / level**, **ticket history**, **ban appeals**, ` +
-        `**invite records**, **AFK status**, **saved birthday**, **introduction** (answers and card), **applications** (answers and posts), **economy account, transactions and shop items** and **giveaway entries** in **${interaction.guild.name}**. ` +
+        `**invite records**, **AFK status**, **saved birthday**, **introduction** (answers and card), **applications** (answers and posts), **economy account, transactions and shop items**, **giveaway entries** and a **live role opt-out** in **${interaction.guild.name}**. ` +
+        `Without the opt-out, Sylo may give you the live role again while you stream; run /live optout afterwards to keep it off. ` +
         `Roles you bought in the shop (temporary or permanent) are taken off you first, because the shop records that keep them are deleted. ` +
         `The economy keeps a short record (7 days) of your daily, work and rob cooldowns and that you already got the starting balance, so /forget cannot be used to reset them. ` +
         `A cooldown after a denied application stays until it has run out, for the same reason. The same goes for giveaway prizes: a record of which giveaway paid you (the giveaway and your id, no amount) stays so a prize cannot be paid twice. ` +
@@ -67,6 +68,7 @@ export async function execute(interaction) {
       { name: 'AFK status', value: String(r.afk), inline: true },
       { name: 'Saved birthday', value: String(r.birthdays), inline: true },
       { name: 'Giveaway entries', value: String(r.giveawayEntries), inline: true },
+      { name: 'Live role opt-out', value: String(r.liveRoleOptOut), inline: true },
       { name: 'Event sign-ups', value: String(r.eventSignups), inline: true },
       { name: 'Events you hosted (host name removed)', value: String(r.eventsHosted), inline: true },
       {

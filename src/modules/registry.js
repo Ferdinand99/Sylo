@@ -11,7 +11,7 @@ import { config } from '../config.js';
  * @property {string} description       One-line summary for the module list.
  * @property {string} icon             Emoji shown in the sidebar.
  * @property {string[]} requiredIntents Privileged intents the module needs
- *   ("GuildMembers", "MessageContent"). Empty = works with the base intents.
+ *   ("GuildMembers", "MessageContent", "GuildPresences"). Empty = works with the base intents.
  * @property {boolean} defaultEnabled   Whether it is on by default in a new guild.
  * @property {boolean} configurable     Whether it has a settings panel yet.
  * @property {boolean} [beta]           Shows a "Beta" tag wherever the module is listed.
@@ -19,6 +19,8 @@ import { config } from '../config.js';
  * @property {boolean} [ownerOnly]   Only the Sylo owner (OWNER_IDS / FLUXER_OWNER_IDS) may see,
  *   enable, configure or read it: hidden from everyone else and refused server-side
  *   (see web/middleware/ownerOnlyModules.js).
+ * @property {Array<'discord' | 'fluxer'>} [platforms]  Only these platforms can run it (all when left out):
+ *   on any other platform the module has no card, cannot be switched on and does nothing.
  */
 
 /** @type {ModuleDef[]} */
@@ -351,6 +353,19 @@ export const MODULES = [
     beta: true,
   },
   {
+    id: 'live-role',
+    name: 'Live role',
+    description:
+      'Give members a role while they stream (their Discord status shows "Streaming"), and optionally post a link to the stream.',
+    icon: '🔴',
+    requiredIntents: ['GuildPresences'],
+    defaultEnabled: false,
+    configurable: true,
+    beta: true,
+    // Fluxer sends no presence (status or activities) to bots.
+    platforms: ['discord'],
+  },
+  {
     id: 'auto-threads',
     name: 'Auto threads',
     description: 'Open a thread for every new post in chosen channels, named from a template. Discord only.',
@@ -463,20 +478,25 @@ export function isBeta(id) {
   return BETA_PAGES.includes(id) || getModule(id)?.beta === true;
 }
 
+/** Whether a privileged intent is switched on in config (an unknown name counts as on). */
+export function intentEnabled(intent) {
+  if (intent === 'GuildMembers') return config.intentGuildMembers;
+  if (intent === 'MessageContent') return config.intentMessageContent;
+  if (intent === 'GuildPresences') return config.intentGuildPresences;
+  return true;
+}
+
 /** Whether every intent a module needs is currently enabled in config. */
 export function intentsSatisfied(mod) {
-  return mod.requiredIntents.every((i) => {
-    if (i === 'GuildMembers') return config.intentGuildMembers;
-    if (i === 'MessageContent') return config.intentMessageContent;
-    return true;
-  });
+  return mod.requiredIntents.every(intentEnabled);
 }
 
 /** Human list of the intents a module is missing, for the UI. */
 export function missingIntents(mod) {
-  return mod.requiredIntents.filter((i) => {
-    if (i === 'GuildMembers') return !config.intentGuildMembers;
-    if (i === 'MessageContent') return !config.intentMessageContent;
-    return false;
-  });
+  return mod.requiredIntents.filter((i) => !intentEnabled(i));
+}
+
+/** Whether a module can run on a platform ('discord' | 'fluxer'); see `platforms` on ModuleDef. */
+export function moduleOnPlatform(mod, platform) {
+  return !mod?.platforms || mod.platforms.includes(platform);
 }

@@ -69,6 +69,7 @@ import { normaliseWelcomeConfig } from '../../modules/welcome.js';
 import { syncGuildAutomod } from '../../bot/lib/automodSync.js';
 import { cancelApplicationSessions } from '../../modules/applications.js';
 import { clearScope } from '../../db/postedKeys.js';
+import { liveRoleInUse, normaliseLiveRoleConfig } from '../../modules/liveRole.js';
 
 /** The word a person types to confirm an import. */
 export const IMPORT_CONFIRM_WORD = 'IMPORT';
@@ -255,6 +256,15 @@ const IMPORTERS = {
   // setGuildModule as the operator's own save (routes/v2Api.js).
   'apple-connect': { prepare: (c) => normaliseAppleConfig(c) },
   birthdays: { prepare: (c) => normaliseBirthdaysConfig(c) },
+  // Like the route: a role members already have for something else is not taken, because Sylo would take it
+  // off everyone who is not streaming. The module then waits for a role to be picked on its page.
+  'live-role': {
+    prepare: (c, _prev, guild) => {
+      const config = normaliseLiveRoleConfig(c);
+      if (config.roleId && liveRoleInUse(guild, config.roleId) > 0) config.roleId = '';
+      return config;
+    },
+  },
   counting: { prepare: (c) => normaliseCountingConfig(c) },
   moderation: { prepare: (c) => normaliseModerationConfig(c) },
   'auto-threads': {

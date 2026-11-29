@@ -4,7 +4,8 @@
 import { primaryClient, platformOfGuild } from '../../platform/platformOf.js';
 import { PermissionFlagsBits } from 'discord.js';
 import { config } from '../../config.js';
-import { MODULES, getModule, missingIntents } from '../../modules/registry.js';
+import { MODULES, getModule, missingIntents, moduleOnPlatform } from '../../modules/registry.js';
+import { NEEDS_PRESENCE } from '../../modules/serverStats.js';
 import { getGuildModules } from '../../db/modules.js';
 import { getGuildSettings } from '../../db/guildSettings.js';
 import { getCommandOverrides } from '../../db/commandOverrides.js';
@@ -59,6 +60,7 @@ const LAYOUT = [
       'welcome-channel',
       'roles',
       'temp-roles',
+      'live-role',
       'counting',
       'leveling',
       'economy',
@@ -183,17 +185,22 @@ export function missingPermissions(guild) {
 }
 
 async function buildHealth(guild, settings, state, owner = true) {
-  const visible = MODULES.filter((d) => owner || !d.ownerOnly);
+  const platform = platformOfGuild(guild);
+  const visible = MODULES.filter((d) => (owner || !d.ownerOnly) && moduleOnPlatform(d, platform));
   const missingPerms = missingPermissions(guild);
 
   // Which privileged intents an *enabled* module actually needs right now.
   let needMembers = false;
   let needContent = false;
+  let needPresences = false;
   for (const def of MODULES) {
     if (!(state.get(def.id)?.enabled ?? def.defaultEnabled)) continue;
     if (def.requiredIntents.includes('GuildMembers')) needMembers = true;
     if (def.requiredIntents.includes('MessageContent')) needContent = true;
+    if (def.requiredIntents.includes('GuildPresences')) needPresences = true;
   }
+  // Server statistics needs presence only for its "Online members" counter.
+  if (usesPresenceStats(state.get('server-stats'))) needPresences = true;
 
   const enabledCount = visible.filter((d) => state.get(d.id)?.enabled ?? d.defaultEnabled).length;
   const discord = platformOfGuild(guild) === 'discord';
@@ -203,9 +210,11 @@ async function buildHealth(guild, settings, state, owner = true) {
     intents: {
       members: config.intentGuildMembers,
       content: config.intentMessageContent,
+      presences: config.intentGuildPresences,
       // Privileged intents are a Discord concept; Fluxer has none to warn about.
       membersBlocking: discord && needMembers && !config.intentGuildMembers,
       contentBlocking: discord && needContent && !config.intentMessageContent,
+      presencesBlocking: discord && needPresences && !config.intentGuildPresences,
     },
     modlog: {
       set: Boolean(settings?.modlog_channel_id),
@@ -216,6 +225,13 @@ async function buildHealth(guild, settings, state, owner = true) {
   };
 }
 
+/** Whether the server statistics module is on with a counter that needs presence ("Online members"). */
+export function usesPresenceStats(row) {
+  if (!row?.enabled) return false;
+  const channels = Array.isArray(row.config?.channels) ? row.config.channels : [];
+  return channels.some((c) => NEEDS_PRESENCE.has(c?.type));
+}
+
 async function buildCard(id, guild, settings, state) {
   if (id === 'general') return generalCard(guild, settings);
   if (id === 'commands') return commandsCard(guild);
@@ -223,6 +239,8 @@ async function buildCard(id, guild, settings, state) {
 
   const def = getModule(id);
   if (!def) return null;
+  // A module this platform cannot run (the live role on Fluxer) has no card, so no sidebar link either.
+  if (!moduleOnPlatform(def, platformOfGuild(guild))) return null;
   const row = state.get(id);
   const enabled = row?.enabled ?? def.defaultEnabled;
   const missing = platformOfGuild(guild) === 'discord' ? missingIntents(def) : [];
@@ -358,6 +376,19 @@ async function moduleLines(id, guild, cfg) {
       return [
         forms ? on('Forms', String(forms)) : off('Forms', 'none'),
         pending ? on('Waiting for a decision', String(pending)) : neutral('Waiting for a decision', '0'),
+      ];
+    }
+    case 'live-role': {
+      const role = cfg.roleId ? guild.roles?.cache?.get(cfg.roleId) : null;
+      const required = cfg.requiredRoleId ? guild.roles?.cache?.get(cfg.requiredRoleId) : null;
+      const announce = channelName(guild, cfg.announceChannelId);
+      // Who has the role now is who is live (the role is the module's only state).
+      const live = role ? (role.members?.size ?? 0) : 0;
+      return [
+        role ? on('Live role', `@${role.name}`) : off('Live role', 'not set'),
+        required ? on('Only members with', `@${required.name}`) : neutral('Only members with', 'everyone'),
+        announce ? on('Posts in', `#${announce}`) : off('Posts in', 'off'),
+        neutral('Live now', String(live)),
       ];
     }
     case 'auto-threads': {

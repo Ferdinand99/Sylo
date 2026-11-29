@@ -428,6 +428,9 @@ export const config = Object.freeze({
   // disabled) rather than hitting a "disallowed intents" login error.
   intentGuildMembers: optionalBool('INTENT_GUILD_MEMBERS', true),
   intentMessageContent: optionalBool('INTENT_MESSAGE_CONTENT', true),
+  // Presence (online status and activities), for the Live role module and the "Online members"
+  // server statistic. Processed as it arrives; nothing from it is stored.
+  intentGuildPresences: optionalBool('INTENT_GUILD_PRESENCES', true),
 
   // Misc
   nodeEnv: optional('NODE_ENV', 'development'),

@@ -76,6 +76,7 @@ import '../src/db/economy.js';
 import '../src/db/economyShop.js';
 import '../src/db/collectibleImages.js';
 import '../src/db/welcomeSent.js';
+import '../src/db/liveRole.js';
 import '../src/db/pushEvents.js';
 import '../src/db/leaderboardVanity.js';
 import '../src/db/tempBans.js';

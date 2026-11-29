@@ -1,7 +1,7 @@
 # Privacy Policy — Sylo
 
 **Effective date:** 2 September 2026
-**Last updated:** 2 November 2026
+**Last updated:** 29 November 2026
 
 This Privacy Policy explains what data the **Sylo** Discord application and its
 test instance **Sylo - Test** (the "Bot"), the Sylo web dashboard (the
@@ -34,6 +34,26 @@ Sylo does **not** keep a copy of message content, **with one exception:**
 **modmail ticket transcripts**. When the Tickets module is enabled, the full
 text and attachment links of the conversation between a member and staff are
 stored so staff can read the thread from the Dashboard (see section 2).
+
+## 1a. Presence (online status and activities)
+
+Sylo uses the Discord *Presence* privileged intent (it is enabled by default). With
+it, Discord tells Sylo whether a member is online, idle, on do not disturb or offline,
+and what they are doing (for example streaming, with a link to the stream). Two
+optional features use it:
+
+- **Live role** — while a member streams, Sylo gives them a role the server chose,
+  and takes it off when they stop. If the server wants, Sylo also posts in a channel
+  that the member is live, with the stream title and link.
+- **Server statistics: Online members** — a channel name shows how many members are
+  not offline.
+
+Presence is processed in real time, as Discord sends it, and is **never stored**:
+Sylo does not write anyone's status, activities or stream links to its database or
+logs. The role is the only record of who is live. The only data kept is the list of
+members who opted out of the live role (server ID and user ID). To opt out, run
+`/live optout` in the server: Sylo takes the role off you and never gives it to you
+there again. `/live optin` removes the opt-out, and so does `/forget`.
 
 ## 2. Data the Bot stores
 
@@ -339,6 +359,7 @@ For any request the above does not cover, contact the Operator (section 9).
 | Weekly / monthly leveling period rows | ~10 weeks / ~6 months | Automatic pruning, or any of the leveling triggers above |
 | Invite tracking (tallies + attribution graph) | Until erased | `/forget`; admin-assisted erasure; Bot removed |
 | AFK status | Until the member returns or is erased | Member sends a message; `/forget`; Bot removed |
+| Live role opt-out (server and user ID) | Until the member opts back in | `/live optin`; `/forget`; admin-assisted erasure; Bot removed. Presence itself is never stored |
 | Birthdays | Until removed | Member or admin removes it; `/forget`; Bot removed |
 | Giveaway entries and currency prizes paid | Until the giveaway ends, then until erased | `/forget` (entries only — a finished giveaway's winner list is kept; of a paid prize only the giveaway and member ids stay, so it cannot be paid twice); Bot removed |
 | Event sign-ups (Join / Maybe) | Until the member leaves the event or is erased | The member presses Leave; `/forget`; Bot removed (`/forget` also removes you as the host of events you made; the title of a finished event is a server record and stays until the Bot is removed) |
