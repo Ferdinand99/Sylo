@@ -102,14 +102,15 @@ export default function ServerStats() {
                     </option>
                   ))}
                 </select>
-                {c.type === 'online' ? (
-                  <p className="v2-field-hint">
-                    Members who are online, idle or on do not disturb. Needs the Presence intent; Sylo stores
-                    nothing about anyone's status.
-                  </p>
-                ) : null}
               </div>
             </div>
+            {/* Below the row, not inside it: a hint in one column would change the widths of both. */}
+            {c.type === 'online' ? (
+              <p className="v2-field-hint">
+                Members who are online, idle or on do not disturb. Needs the Presence Intent; Sylo stores
+                nothing about anyone's status.
+              </p>
+            ) : null}
 
             <PlaceholderBar
               fields={[{ id: `ss-name-${c.key}`, label: 'Channel name', tokens: tokensFor('serverStats') }]}

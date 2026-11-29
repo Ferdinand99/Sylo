@@ -7,8 +7,7 @@ import SaveBar from '../components/SaveBar.jsx';
 import { useModuleForm } from '../components/useModuleForm.js';
 import { createLiveRole } from '../api.js';
 import { notify } from '../notify.js';
-
-const INTENT_NAMES = { GuildPresences: 'Presence', GuildMembers: 'Server Members' };
+import { intentList } from '../components/BlockedNote.jsx';
 const UNSAFE = {
   permissions:
     'the live role has a powerful permission (such as Administrator, Manage Roles, Ban Members or Mention Everyone)',
@@ -56,7 +55,7 @@ export default function LiveRole() {
   const roles = data.roles ?? [];
   const channels = data.channels ?? [];
   const role = data.role;
-  const missing = (data.missingIntents ?? []).map((i) => INTENT_NAMES[i] ?? i);
+  const missing = data.missingIntents ?? [];
 
   async function create() {
     if (creating) return;
@@ -84,8 +83,8 @@ export default function LiveRole() {
       </p>
       {missing.length ? (
         <p className="v2-note v2-row-warn">
-          Needs the {missing.join(' and ')} intent{missing.length === 1 ? '' : 's'}. Until they are switched
-          on for the bot, Sylo does not touch the role.
+          Needs the {intentList(missing)}. Until {missing.length > 1 ? 'they are' : 'it is'} switched on for
+          the bot, Sylo does not touch the role.
         </p>
       ) : null}
       {form.paused === 'mass-removal' ? (

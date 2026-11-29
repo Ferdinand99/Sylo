@@ -183,7 +183,7 @@ function ModuleRow({ card, guildId, tone, onToggle, selecting, picked, onPick })
           ) : (
             <span className="v2-modrow-control">
               <Switch
-                checked={card.enabled}
+                checked={card.enabled && !blocked}
                 onChange={(on) => onToggle(card, on)}
                 label={card.name}
                 disabled={blocked}

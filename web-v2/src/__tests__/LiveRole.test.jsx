@@ -87,7 +87,7 @@ describe('Live role form', () => {
     renderAtGuild(<LiveRole />, GUILD);
     expect((await screen.findByTestId('lr-role')).textContent).toMatch(/was deleted/);
     expect(screen.getByText(/taken the live role from 31 members at once/)).toBeTruthy();
-    expect(screen.getByText(/Needs the Presence intent/)).toBeTruthy();
+    expect(screen.getByText(/Needs the Presence Intent\./)).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Create live role' })).toBeTruthy();
   });
 
