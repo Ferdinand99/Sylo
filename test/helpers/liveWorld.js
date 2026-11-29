@@ -35,6 +35,7 @@ export function liveWorld({ platform = 'discord', manageRoles = true, botRank = 
   const posts = []; // { channelId, payload }
   const fetches = { all: 0, one: 0 };
   const created = []; // roles.create options
+  const deleted = []; // ids of deleted roles
 
   const client = { isReady: () => true, user: { id: BOT }, guilds: { cache: new Map() } };
   runtime.clients.discord = platform === 'fluxer' ? null : client;
@@ -69,6 +70,10 @@ export function liveWorld({ platform = 'discord', manageRoles = true, botRank = 
       get members() {
         return new Map([...memberCache].filter(([, m]) => m._roles.includes(id)));
       },
+      delete: async () => {
+        deleted.push(id);
+        roleCache.delete(id);
+      },
     };
     roleCache.set(id, role);
     return role;
@@ -89,6 +94,7 @@ export function liveWorld({ platform = 'discord', manageRoles = true, botRank = 
     presences: { cache: presenceCache },
     channels: { cache: channelCache },
     failCreate: false,
+    failFetch: false,
     members: {
       cache: memberCache,
       me: null,
@@ -101,6 +107,7 @@ export function liveWorld({ platform = 'discord', manageRoles = true, botRank = 
           return m;
         }
         fetches.all += 1;
+        if (guild.failFetch) throw new Error('Members did not arrive in time.');
         for (const mid of everyone.keys()) load(mid);
         return memberCache;
       },
@@ -181,6 +188,18 @@ export function liveWorld({ platform = 'discord', manageRoles = true, botRank = 
   };
   channelCache.set(channel.id, channel);
 
+  /** A channel overwrite for a role that allows these permission bits. */
+  const addOverwrite = (role, allow) => {
+    const overwrites = new Map([
+      [role.id, { id: role.id, allow: { bitfield: allow }, deny: { bitfield: 0n } }],
+    ]);
+    channelCache.set(`ow-${role.id}`, {
+      id: `ow-${role.id}`,
+      name: 'staff',
+      permissionOverwrites: { cache: overwrites },
+    });
+  };
+
   const perms = new Set(manageRoles ? ['ManageRoles'] : []);
   const botRole = addRole('Sylo', { position: botRank });
   guild.members.me = {
@@ -203,6 +222,8 @@ export function liveWorld({ platform = 'discord', manageRoles = true, botRank = 
     posts,
     fetches,
     created,
+    deleted,
+    addOverwrite,
     perms,
     addRole,
     addMember,

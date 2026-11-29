@@ -27,6 +27,13 @@ const LIST = 'list';
 // What a module must have before it does anything: [kind, config key, what it is called].
 // Only settings without which the module does nothing at all are listed; the optional ones
 // (a log channel for tickets, a ping role, the default channel of Events, ...) are not problems.
+// Why a live role is not safe to give to whoever streams (modules/liveRole.js, liveRoleUnsafe).
+const UNSAFE_WHY = {
+  permissions: 'the live role has a powerful permission (such as Administrator, Manage Roles or Ban Members)',
+  rank: 'the live role was moved above a role with a powerful permission; move it back to the bottom of the role list',
+  overwrites: 'a channel override gives the live role a powerful permission (such as Manage Messages)',
+};
+
 export const REQUIRED = {
   logging: [[CHANNEL, 'channel', 'The log channel']],
   verification: [
@@ -93,7 +100,12 @@ export function moduleProblems(id, cfg, guild) {
     const lr = normaliseLiveRoleConfig(config);
     if (lr.paused === 'mass-removal') {
       out.push(
-        `Paused: one check would have taken the live role from ${lr.pausedCount} members at once. Check who has the role, then save the settings to resume`
+        `Paused: one check would have taken the live role from ${lr.pausedCount} members at once. Check who has the role, then save the settings to resume (switching the module off takes the role off everyone)`
+      );
+    }
+    if (lr.paused === 'unsafe-role') {
+      out.push(
+        `Paused: ${UNSAFE_WHY[lr.pausedDetail] ?? UNSAFE_WHY.permissions}. Fix the role in Discord, then save the settings to resume`
       );
     }
     if (lr.roleId && hasRole(guild, lr.roleId) === false) {

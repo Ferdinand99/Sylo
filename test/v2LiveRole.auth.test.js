@@ -63,6 +63,7 @@ test('the admin of the server gets in, and a POST needs the CSRF token', async (
     createdRoleIds: [],
     paused: '',
     pausedCount: 0,
+    pausedDetail: '',
   });
 
   assert.equal((await post({})).status, 403, 'no token');

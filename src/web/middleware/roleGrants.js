@@ -107,10 +107,9 @@ export function moduleGrantSites(moduleId, cfg = {}) {
     case 'birthdays':
       return [{ roleId: String(cfg.roleId ?? ''), site: 'birthday' }];
     case 'live-role':
-      // None: the live role is always one Sylo created itself, with no permissions, just below its own role (so
-      // usually above the person saving). Sylo refuses to give it once someone adds powerful permissions to it
-      // (modules/liveRole.js), which is the check that matters here.
-      return [];
+      // The role Sylo created at the bottom of the list. Who receives it: everyone who streams, or only the
+      // members with the required role. The rank rule catches a live role someone moved up.
+      return [{ roleId: String(cfg.roleId ?? ''), site: `live:${cfg.requiredRoleId ?? ''}` }];
     case 'auto-react':
       return list(cfg.rules)
         .filter((r) => r?.roleAction !== 'remove')

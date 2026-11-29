@@ -214,6 +214,7 @@ import {
   createLiveRole,
   liveRoleInput,
   normaliseLiveRoleConfig,
+  retireLiveRole,
 } from '../../modules/liveRole.js';
 import { normaliseAutoresponder, AR_MATCH_MODES, AR_PLACEHOLDERS } from '../../modules/autoresponder.js';
 import { normaliseInviteTrackerConfig } from '../../modules/inviteTracker.js';
@@ -1537,8 +1538,8 @@ router.post(
   })
 );
 
-// "Create live role": Sylo makes a plain role just below its own highest role and uses it from now on. An earlier
-// live role comes off everyone (it is no longer the module's).
+// "Create live role": Sylo makes a plain role at the bottom of the role list and uses it from now on. An earlier
+// live role is deleted when nobody has it; otherwise it comes off everyone and the admin is told to delete it.
 router.post(
   '/guilds/:guildId/modules/live-role/create-role',
   platformActionLimit,
@@ -1551,22 +1552,31 @@ router.post(
     const prev = normaliseLiveRoleConfig(before.config);
     const made = await createLiveRole(guild);
     if (made.error) return res.status(400).json({ error: made.error });
+    // Only the new role counts as Sylo's from now on: an old one can never be picked again (it may be repurposed).
     const config = normaliseLiveRoleConfig({
       ...prev,
       roleId: made.role.id,
-      createdRoleIds: [...prev.createdRoleIds, made.role.id],
+      createdRoleIds: [made.role.id],
       paused: '',
     });
-    await setGuildModule(guild.id, 'live-role', { config });
+    try {
+      // The rank rule of the dashboard applies (roleGrants.js): the person may only set up a role below their own.
+      await setGuildModule(guild.id, 'live-role', { config });
+    } catch (err) {
+      await made.role.delete('The live role could not be saved').catch(() => {});
+      throw err;
+    }
     await recordAudit(guild.id, {
       actor: moderatorDisplayName(req),
       action: 'module:live-role',
       detail: `created the live role @${made.role.name}`,
     });
+    // The role it replaces: deleted when nobody has it, otherwise kept with a note (and taken off everyone below).
+    const retired = prev.roleId ? await retireLiveRole(guild, prev.roleId) : { note: '' };
     afterLiveRoleChange(guild, { prevConfig: before.config, prevEnabled: before.enabled }).catch((err) =>
       log.warn('live-role', 'the work after creating the role failed:', err.message)
     );
-    res.json(liveRolePage(guild, config));
+    res.json({ ...liveRolePage(guild, config), note: retired.note });
   })
 );
 

@@ -9,8 +9,8 @@ link to the stream in a channel. Beta, Discord only.
 
 ## Needs
 
-- **Manage Roles**. Sylo creates the live role itself, just below its own highest role, so it
-  can always give it.
+- **Manage Roles**. Sylo creates the live role itself at the bottom of the role list, so it can
+  always give it.
 - **Send Messages** in the announcement channel, if you use one.
 - The **Presence** and **Server Members** intents: switch on **Presence Intent** and **Server
   Members Intent** on the Discord Developer Portal, and set `INTENT_GUILD_PRESENCES=true` (it is off
@@ -19,13 +19,19 @@ link to the stream in a channel. Beta, Discord only.
 
 ## Settings
 
-- **Live role** — press **Create live role**. Sylo makes a plain role called "🔴 Live" (no
-  permissions, not mentionable) just below its own highest role and uses it from then on. An
-  existing role cannot be picked: Sylo takes the live role off everyone who is not streaming, so
-  it only ever uses a role it made. **Create a new live role** replaces it; the old one comes off
-  everyone. You can rename the role, or turn on "Display role members separately" in Discord to
-  show who is live at the top of the member list. If someone gives the role powerful permissions
-  (Administrator, Manage Server and the like), Sylo stops giving it.
+- **Live role** — press **Create live role**. Sylo makes a role called "🔴 Live" at the bottom of
+  the role list (just above @everyone, so it raises nobody's rank), with no permissions, not
+  mentionable and shown separately in the member list, and uses it from then on. An existing
+  role cannot be picked: Sylo takes the live role off everyone who is not streaming, so it only
+  ever uses a role it made. You need a role above it to set it up (the usual dashboard rule).
+  **Create a new live role** replaces it: the old role is deleted when nobody has it and no
+  channel has an override for it; otherwise it is kept, taken off everyone, and the page tells you
+  to delete it. You can rename or recolour the role in Discord.
+- **Anyone who streams gets the role, so it must not carry power.** Before every add Sylo checks
+  that the role has no powerful permission (Administrator, Manage Roles, Manage Server, Manage
+  Channels, Kick, Ban, Timeout Members, Manage Messages), no channel override that allows one, and
+  that it ranks below every role with one. If not, it gives the role to nobody and pauses the
+  module; the overview and the page say what to fix.
 - **Only for members with** — optional. Only members who already have this role get the live
   role (for example a "Streamer" role you hand out yourself).
 - **Post when someone goes live** — optional, off by default. A channel where Sylo posts
@@ -54,8 +60,9 @@ member's opt-out, and removing Sylo from the server deletes them all.
   starts or ends changes the role right away. Servers are checked one at a time.
 - **Safety stop:** a check that would take the role from more than 25 members at once changes
   nothing and pauses the module. The overview and the module page say so. Check who has the role
-  (someone may have handed it out by hand), then save the settings, or switch the module off and
-  on, to resume.
+  (someone may have handed it out by hand), then save the settings to resume. Switching the module
+  off takes the role off everyone. If the member list cannot be loaded, a check takes the role off
+  nobody.
 - If the live role is deleted, the module pauses until you create a new one; the overview says so.
 - Switching the module off, or creating a new live role, takes the old role off everyone who has
   it. A config import or an undo that does the same does the same clean-up.

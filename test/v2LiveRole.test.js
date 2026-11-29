@@ -95,6 +95,7 @@ test('GET config: no role yet, text channels and the roles for the requirement',
     createdRoleIds: [],
     paused: '',
     pausedCount: 0,
+    pausedDetail: '',
   });
   assert.equal(data.role, null);
   assert.equal(data.available, true);
@@ -117,17 +118,18 @@ test('an existing role cannot be picked: only "Create live role" sets one', asyn
 });
 
 let first;
-test('Create live role: a plain role just below Sylo, stored as one Sylo made, with an audit row', async () => {
+test('Create live role: a role at the bottom of the list, stored as one Sylo made, with an audit row', async () => {
   const res = await api.post('/modules/live-role/create-role', {});
   assert.equal(res.status, 200);
   const data = await res.json();
   assert.equal(created.length, 1);
   assert.deepEqual(created[0], {
     name: '🔴 Live',
+    color: 0xe91e63,
     permissions: [],
     mentionable: false,
-    hoist: false,
-    position: 49, // Sylo's highest role is at 50 in the fake server
+    hoist: true,
+    position: 1,
     reason: 'Live role module',
   });
   first = data.config.roleId;
@@ -175,19 +177,27 @@ test('the switch: refused for nothing here, off takes the role off everyone, a s
   assert.equal(saved.config.paused, '');
 });
 
-test('a new live role replaces the old one, which comes off everyone', async () => {
+test('a new live role replaces the old one: kept with a note while members have it, deleted when empty', async () => {
   await setGuildModule(GID, 'live-role', { enabled: true });
   const old = app.guild.roles.cache.get(first);
   holder(old);
   removed.length = 0;
   const data = await (await api.post('/modules/live-role/create-role', {})).json();
   assert.notEqual(data.config.roleId, first);
-  assert.deepEqual(data.config.createdRoleIds, [first, data.config.roleId]);
+  assert.deepEqual(data.config.createdRoleIds, [data.config.roleId], "only the new role is Sylo's now");
+  assert.match(data.note, /kept because 1 member still has it/);
   await settle(() => removed.length >= 1);
-  assert.deepEqual(removed, [first]);
-  // Going back to the first role is allowed: Sylo made it.
+  assert.deepEqual(removed, [first], 'and it comes off everyone');
   const back = await api.post('/modules/live-role/config', { roleId: first });
-  assert.equal(back.status, 200);
+  assert.equal(back.status, 400, 'a replaced role can never be picked again');
+
+  // The next replacement finds the current role empty and deletes it.
+  const second = data.config.roleId;
+  app.guild.roles.cache.get(second).delete = async () => app.guild.roles.cache.delete(second);
+  const third = await (await api.post('/modules/live-role/create-role', {})).json();
+  assert.match(third.note, /was deleted/);
+  assert.equal(app.guild.roles.cache.has(second), false);
+  first = third.config.roleId;
 });
 
 test('a deleted live role is shown as deleted, and the overview says the module is paused', async () => {
@@ -195,7 +205,7 @@ test('a deleted live role is shown as deleted, and the overview says the module 
   const cfg = (await getGuildModule(GID, 'live-role')).config;
   await setGuildModule(GID, 'live-role', {
     enabled: true,
-    config: { ...cfg, roleId: gone.id, createdRoleIds: [...cfg.createdRoleIds, gone.id] },
+    config: { ...cfg, roleId: gone.id, createdRoleIds: [gone.id] },
   });
   app.guild.roles.cache.delete(gone.id);
   const page = await (await api.get('/modules/live-role/config')).json();
@@ -207,7 +217,7 @@ test('a deleted live role is shown as deleted, and the overview says the module 
 });
 
 test('undo keeps only a role Sylo made for this server, and runs the same clean-up', async () => {
-  const prev = (await getGuildModule(GID, 'live-role')).config;
+  const prev = { ...(await getGuildModule(GID, 'live-role')).config, createdRoleIds: [first] };
   const kept = await UNDOABLE['live-role'].normalise({ ...prev, roleId: first }, { guild: app.guild, prev });
   assert.equal(kept.roleId, first);
   const dropped = await UNDOABLE['live-role'].normalise(
@@ -221,7 +231,7 @@ test('undo keeps only a role Sylo made for this server, and runs the same clean-
 test('import: only a role Sylo made here is kept, and the module switched off by the import clears its role', async () => {
   await setGuildModule(GID, 'live-role', {
     enabled: true,
-    config: { ...(await getGuildModule(GID, 'live-role')).config, roleId: first },
+    config: { ...(await getGuildModule(GID, 'live-role')).config, roleId: first, createdRoleIds: [first] },
   });
   const role = app.guild.roles.cache.get(first);
   holder(role);

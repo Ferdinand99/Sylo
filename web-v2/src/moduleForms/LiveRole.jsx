@@ -9,6 +9,11 @@ import { createLiveRole } from '../api.js';
 import { notify } from '../notify.js';
 
 const INTENT_NAMES = { GuildPresences: 'Presence', GuildMembers: 'Server Members' };
+const UNSAFE = {
+  permissions: 'the live role has a powerful permission (such as Administrator, Manage Roles or Ban Members)',
+  rank: 'the live role was moved above a role with a powerful permission (move it back to the bottom)',
+  overwrites: 'a channel override gives the live role a powerful permission (such as Manage Messages)',
+};
 
 // Live role (src/modules/liveRole.js): a role Sylo creates and gives while a member streams, an optional required
 // role, and an optional channel for "X is live" posts. Discord only: on Fluxer the server answers `available: false`.
@@ -56,8 +61,9 @@ export default function LiveRole() {
     if (creating) return;
     setCreating(true);
     try {
-      setData(await createLiveRole(guildId));
-      notify('The live role was created.', 'info');
+      const result = await createLiveRole(guildId);
+      setData(result);
+      notify(['The live role was created.', result.note].filter(Boolean).join(' '), 'info');
     } catch (err) {
       notify(err.message || 'Sylo could not create the role.');
     } finally {
@@ -81,10 +87,18 @@ export default function LiveRole() {
           on for the bot, Sylo does not touch the role.
         </p>
       ) : null}
-      {form.paused ? (
+      {form.paused === 'mass-removal' ? (
         <p className="v2-note v2-row-warn">
           Paused: one check would have taken the live role from {form.pausedCount} members at once, so Sylo
-          changed nothing. Check who has the role, then save the settings to resume.
+          changed nothing. Check who has the role, then save the settings to resume. Switching the module off
+          takes the role off everyone.
+        </p>
+      ) : null}
+      {form.paused === 'unsafe-role' ? (
+        <p className="v2-note v2-row-warn">
+          Paused: {UNSAFE[form.pausedDetail] ?? UNSAFE.permissions}, so Sylo gives it to nobody. Anyone who
+          streams gets this role, so it must not carry power. Fix it in Discord, then save the settings to
+          resume.
         </p>
       ) : null}
 
@@ -113,10 +127,12 @@ export default function LiveRole() {
             {role && !role.deleted ? 'Create a new live role' : 'Create live role'}
           </button>
           <p className="v2-field-hint">
-            Sylo makes a plain role called "🔴 Live" (no permissions) just below its own highest role, and
-            only uses a role it made: anyone who has it and is not streaming loses it. A new role replaces the
-            old one, which comes off everyone. You can rename it, or turn on "Display role members
-            separately", in Discord. Sylo needs <strong>Manage Roles</strong>.
+            Sylo makes a role called "🔴 Live" at the bottom of the role list, with no permissions and shown
+            separately in the member list, and only uses a role it made: anyone who has it and is not
+            streaming loses it. Keep it at the bottom and without permissions or channel overrides that give
+            power: otherwise Sylo pauses the module. A new role replaces the old one (the old one is deleted
+            when nobody has it). You can rename or recolour it in Discord. Sylo needs{' '}
+            <strong>Manage Roles</strong>.
           </p>
         </div>
 

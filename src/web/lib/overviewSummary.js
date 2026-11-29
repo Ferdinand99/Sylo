@@ -391,7 +391,9 @@ async function moduleLines(id, guild, cfg) {
         // Streaming members who hold the role, from the presences Sylo has (the role is the module's only state).
         neutral('Live now', String(role ? liveNowCount(guild, role.id) : 0)),
       ];
-      if (lr.paused) lines.push(off('Paused', `would have removed ${lr.pausedCount} at once`));
+      if (lr.paused === 'mass-removal')
+        lines.push(off('Paused', `would have removed ${lr.pausedCount} at once`));
+      if (lr.paused === 'unsafe-role') lines.push(off('Paused', 'the role has power'));
       return lines;
     }
     case 'auto-threads': {

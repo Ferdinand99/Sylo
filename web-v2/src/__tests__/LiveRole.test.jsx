@@ -91,6 +91,14 @@ describe('Live role form', () => {
     expect(screen.getByRole('button', { name: 'Create live role' })).toBeTruthy();
   });
 
+  it('a role that gained power is explained', async () => {
+    getModuleConfig.mockResolvedValue(
+      page({ config: config({ paused: 'unsafe-role', pausedDetail: 'rank' }) })
+    );
+    renderAtGuild(<LiveRole />, GUILD);
+    expect(await screen.findByText(/moved above a role with a powerful permission/)).toBeTruthy();
+  });
+
   it('does not offer the live role itself as the required role', async () => {
     renderAtGuild(<LiveRole />, GUILD);
     const required = await screen.findByLabelText(/Only for members with/);
