@@ -47,11 +47,22 @@ Message content is never sold, shared or used to train AI models.
 
 Sylo uses presence updates for two features that are being added in Sylo 5.4:
 
-- **Live role:** gives a member a role chosen by the admins while they are
-  streaming (Discord's "Streaming" activity), and removes it when the stream
-  ends. Members can opt out with `/live optout`.
+- **Live role:** while a member is streaming (Discord's "Streaming" activity),
+  Sylo gives them a role it created for this purpose and removes it when the
+  stream ends. The role sits at the bottom of the role list and has no
+  permissions. Admins can limit it to members with a chosen role and can have
+  Sylo post when someone goes live. Members can opt out with `/live optout`.
 - **Online members counter:** a server stats channel that shows how many
   members are online.
 
-Presence data is processed when an update arrives and is never stored.
-Screenshots of both features will be added here when Sylo 5.4 is released.
+Presence data is processed when an update arrives and is never stored; only
+the list of members who opted out is kept.
+
+The screenshots below are from the Sylo 5.4 build with a demo server.
+Screenshots from a live Discord server will be added when Sylo 5.4 is released.
+
+![Live role settings in the dashboard](media/intents/live-role-dark.webp)
+
+![The Live role module in the dashboard's module list](media/intents/modules-list-dark.webp)
+
+![Server stats with the Online members counter](media/intents/server-stats-dark.webp)
