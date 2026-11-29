@@ -85,6 +85,13 @@ export function liveWorld({ platform = 'discord', manageRoles = true, botRank = 
     client,
     roles: {
       cache: roleCache,
+      // GET /guilds/:id/roles/member-counts: how many members have each role on Discord.
+      fetchMemberCounts: async () => {
+        if (guild.failCounts) throw new Error('Service Unavailable');
+        const counts = new Map();
+        for (const set of truth.values()) for (const rid of set) counts.set(rid, (counts.get(rid) ?? 0) + 1);
+        return counts;
+      },
       create: async (opts) => {
         if (guild.failCreate) throw new Error('Missing Permissions');
         created.push(opts);
@@ -95,6 +102,7 @@ export function liveWorld({ platform = 'discord', manageRoles = true, botRank = 
     channels: { cache: channelCache },
     failCreate: false,
     failFetch: false,
+    failCounts: false,
     members: {
       cache: memberCache,
       me: null,

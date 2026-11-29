@@ -29,7 +29,8 @@ const LIST = 'list';
 // (a log channel for tickets, a ping role, the default channel of Events, ...) are not problems.
 // Why a live role is not safe to give to whoever streams (modules/liveRole.js, liveRoleUnsafe).
 const UNSAFE_WHY = {
-  permissions: 'the live role has a powerful permission (such as Administrator, Manage Roles or Ban Members)',
+  permissions:
+    'the live role has a powerful permission (such as Administrator, Manage Roles, Ban Members or Mention Everyone)',
   rank: 'the live role was moved above a role with a powerful permission; move it back to the bottom of the role list',
   overwrites: 'a channel override gives the live role a powerful permission (such as Manage Messages)',
 };
@@ -104,8 +105,11 @@ export function moduleProblems(id, cfg, guild) {
       );
     }
     if (lr.paused === 'unsafe-role') {
+      const still = lr.pausedCount
+        ? ` ${lr.pausedCount} members still have it, too many for Sylo to take it off at once: remove the role's powerful permissions first.`
+        : ' Sylo took it off the members who had it.';
       out.push(
-        `Paused: ${UNSAFE_WHY[lr.pausedDetail] ?? UNSAFE_WHY.permissions}. Fix the role in Discord, then save the settings to resume`
+        `Paused: ${UNSAFE_WHY[lr.pausedDetail] ?? UNSAFE_WHY.permissions}.${still} Fix the role in Discord, then save the settings to resume`
       );
     }
     if (lr.roleId && hasRole(guild, lr.roleId) === false) {

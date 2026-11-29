@@ -24,14 +24,17 @@ link to the stream in a channel. Beta, Discord only.
   mentionable and shown separately in the member list, and uses it from then on. An existing
   role cannot be picked: Sylo takes the live role off everyone who is not streaming, so it only
   ever uses a role it made. You need a role above it to set it up (the usual dashboard rule).
-  **Create a new live role** replaces it: the old role is deleted when nobody has it and no
-  channel has an override for it; otherwise it is kept, taken off everyone, and the page tells you
-  to delete it. You can rename or recolour the role in Discord.
+  **Create a new live role** replaces it: the old role is deleted when nobody has it, no channel
+  has an override for it and no other module's settings use it; otherwise it is kept, taken off
+  everyone, and the page tells you to delete it. You can rename or recolour the role in Discord.
 - **Anyone who streams gets the role, so it must not carry power.** Before every add Sylo checks
   that the role has no powerful permission (Administrator, Manage Roles, Manage Server, Manage
-  Channels, Kick, Ban, Timeout Members, Manage Messages), no channel override that allows one, and
-  that it ranks below every role with one. If not, it gives the role to nobody and pauses the
-  module; the overview and the page say what to fix.
+  Channels, Manage Webhooks, Kick, Ban, Timeout Members, Manage Messages, Mention Everyone), no
+  channel override that allows one, and that it ranks below every role with one (roles without
+  these permissions do not matter). If not, it gives the role to nobody, pauses the module, and
+  takes the role off the members who have it (if more than 25 have it, it leaves them and asks
+  you to remove the role's permissions first); the overview and the page say what to fix. Any
+  channel override on the role is open to everyone who goes live, so keep the role without them.
 - **Only for members with** — optional. Only members who already have this role get the live
   role (for example a "Streamer" role you hand out yourself).
 - **Post when someone goes live** — optional, off by default. A channel where Sylo posts

@@ -295,8 +295,12 @@ const pauseOf = async (w) => {
 };
 
 test('a live role with power is given to nobody and pauses the module: its permissions, its rank, an overwrite', async () => {
-  // Its own permissions: Administrator, or Manage Messages, added by hand after Sylo made the role.
-  for (const bits of [PermissionFlagsBits.Administrator, PermissionFlagsBits.ManageMessages]) {
+  // Its own permissions: Administrator, Manage Messages or Mention Everyone, added by hand after Sylo made it.
+  for (const bits of [
+    PermissionFlagsBits.Administrator,
+    PermissionFlagsBits.ManageMessages,
+    PermissionFlagsBits.MentionEveryone,
+  ]) {
     const w = await setup();
     w.live.permissions.bitfield = bits;
     const lines = await warnings(() =>
@@ -329,6 +333,22 @@ test('a live role with power is given to nobody and pauses the module: its permi
   await presenceUpdate(ok, okMember, [streaming()]);
   assert.ok(ok.has(okMember, ok.live));
 
+  // A role below it without any listed permission never pauses the module (a low bot or colour role).
+  const low = await setup();
+  low.addRole('Colour', {
+    position: 1,
+    permissions: PermissionFlagsBits.ViewAuditLog | PermissionFlagsBits.SendMessages,
+  });
+  const lowMember = low.addMember('Ed', { presence: { activities: [] } });
+  await presenceUpdate(low, lowMember, [streaming()]);
+  assert.ok(low.has(lowMember, low.live));
+  assert.deepEqual(await pauseOf(low), ['', '']);
+
+  // A channel overwrite that allows Manage Webhooks (the same list as for the role itself).
+  const hook = await setup();
+  hook.addOverwrite(hook.live, PermissionFlagsBits.ManageWebhooks);
+  assert.equal(liveRoleUnsafe(hook.guild, hook.live), 'overwrites');
+
   // A channel overwrite that allows Manage Messages.
   const ow = await setup();
   ow.addOverwrite(ow.live, PermissionFlagsBits.ManageMessages);
@@ -339,6 +359,37 @@ test('a live role with power is given to nobody and pauses the module: its permi
   const view = await setup();
   view.addOverwrite(view.live, PermissionFlagsBits.ViewChannel | PermissionFlagsBits.SendMessages);
   assert.equal(liveRoleUnsafe(view.guild, view.live), null);
+});
+
+test('a role that became unsafe is taken off its holders when the pause starts; with too many it is left and counted', async () => {
+  const w = await setup();
+  const holders = [0, 1, 2].map((i) =>
+    w.addMember(`H${i}`, { roles: [w.live], presence: { activities: [streaming()] } })
+  );
+  const offline = w.addMember('Off', { roles: [w.live], cached: false });
+  w.live.permissions.bitfield = PermissionFlagsBits.BanMembers;
+  await presenceUpdate(w, w.addMember('New', { presence: { activities: [] } }), [streaming()]);
+  for (const m of [...holders, offline]) assert.ok(!w.has(m, w.live), m.displayName);
+  const stored = normaliseLiveRoleConfig((await getGuildModule(w.key, 'live-role')).config);
+  assert.deepEqual(
+    [stored.paused, stored.pausedDetail, stored.pausedCount],
+    ['unsafe-role', 'permissions', 0]
+  );
+  assert.match(moduleProblems('live-role', stored, w.guild).join(' '), /took it off the members who had it/);
+
+  const many = await setup();
+  const crowd = [];
+  for (let i = 0; i < MAX_REMOVALS + 2; i += 1) crowd.push(many.addMember(`C${i}`, { roles: [many.live] }));
+  many.live.permissions.bitfield = PermissionFlagsBits.Administrator;
+  await presenceUpdate(many, many.addMember('New', { presence: { activities: [] } }), [streaming()]);
+  assert.equal(many.changes.length, 0, 'over the cap: nobody is touched');
+  assert.ok(crowd.every((m) => many.has(m, many.live)));
+  const paused = normaliseLiveRoleConfig((await getGuildModule(many.key, 'live-role')).config);
+  assert.deepEqual([paused.paused, paused.pausedCount], ['unsafe-role', MAX_REMOVALS + 2]);
+  assert.match(
+    moduleProblems('live-role', paused, many.guild).join(' '),
+    /27 members still have it.*remove the role's powerful permissions/
+  );
 });
 
 test('the pause never overwrites a newer save (another role was created meanwhile)', async () => {
@@ -532,11 +583,10 @@ test('createLiveRole: a role at the bottom of the list with no permissions, or a
   assert.ok(made.role);
   assert.deepEqual(w.created[0], {
     name: LIVE_ROLE_NAME,
-    color: LIVE_ROLE_COLOR,
+    colors: { primaryColor: LIVE_ROLE_COLOR },
     permissions: [],
     mentionable: false,
     hoist: true,
-    position: 1,
     reason: 'Live role module',
   });
   w.guild.failCreate = true;
@@ -545,7 +595,7 @@ test('createLiveRole: a role at the bottom of the list with no permissions, or a
   assert.match((await createLiveRole(noPerm.guild)).error, /Manage Roles/);
 });
 
-test('retireLiveRole: an empty old role is deleted; one with members or an overwrite is kept with a note', async () => {
+test('retireLiveRole: deleted only when nobody has it, no channel overrides it and no other module uses it', async () => {
   const w = await setup();
   const empty = w.addRole(LIVE_ROLE_NAME, { position: 1 });
   assert.deepEqual(await retireLiveRole(w.guild, empty.id), {
@@ -553,9 +603,10 @@ test('retireLiveRole: an empty old role is deleted; one with members or an overw
     note: `The old live role @${LIVE_ROLE_NAME} was deleted.`,
   });
   assert.deepEqual(w.deleted, [empty.id]);
+  assert.equal(w.fetches.all, 0, 'no member list is loaded: Discord counts the holders');
 
   const held = w.addRole(LIVE_ROLE_NAME, { position: 1 });
-  w.addMember('Ada', { roles: [held], cached: false }); // found by the member list
+  w.addMember('Ada', { roles: [held], cached: false }); // only Discord's count knows
   const kept = await retireLiveRole(w.guild, held.id);
   assert.equal(kept.deleted, false);
   assert.match(kept.note, /kept because 1 member still has it/);
@@ -564,8 +615,15 @@ test('retireLiveRole: an empty old role is deleted; one with members or an overw
   w.addOverwrite(withOverwrite, PermissionFlagsBits.ViewChannel);
   assert.match((await retireLiveRole(w.guild, withOverwrite.id)).note, /channel overrides/);
 
+  const reused = w.addRole(LIVE_ROLE_NAME, { position: 1 });
+  await setGuildModule(w.key, 'roles', { config: { autoroles: [reused.id] } });
+  assert.match(
+    (await retireLiveRole(w.guild, reused.id)).note,
+    /kept because Reaction roles & autoroles uses it/
+  );
+
   const unknown = w.addRole(LIVE_ROLE_NAME, { position: 1 });
-  w.guild.failFetch = true;
+  w.guild.failCounts = true;
   assert.match((await retireLiveRole(w.guild, unknown.id)).note, /could not check who has it/);
   assert.equal(w.deleted.length, 1);
   assert.deepEqual(await retireLiveRole(w.guild, '100000000000000001'), { deleted: false, note: '' });

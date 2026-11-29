@@ -10,7 +10,8 @@ import { notify } from '../notify.js';
 
 const INTENT_NAMES = { GuildPresences: 'Presence', GuildMembers: 'Server Members' };
 const UNSAFE = {
-  permissions: 'the live role has a powerful permission (such as Administrator, Manage Roles or Ban Members)',
+  permissions:
+    'the live role has a powerful permission (such as Administrator, Manage Roles, Ban Members or Mention Everyone)',
   rank: 'the live role was moved above a role with a powerful permission (move it back to the bottom)',
   overwrites: 'a channel override gives the live role a powerful permission (such as Manage Messages)',
 };
@@ -96,9 +97,12 @@ export default function LiveRole() {
       ) : null}
       {form.paused === 'unsafe-role' ? (
         <p className="v2-note v2-row-warn">
-          Paused: {UNSAFE[form.pausedDetail] ?? UNSAFE.permissions}, so Sylo gives it to nobody. Anyone who
-          streams gets this role, so it must not carry power. Fix it in Discord, then save the settings to
-          resume.
+          Paused: {UNSAFE[form.pausedDetail] ?? UNSAFE.permissions}, so Sylo gives it to nobody
+          {form.pausedCount
+            ? ` (and ${form.pausedCount} members still have it, too many to take it off at once: remove its powerful permissions first)`
+            : ' and took it off the members who had it'}
+          . Anyone who streams gets this role, so it must not carry power. Fix it in Discord, then save the
+          settings to resume.
         </p>
       ) : null}
 

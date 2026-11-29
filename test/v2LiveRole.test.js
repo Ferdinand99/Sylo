@@ -70,8 +70,10 @@ test.before(async () => {
   api = v2Open(app, GID);
   app.guild.roles.create = async (opts) => {
     created.push(opts);
-    return makeRole(opts.name, opts.position);
+    return makeRole(opts.name, 1);
   };
+  app.guild.roles.fetchMemberCounts = async () =>
+    new Map([...app.guild.roles.cache.values()].map((r) => [r.id, r.members?.size ?? 0]));
   const f = fakeGuild();
   f.guild.client = f.client;
   fluxerGuild = f.guild;
@@ -125,11 +127,10 @@ test('Create live role: a role at the bottom of the list, stored as one Sylo mad
   assert.equal(created.length, 1);
   assert.deepEqual(created[0], {
     name: '🔴 Live',
-    color: 0xe91e63,
+    colors: { primaryColor: 0xe91e63 },
     permissions: [],
     mentionable: false,
     hoist: true,
-    position: 1,
     reason: 'Live role module',
   });
   first = data.config.roleId;

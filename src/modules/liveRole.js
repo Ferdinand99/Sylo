@@ -9,7 +9,8 @@
 //     createdRoleIds,       // kept by the bot: the roles Sylo created for this server (never from a form or a file)
 //     paused,               // kept by the bot: why the module stopped itself: 'mass-removal' (see MAX_REMOVALS)
 //                           //   or 'unsafe-role' (see liveRoleUnsafe)
-//     pausedCount,          // 'mass-removal': how many members that check would have taken the role from
+//     pausedCount,          // 'mass-removal': how many members that check would have taken the role from;
+//                           //   'unsafe-role': how many still have it (too many to take it off safely)
 //     pausedDetail }        // 'unsafe-role': 'permissions' | 'rank' | 'overwrites'
 //
 // No presence data is stored. The role itself is the state: a presence update that starts or ends a
@@ -35,10 +36,10 @@ import { on } from './dispatch.js';
 import { every } from './schedule.js';
 import { log } from '../lib/log.js';
 import { config } from '../config.js';
-import { getGuildModule, listEnabledModuleConfigs, setGuildModule } from '../db/modules.js';
+import { getGuildModule, getGuildModules, listEnabledModuleConfigs, setGuildModule } from '../db/modules.js';
+import { getModule } from './registry.js';
 import { isLiveOptedOut, liveOptOutIds } from '../db/liveRole.js';
 import { allClientsReady, guildByKey, guildKey, guildSupports, rawGuildId } from '../platform/platformOf.js';
-import { isElevated } from '../mirror/permissions.js';
 
 const MODULE = 'live-role';
 const isId = (v) => /^\d{17,20}$/.test(String(v ?? ''));
@@ -66,7 +67,7 @@ export function normaliseLiveRoleConfig(raw = {}) {
     announceChannelId: isId(r.announceChannelId) ? String(r.announceChannelId) : '',
     createdRoleIds,
     paused,
-    pausedCount: paused === 'mass-removal' ? Math.max(0, Math.floor(Number(r.pausedCount) || 0)) : 0,
+    pausedCount: paused ? Math.max(0, Math.floor(Number(r.pausedCount) || 0)) : 0,
     pausedDetail: paused === 'unsafe-role' && UNSAFE.includes(r.pausedDetail) ? r.pausedDetail : '',
   };
 }
@@ -185,24 +186,21 @@ function usableRole(guild, roleId) {
   return role;
 }
 
-const elevated = (role) => {
-  try {
-    return isElevated(role.permissions?.bitfield ?? 0n);
-  } catch {
-    return false;
-  }
-};
-
-/** The permissions that make a role, or a rank above one, a source of power over other members. */
+/**
+ * The permissions that make a role a source of power over other members. One list for all three checks of
+ * liveRoleUnsafe: on the live role itself, on the roles it must rank below, and in channel overwrites.
+ */
 export const POWERFUL = Object.freeze([
   'Administrator',
   'ManageRoles',
   'ManageGuild',
   'ManageChannels',
+  'ManageWebhooks',
   'KickMembers',
   'BanMembers',
   'ModerateMembers',
   'ManageMessages',
+  'MentionEveryone',
 ]);
 const POWERFUL_MASK = POWERFUL.reduce((m, p) => m | PermissionFlagsBits[p], 0n);
 const bitsOf = (v) => {
@@ -220,14 +218,15 @@ const ranksAbove = (a, b) =>
 
 /**
  * Why the live role is not safe to hand to whoever streams, or null when it is:
- * - 'permissions': the role itself has a powerful permission (or one of roleGrants' elevated ones);
+ * - 'permissions': the role itself has a powerful permission;
  * - 'rank': it ranks above a role with a powerful permission, so a streamer would outrank that role's members
- *   (and a member with a moderation permission from a low role would gain power over them);
+ *   (and a member with a moderation permission from a low role would gain power over them). Only roles with
+ *   one of the listed permissions count: a low role without them never pauses the module;
  * - 'overwrites': a channel overwrite on the role allows a powerful permission.
  * @returns {null | 'permissions' | 'rank' | 'overwrites'}
  */
 export function liveRoleUnsafe(guild, role) {
-  if (powerful(role.permissions) || elevated(role)) return 'permissions';
+  if (powerful(role.permissions)) return 'permissions';
   const everyone = rawGuildId(guild);
   for (const other of guild.roles?.cache?.values?.() ?? []) {
     if (other.id === role.id || other.id === everyone) continue;
@@ -272,7 +271,7 @@ export async function syncMember(guild, member, cfg, { activity, optedOut }) {
     // A role someone gave power to after Sylo made it (permissions, rank, overwrites) is not handed out.
     const unsafe = liveRoleUnsafe(guild, role);
     if (unsafe) {
-      await pause(guild, cfg, { paused: 'unsafe-role', pausedDetail: unsafe });
+      await pauseUnsafe(guild, cfg, role, unsafe);
       return null;
     }
     // An opt-out made while a long pass was running wins over the list read at its start.
@@ -440,6 +439,34 @@ async function pause(guild, cfg, patch) {
 }
 
 /**
+ * The live role gained power: nobody gets it any more, the module pauses, and the members who have it lose it
+ * (taking an unsafe role away only lowers the risk). That removal follows the same cap as a pass: with more than
+ * MAX_REMOVALS holders, or without a current member list, nobody's role is touched and the pause asks the admin
+ * to take the power off the role instead (pausedCount says how many still have it).
+ */
+async function pauseUnsafe(guild, cfg, role, detail) {
+  const complete = await freshMembers(guild);
+  const holders = [...(role.members?.values?.() ?? [])];
+  if (!complete || holders.length > MAX_REMOVALS) {
+    await pause(guild, cfg, { paused: 'unsafe-role', pausedDetail: detail, pausedCount: holders.length });
+    return;
+  }
+  await pause(guild, cfg, { paused: 'unsafe-role', pausedDetail: detail, pausedCount: 0 });
+  for (const member of holders) {
+    try {
+      keepRoles(member, await member.roles.remove(role, 'Live role: the role gained power'));
+    } catch (err) {
+      warnOnce(
+        guildKey(guild),
+        'unsafe-remove',
+        `could not take the unsafe live role off a member: ${err?.message}`
+      );
+    }
+    await sleep(gapMs);
+  }
+}
+
+/**
  * Bring one server's live role in line with the presences in the cache: give it to eligible members who
  * stream, take it from everyone else who has it. The member list is loaded first (at most every
  * FETCH_EVERY_MS), so holders who are offline are found too.
@@ -483,7 +510,7 @@ export async function reconcileGuild(guild, rawConfig) {
   }
   const unsafe = plan.some((p) => p.want) ? liveRoleUnsafe(guild, role) : null;
   if (unsafe) {
-    await pause(guild, cfg, { paused: 'unsafe-role', pausedDetail: unsafe });
+    await pauseUnsafe(guild, cfg, role, unsafe);
     return { ...out, paused: true };
   }
 
@@ -644,13 +671,14 @@ export async function createLiveRole(guild) {
   if (!me || !hasManageRoles(me))
     return { error: 'Sylo needs the Manage Roles permission to create the role.' };
   try {
+    // No position: Discord puts a new role at the bottom of the list (just above @everyone), and asking for one
+    // would make discord.js send a second request that, if it failed, left a role nobody recorded.
     const role = await guild.roles.create({
       name: LIVE_ROLE_NAME,
-      color: LIVE_ROLE_COLOR,
+      colors: { primaryColor: LIVE_ROLE_COLOR },
       permissions: [],
       mentionable: false,
       hoist: true,
-      position: 1,
       reason: 'Live role module',
     });
     return { role };
@@ -661,24 +689,30 @@ export async function createLiveRole(guild) {
 }
 
 /**
- * The live role a new one replaces: deleted when nobody has it and no channel has an overwrite for it, otherwise
- * left in place (Sylo takes it off everyone, when the module is on) with a note for the admin.
+ * The live role a new one replaces: deleted when nobody has it, no channel has an overwrite for it and no other
+ * module's settings name it; otherwise left in place (Sylo takes it off everyone, when the module is on) with a
+ * note for the admin. Who has it comes from the cache and Discord's per-role member count (one request), never a
+ * full member list, so this is quick enough to run while the dashboard waits.
  * @returns {Promise<{ deleted: boolean, note: string }>}
  */
 export async function retireLiveRole(guild, roleId) {
   const role = roleId ? guild?.roles?.cache?.get(roleId) : null;
   if (!role) return { deleted: false, note: '' };
-  let listed = true;
+  let holders = role.members?.size ?? 0;
+  let counted = true;
   try {
-    await guild.members.fetch();
+    const counts = await guild.roles.fetchMemberCounts();
+    holders = Math.max(holders, Number(counts?.get?.(role.id) ?? 0));
   } catch {
-    listed = false;
+    counted = false;
   }
-  const holders = role.members?.size ?? 0;
   const overwrites = [...(guild.channels?.cache?.values?.() ?? [])].some((c) =>
     c.permissionOverwrites?.cache?.has?.(role.id)
   );
-  if (listed && holders === 0 && !overwrites && !liveRoleProblem(guild, role)) {
+  const usedBy = (await getGuildModules(guildKey(guild)))
+    .filter((m) => m.id !== MODULE && JSON.stringify(m.config ?? {}).includes(role.id))
+    .map((m) => getModule(m.id)?.name ?? m.id);
+  if (counted && holders === 0 && !overwrites && !usedBy.length && !liveRoleProblem(guild, role)) {
     try {
       await role.delete('Replaced by a new live role');
       return { deleted: true, note: `The old live role @${role.name} was deleted.` };
@@ -686,13 +720,15 @@ export async function retireLiveRole(guild, roleId) {
       log.warn(MODULE, `could not delete the old live role in ${guildKey(guild)}:`, err?.message);
     }
   }
-  const why = !listed
-    ? 'Sylo could not check who has it'
-    : holders
-      ? `${holders} member${holders === 1 ? ' still has' : 's still have'} it`
-      : overwrites
-        ? 'it has channel overrides'
-        : 'Sylo could not delete it';
+  const why = usedBy.length
+    ? `${usedBy.join(', ')} ${usedBy.length === 1 ? 'uses' : 'use'} it`
+    : !counted
+      ? 'Sylo could not check who has it'
+      : holders
+        ? `${holders} member${holders === 1 ? ' still has' : 's still have'} it`
+        : overwrites
+          ? 'it has channel overrides'
+          : 'Sylo could not delete it';
   return {
     deleted: false,
     note: `The old live role @${role.name} was kept because ${why}. Delete it in Discord when you no longer need it.`,
