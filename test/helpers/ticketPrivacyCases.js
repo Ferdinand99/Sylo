@@ -145,7 +145,7 @@ export function ticketPrivacyCases(m, { A: firstGuild, prefix }) {
         assert.equal(await tk.getTicket(mine.t.id), undefined);
         assert.equal(await tk.getTicket(mine2.t.id), undefined);
         assert.equal(await tk.getTicket(dm.id), undefined);
-        assert.deepEqual(await tw.notesFor(mine.t.id), []);
+        assert.deepEqual(await tw.notesFor(mine.t.id, A), []);
         assert.deepEqual(await tw.filesFor(mine.t.id, A), []);
         assert.equal(await tw.getTicketFile(A, mine2.t.id, mine2.fileId), undefined);
         assert.equal(await files.readFile(A, mine.fileId), null, 'the bytes are deleted, not only the row');
@@ -153,7 +153,7 @@ export function ticketPrivacyCases(m, { A: firstGuild, prefix }) {
 
         // Nobody else is touched.
         assert.ok(await tk.getTicket(theirs.t.id));
-        assert.equal((await tw.notesFor(theirs.t.id)).length, 1);
+        assert.equal((await tw.notesFor(theirs.t.id, A)).length, 1);
         assert.equal((await tw.filesFor(theirs.t.id, A)).length, 1);
         assert.ok(await files.readFile(A, theirs.fileId));
         assert.ok(await tk.getTicket(elsewhere.t.id), 'the same person in another server is another forget');
@@ -211,7 +211,7 @@ export function ticketPrivacyCases(m, { A: firstGuild, prefix }) {
         assert.equal(r.savedRepliesCreated, 1);
         assert.equal(r.ticketFilesUploaded, 1);
 
-        const notes = await tw.notesFor(t.t.id);
+        const notes = await tw.notesFor(t.t.id, A);
         assert.equal(notes.length, 2, 'the notes stay with the ticket');
         assert.deepEqual(
           notes.map((n) => n.author_id),
@@ -221,7 +221,7 @@ export function ticketPrivacyCases(m, { A: firstGuild, prefix }) {
         assert.equal(notes[0].content, 'internal: watch this one');
         assert.equal((await tk.getTicket(t.t.id)).assignee_id, null);
         assert.equal((await tk.getTicket(other.t.id)).assignee_id, BOLT, "bolt's assignment stays");
-        assert.equal((await tw.notesFor(other.t.id))[0].author_id, BOLT);
+        assert.equal((await tw.notesFor(other.t.id, A))[0].author_id, BOLT);
         assert.equal((await tw.getSavedReply(A, reply.id)).created_by, '');
         assert.equal((await tw.getSavedReply(A, reply.id)).title, 'Greeting', 'the saved reply itself stays');
         assert.equal((await tw.getSavedReply(A, boltReply.id)).created_by, BOLT);
@@ -331,12 +331,12 @@ export function ticketPrivacyCases(m, { A: firstGuild, prefix }) {
         assert.ok(r.ticketNotes >= 1);
         assert.ok(r.ticketFiles >= 1);
         assert.equal(await tk.getTicket(old.t.id), undefined);
-        assert.deepEqual(await tw.notesFor(old.t.id), []);
+        assert.deepEqual(await tw.notesFor(old.t.id, A), []);
         assert.deepEqual(await tw.filesFor(old.t.id, A), []);
         assert.equal(await files.readFile(A, old.fileId), null, 'the image file is deleted');
         for (const kept of [fresh, openOld]) {
           assert.ok(await tk.getTicket(kept.t.id));
-          assert.equal((await tw.notesFor(kept.t.id)).length, 1);
+          assert.equal((await tw.notesFor(kept.t.id, A)).length, 1);
           assert.ok(await files.readFile(A, kept.fileId), 'files of kept tickets stay');
         }
       } finally {
@@ -376,7 +376,7 @@ export function ticketPrivacyCases(m, { A: firstGuild, prefix }) {
         assert.ok(r.orphanedTicketData >= 2, 'the note and the image row of the missing ticket');
         assert.ok(r.orphanFiles >= 1, 'the stray file');
         assert.equal((await tw.filesFor(keep.t.id, A)).length, 1, 'the row whose file is gone stays');
-        assert.equal((await tw.notesFor(keep.t.id)).length, 1);
+        assert.equal((await tw.notesFor(keep.t.id, A)).length, 1);
         assert.equal((await tw.allFileIds()).includes(orphanFile), false);
         assert.equal(await files.readFile(A, stray), null);
         assert.ok(

@@ -416,6 +416,11 @@ export function ticketCases(prefix, only) {
       [G, 'u1', String(mine.id), 'an id that is not a number'],
       [G, 'u1', NaN, 'NaN'],
       [G, 'u1', 1.5, 'a fraction'],
+      [G, 'u1', 2 ** 31, 'past int32 (Postgres would throw 22003)'],
+      [G, 'u1', 3_000_000_000, 'far past int32'],
+      [G, 'u1', 2 ** 53, 'past the safe integers'],
+      [G, 'u1', 0, 'zero'],
+      [G, 'u1', -1, 'negative'],
       [G, 'u1', undefined, 'nothing'],
     ]) {
       assert.equal(await tk.getMemberTicket(g, u, id), undefined, why);
@@ -437,6 +442,13 @@ export function ticketCases(prefix, only) {
       (await tk.memberTicketMessages(G, 'u1', mine.id, m1.id)).map((m) => m.content),
       ['two']
     );
+    // A cursor past int32 is a cursor past every message, not an error.
+    for (const after of [2 ** 31, 3_000_000_000, 2 ** 53, Infinity]) {
+      assert.deepEqual(await tk.memberTicketMessages(G, 'u1', mine.id, after), [], `after=${after}`);
+    }
+    for (const after of [NaN, -5, 1.5, 'abc', undefined, null]) {
+      assert.equal((await tk.memberTicketMessages(G, 'u1', mine.id, after)).length, 2, `after=${after}`);
+    }
     assert.equal(await tk.markMemberSeen(G, 'u1', mine.id), true);
     assert.ok((await tk.getMemberTicket(G, 'u1', mine.id)).member_seen_at > 0);
   });
@@ -452,17 +464,21 @@ export function ticketCases(prefix, only) {
     assert.ok(n2.id > n1.id);
     assert.equal(n1.author_id, 'nova');
     assert.equal(typeof n1.created_at, 'number');
-    const notes = await tw.notesFor(t.id);
+    const notes = await tw.notesFor(t.id, G);
     assert.deepEqual(
       notes.map((x) => x.content),
       ['first note', 'second note']
     );
     assert.deepEqual(
-      (await tw.notesFor(t.id, n1.id)).map((x) => x.id),
+      (await tw.notesFor(t.id, G, n1.id)).map((x) => x.id),
       [n2.id]
     );
-    assert.deepEqual(await tw.notesFor(t.id, n2.id), []);
-    assert.deepEqual(await tw.notesFor(999_999_999), []);
+    assert.deepEqual(await tw.notesFor(t.id, G, n2.id), []);
+    assert.deepEqual(await tw.notesFor(999_999_999, G), []);
+    assert.deepEqual(await tw.notesFor(2 ** 31, G), [], 'an id past int32 is just not found');
+    assert.deepEqual(await tw.notesFor(t.id, G, 2 ** 31), [], 'a cursor past int32 is past every note');
+    assert.deepEqual(await tw.notesFor(t.id, `${G}-other`), [], 'the server has to be the ticket’s own');
+    await assert.rejects(() => tw.notesFor(t.id), TypeError, 'the server is required');
     // They can never come out of the message list.
     const msgs = await tk.ticketMessages(t.id);
     assert.deepEqual(
@@ -676,7 +692,7 @@ export function ticketCases(prefix, only) {
       assert.equal(await tw.addNote(t.id, `${G}-other`, 'nova', 'wrong server'), null);
       assert.equal(await tw.addNote(999_999_999, G, 'nova', 'no ticket'), null);
       assert.deepEqual(
-        (await tw.notesFor(t.id)).map((n) => n.content),
+        (await tw.notesFor(t.id, G)).map((n) => n.content),
         ['fine']
       );
       const file = (id, guildId, ticketId) => ({

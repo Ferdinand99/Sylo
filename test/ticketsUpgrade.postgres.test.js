@@ -96,9 +96,6 @@ test(
     assert.deepEqual(r.closed, ['closed:mod']);
     assert.ok(!r.indexes.includes('idx_tickets_open_user'), 'the old index is gone');
     assert.ok(r.indexes.includes('idx_tickets_open_dm_user'));
-    assert.ok(
-      r.versions.includes(85) && r.versions.some((v) => v >= 86),
-      `migrations recorded: ${r.versions}`
-    );
+    assert.ok(r.versions.includes(85) && r.versions.includes(89), `migrations recorded: ${r.versions}`);
   }
 );

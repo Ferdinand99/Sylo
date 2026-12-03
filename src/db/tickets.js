@@ -17,7 +17,7 @@
 import { prepare, registerPostgresBootstrap, registerPostgresMigration, transaction } from './driver.js';
 import { config } from '../config.js';
 // The inbox search looks into the internal notes, so their table has to exist wherever this file is loaded.
-import './ticketWeb.js';
+import { isRowId, afterCursor } from './ticketWeb.js';
 
 registerPostgresBootstrap(`
   CREATE TABLE IF NOT EXISTS tickets (
@@ -349,7 +349,7 @@ export async function memberTickets(guildId, userId, limit = 100) {
  * Member-facing code reads tickets only through this, memberTicketMessages, memberTicketFiles and markMemberSeen.
  */
 export async function getMemberTicket(guildId, userId, ticketId) {
-  if (!Number.isSafeInteger(ticketId)) return undefined;
+  if (!isRowId(ticketId)) return undefined;
   return toTicket(await memberTicketStmt.get(ticketId, guildId, userId));
 }
 
@@ -358,8 +358,8 @@ export async function getMemberTicket(guildId, userId, ticketId) {
  * never come out here. An id that is not the member's own ticket in this server gives an empty list.
  */
 export async function memberTicketMessages(guildId, userId, ticketId, afterId = 0) {
-  if (!Number.isSafeInteger(ticketId)) return [];
-  const rows = await memberMsgsStmt.all(ticketId, guildId, userId, Number(afterId) || 0);
+  if (!isRowId(ticketId)) return [];
+  const rows = await memberMsgsStmt.all(ticketId, guildId, userId, afterCursor(afterId));
   return rows.map((r) => ({ ...toMsg(r), attachments: safeArr(r.attachments) }));
 }
 
@@ -516,7 +516,7 @@ export async function reopenTicket(id) {
  * @returns {Promise<boolean>} false when it is not that member's web ticket in that server
  */
 export async function markMemberSeen(guildId, userId, ticketId) {
-  if (!Number.isSafeInteger(ticketId)) return false;
+  if (!isRowId(ticketId)) return false;
   return (await memberSeenStmt.run(Date.now(), ticketId, guildId, userId)).changes > 0;
 }
 

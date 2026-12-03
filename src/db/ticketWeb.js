@@ -62,6 +62,21 @@ registerPostgresBootstrap(`
 `);
 
 const FILE_ID_RE = /^[0-9a-f]{32}$/;
+
+/** The largest value of an INTEGER column on Postgres, so the largest id a ticket, message or note gets. */
+export const ROW_ID_MAX = 2_147_483_647;
+/**
+ * Is this a row id: a whole number from 1 to 2147483647? Anything else (a string, NaN, a fraction, or a number past
+ * int32 that Postgres would answer with error 22003) is "no such row", on SQLite and on Postgres alike.
+ */
+export const isRowId = (n) => Number.isInteger(n) && n >= 1 && n <= ROW_ID_MAX;
+/** A `?after=` value as a number a query can take: 0 for anything that is not a positive whole number, never past int32. */
+export const afterCursor = (n) => {
+  const v = Number(n);
+  if (v === Infinity) return ROW_ID_MAX;
+  return Number.isInteger(v) && v > 0 ? Math.min(v, ROW_ID_MAX) : 0;
+};
+
 /** The shape of a link token (128 random bits as hex). Anything else is not looked up. */
 export const TOKEN_RE = /^[0-9a-f]{32}$/;
 const FILE_MIMES = new Set(['image/webp', 'image/gif']);
@@ -87,7 +102,9 @@ const addNoteStmt = prepare(
   { returningId: true }
 );
 const getNoteStmt = prepare('SELECT * FROM ticket_notes WHERE id = ?');
-const notesStmt = prepare('SELECT * FROM ticket_notes WHERE ticket_id = ? AND id > ? ORDER BY id');
+const notesStmt = prepare(
+  'SELECT * FROM ticket_notes WHERE ticket_id = ? AND guild_id = ? AND id > ? ORDER BY id'
+);
 
 /**
  * Add an internal staff note to a ticket.
@@ -110,9 +127,15 @@ export async function addNote(ticketId, guildId, authorId, content) {
   return toNote(await getNoteStmt.get(Number(info.lastInsertRowid)));
 }
 
-/** The notes of a ticket in order, only those after afterId when given (the polling and stream refresh). */
-export async function notesFor(ticketId, afterId = 0) {
-  return (await notesStmt.all(ticketId, Number(afterId) || 0)).map(toNote);
+/**
+ * The notes of a ticket in a server, in order, only those after afterId when given (the polling and stream refresh).
+ * Staff and internal code only. The server is required, like in filesFor: notes are the one thing that must never
+ * come out for a ticket of another server.
+ */
+export async function notesFor(ticketId, guildId, afterId = 0) {
+  if (typeof guildId !== 'string') throw new TypeError('notesFor: the server is required');
+  if (!isRowId(ticketId)) return [];
+  return (await notesStmt.all(ticketId, guildId, afterCursor(afterId))).map(toNote);
 }
 
 // --- images ---------------------------------------------------------------------------------------------------
@@ -174,7 +197,7 @@ export async function addFileRow(f) {
  * address and the ticket they have checked; member routes pass the member's own ticket from getMemberTicket.
  */
 export async function getTicketFile(guildId, ticketId, fileId) {
-  if (!FILE_ID_RE.test(String(fileId)) || !Number.isSafeInteger(ticketId)) return undefined;
+  if (!FILE_ID_RE.test(String(fileId)) || !isRowId(ticketId)) return undefined;
   return toFile(await getFileStmt.get(fileId, ticketId, guildId));
 }
 
@@ -186,7 +209,7 @@ export async function filesFor(ticketId, guildId) {
 
 /** The images of one of the member's own web tickets (empty for any other ticket). */
 export async function memberTicketFiles(guildId, userId, ticketId) {
-  if (!Number.isSafeInteger(ticketId)) return [];
+  if (!isRowId(ticketId)) return [];
   return (await memberFilesStmt.all(ticketId, guildId, userId)).map(toFile);
 }
 
