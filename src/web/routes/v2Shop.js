@@ -42,6 +42,7 @@ import {
 import { ImageError, processImage, readUpload } from '../../lib/collectibleImage.js';
 import { RARITIES, isRoleItemType } from '../../modules/lib/economyConfig.js';
 import { LIMITS as CEILINGS, checkLimit } from '../../lib/limits.js';
+import { nameIn, resolveProfiles } from '../lib/memberProfiles.js';
 import { economySettings, itemProblem, normaliseItem, normaliseReason } from '../../modules/economy.js';
 import { endRow, grantItem, shopRefusalText, shopRoleRefusal } from '../../modules/lib/shop.js';
 
@@ -91,11 +92,14 @@ async function itemsPayload(guild) {
   return items.map((i) => itemView(i, stats.get(i.id)));
 }
 
-/** A person for the page: the name Sylo knows, and whether they are still here. */
-function personOf(guild, userId) {
+/**
+ * A person for the page: their display name (looked up when the member cache does not hold them, see
+ * lib/memberProfiles.js; the id when nobody is found), and whether they are still here.
+ */
+async function personOf(guild, userId) {
   if (!userId) return null;
-  const member = guild.members?.cache?.get?.(userId);
-  return { id: userId, name: member?.displayName ?? userId, inServer: Boolean(member) };
+  const people = await resolveProfiles(guild, [userId]);
+  return { id: userId, name: nameIn(people, userId), inServer: Boolean(guild.members?.cache?.get?.(userId)) };
 }
 
 /**
@@ -111,7 +115,7 @@ export async function rowView(guild, row, items) {
   return {
     id: row.id,
     userId: row.userId,
-    member: personOf(guild, row.userId),
+    member: await personOf(guild, row.userId),
     itemId: row.itemId,
     itemName: row.itemName,
     itemType: row.itemType,
@@ -130,7 +134,7 @@ export async function rowView(guild, row, items) {
     status: row.status,
     expiresAt,
     fulfilledAt: row.fulfilledAt,
-    fulfilledBy: personOf(guild, row.fulfilledBy),
+    fulfilledBy: await personOf(guild, row.fulfilledBy),
     note: row.note,
     createdAt: row.createdAt,
   };

@@ -151,6 +151,30 @@ test('sales counts and revenue show on the item, and refunds take them back', as
   assert.deepEqual([item.sold, item.left, item.purchases, item.revenue], [2, 8, 2, 80]);
 });
 
+test('the member and the staff on an inventory row have names even when the member cache does not hold them', async () => {
+  const id = (await json(await add({ name: 'Legend', type: 'custom', price: 300 }))).id;
+  await api.post(`/modules/economy/members/${U}/inventory/grant`, { itemId: id });
+  const real = app.guild.members.fetch;
+  const realUsers = app.client.users.fetch;
+  app.guild.client = app.client; // the fake guild lacks the back-reference a real one has
+  app.guild.members.cache.delete(U); // not seen since the last restart
+  app.guild.members.fetch = async (uid) => {
+    if (uid === U) return { id: uid, displayName: 'Fetched Una', user: { username: 'una' } };
+    throw new Error('Unknown Member');
+  };
+  app.client.users.fetch = async () => {
+    throw new Error('Unknown User');
+  };
+  try {
+    const row = (await json(await api.get(`/modules/economy/members/${U}/inventory`))).inventory[0];
+    assert.equal(row.member.name, 'Fetched Una');
+    assert.equal(row.member.id, U);
+  } finally {
+    app.guild.members.fetch = real;
+    app.client.users.fetch = realUsers;
+  }
+});
+
 test('staff give an item for free, revoke it and see it in the member page', async () => {
   const id = (await json(await add({ name: 'Legend', type: 'role', roleId, price: 300 }))).id;
   const grant = await api.post(`/modules/economy/members/${U}/inventory/grant`, {

@@ -84,6 +84,7 @@ import { canPostInChannel } from '../lib/modlogChannel.js';
 import { withRowIds } from '../lib/rowIds.js';
 import { shouldSaveBotMasters } from '../lib/botMasters.js';
 import { guildTextChannels, guildVoiceChannels, guildCategories, resolveUserTags } from '../lib/discord.js';
+import { nameIn, resolveProfiles } from '../lib/memberProfiles.js';
 import { buildOverview } from '../lib/overviewSummary.js';
 import { buildAttention } from '../lib/overviewAttention.js';
 import {
@@ -1096,6 +1097,11 @@ router.get(
     const { config: cfg } = await getGuildModule(guild.id, 'counting');
     const state = await getCounting(guild.id);
     const penalties = await listCountingPenalties(guild.id);
+    // The member cache only holds members seen since the last restart: look further, the id is the last resort.
+    const people = await resolveProfiles(
+      guild,
+      penalties.map((p) => p.user_id)
+    );
     res.json({
       config: {
         channelId: cfg.channelId || '',
@@ -1114,7 +1120,7 @@ router.get(
       },
       penalties: penalties.map((p) => ({
         userId: p.user_id,
-        label: guild.members.cache.get(p.user_id)?.user.tag ?? p.user_id,
+        label: nameIn(people, p.user_id),
         roleName: guild.roles.cache.get(p.role_id)?.name ?? p.role_id,
         restoreAt: Number(p.restore_at),
       })),

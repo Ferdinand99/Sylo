@@ -55,6 +55,12 @@ note.
   already set up is left alone unless you tick it. Each module is saved like its
   own settings page saves it and gets its own audit entry, and so does every
   channel or role the wizard makes. It works the same way on Fluxer.
+- **People show by name, not by id.** The author of a suggestion, an applicant, the member of a
+  temporary role, a shop inventory row and a counting penalty show the display name (and, on
+  suggestions, the avatar). Sylo looks in its member cache first, then asks the platform for the
+  member, then for the account (someone who has left), and shows the raw id only when nobody is
+  found. Lookups of unknown ids are remembered for ten minutes, and one page load asks the platform
+  for at most 40 people, so a long list fills in over a few loads. Nothing is stored for this.
 - **Mobile gets a real off-canvas menu** (hamburger button, slide-in sidebar)
   below ~860px, rather than the sidebar just disappearing.
 

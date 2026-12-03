@@ -246,3 +246,38 @@ test('remove still works for a deleted role, and warns when Sylo can no longer t
   assert.match(out.warning, /still on the member/);
   assert.equal(await getTempRole(GID, U[1], ROLE.member), null, 'the record is gone anyway');
 });
+
+test('a member missing from the cache gets a name; one who left gets the account name; an unknown id stays an id', async () => {
+  const FETCHED = '100000000000000021';
+  const LEFT = '100000000000000022';
+  const GONE = '100000000000000023';
+  const realMembers = app.guild.members.fetch;
+  const realUsers = app.client.users.fetch;
+  app.guild.client = app.client; // the fake guild lacks the back-reference a real one has
+  app.guild.members.fetch = async (id) =>
+    id === FETCHED ? { id, displayName: 'Fetched Fay', user: { username: 'fay' } } : realMembers(id);
+  app.client.users.fetch = async (id) => {
+    if (id === LEFT) return { id, globalName: 'Left Leo', username: 'leo' };
+    throw new Error('Unknown User');
+  };
+  try {
+    for (const userId of [FETCHED, LEFT, GONE]) {
+      await putTempRole({
+        guildId: GID,
+        userId,
+        roleId: ROLE.admin,
+        expiresAt: Date.now() + 5000,
+        addedBy: FETCHED,
+      });
+    }
+    const rows = (await json(await api.get('/modules/temp-roles/list'))).list.rows;
+    const of = (userId) => rows.find((r) => r.userId === userId);
+    assert.equal(of(FETCHED).member, 'Fetched Fay');
+    assert.equal(of(LEFT).member, 'Left Leo');
+    assert.equal(of(GONE).member, GONE, 'the id is the last resort');
+    assert.equal(of(LEFT).addedByName, 'Fetched Fay');
+  } finally {
+    app.guild.members.fetch = realMembers;
+    app.client.users.fetch = realUsers;
+  }
+});

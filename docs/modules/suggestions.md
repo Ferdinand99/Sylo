@@ -11,6 +11,12 @@ next one.
 status and sort by newest or most votes, and the staff actions (including
 [Move back](#move-back-to-the-suggestions-channel)).
 
+Each row shows a short preview. **Show full text** opens the suggestion in place with the
+whole text and reason (line breaks kept), the status, the votes, the author with their
+avatar and the date. The author is shown by display name. A member the server does not hold
+in its member cache is looked up on the platform; someone who has left still shows by their
+account name, and the id is shown only when nobody by that id can be found any more.
+
 ## Needs
 
 - **View Channel**, **Send Messages**, **Embed Links** in the suggestions channel

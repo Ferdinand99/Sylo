@@ -14,6 +14,7 @@ import { checkRoleGrants } from '../middleware/roleGrants.js';
 import { asyncHandler } from '../lib/asyncHandler.js';
 import { assignableRoles } from '../lib/guildContext.js';
 import { guildTextChannels } from '../lib/discord.js';
+import { resolveProfiles } from '../lib/memberProfiles.js';
 import { recordAudit } from '../../db/audit.js';
 import { setGuildModule } from '../../db/modules.js';
 import {
@@ -82,29 +83,37 @@ function formView(form, guild) {
 /** Role labels of a form's role questions, filled in from the server's role names. */
 const withNames = (form, guild) => ({ ...form, questions: withRoleNames(form.questions, guild) });
 
-const nameOf = (guild, userId) => {
-  if (!userId) return null;
-  const member = guild.members?.cache?.get?.(userId);
-  return member?.displayName ?? member?.user?.username ?? null;
-};
+// The name of a person on a submission (applicant, decider, a history entry), or null when nobody by that id
+// can be found any more; the page then shows the id. `people` comes from peopleOf().
+const nameOf = (people, userId) => (userId ? (people.get(String(userId))?.name ?? null) : null);
+
+/**
+ * Display names for everyone the given submissions mention. The member cache only holds members Sylo has
+ * seen since it started, so the others are looked up (see lib/memberProfiles.js).
+ */
+const peopleOf = (guild, subs, extra = []) =>
+  resolveProfiles(guild, [
+    ...extra,
+    ...subs.flatMap((s) => [s.userId, s.decidedBy, ...(s.history ?? []).map((h) => h.by)]),
+  ]);
 
 const roleName = (guild, id) => guild.roles?.cache?.get?.(id)?.name ?? null;
 
 /** A submission as the dashboard sees it. `full` adds the answers and the history. */
 // `content: false` (View access) leaves out the decision's reason, which was sent to the applicant.
-function submissionView(sub, guild, { full = false, content = true } = {}) {
+function submissionView(sub, guild, people, { full = false, content = true } = {}) {
   const base = {
     id: sub.id,
     formId: sub.formId,
     formName: sub.formName,
     userId: sub.userId,
-    userName: nameOf(guild, sub.userId),
+    userName: nameOf(people, sub.userId),
     status: sub.status,
     source: sub.source,
     createdAt: sub.createdAt,
     decidedAt: sub.decidedAt,
     decidedBy: sub.decidedBy,
-    decidedByName: nameOf(guild, sub.decidedBy),
+    decidedByName: nameOf(people, sub.decidedBy),
     reason: content ? sub.reason : null,
     dmNote: sub.dmNote,
     cleared: sub.cleared,
@@ -128,7 +137,7 @@ function submissionView(sub, guild, { full = false, content = true } = {}) {
     history: sub.history.map((h) => ({
       at: h.at,
       by: h.by ?? null,
-      byName: nameOf(guild, h.by),
+      byName: nameOf(people, h.by),
       action: h.action,
       note: h.note ?? '',
     })),
@@ -358,8 +367,9 @@ router.get(
       offset: (page - 1) * PAGE,
     });
     const content = seesInboxContent(req);
+    const people = await peopleOf(req.guild, rows);
     res.json({
-      submissions: rows.map((s) => submissionView(s, req.guild, { content })),
+      submissions: rows.map((s) => submissionView(s, req.guild, people, { content })),
       contentHidden: !content,
       total,
       page,
@@ -373,7 +383,9 @@ router.get(
   asyncHandler(async (req, res) => {
     const sub = await getSubmission(req.guild.id, req.params.id);
     if (!sub) return res.status(404).json({ error: 'No such application.' });
-    return res.json({ submission: submissionView(sub, req.guild, { full: true }) });
+    return res.json({
+      submission: submissionView(sub, req.guild, await peopleOf(req.guild, [sub]), { full: true }),
+    });
   })
 );
 
@@ -417,7 +429,7 @@ router.post(
       ok: true,
       warnings: result.warnings,
       dm: result.dm,
-      submission: submissionView(sub, req.guild, { full: true }),
+      submission: submissionView(sub, req.guild, await peopleOf(req.guild, [sub]), { full: true }),
     });
   })
 );
@@ -439,7 +451,10 @@ router.post(
     const result = await retryRoles({ guild: req.guild, id });
     if (!result.ok) return res.status(404).json({ error: result.error });
     const sub = await getSubmission(req.guild.id, id);
-    return res.json({ ...result, submission: submissionView(sub, req.guild, { full: true }) });
+    return res.json({
+      ...result,
+      submission: submissionView(sub, req.guild, await peopleOf(req.guild, [sub]), { full: true }),
+    });
   })
 );
 
@@ -466,10 +481,11 @@ router.get(
   asyncHandler(async (req, res) => {
     if (!/^\d{17,20}$/.test(req.params.userId)) return res.status(400).json({ error: 'Not a member id.' });
     const rows = await submissionsOfUser(req.guild.id, req.params.userId, 100);
+    const people = await peopleOf(req.guild, rows, [req.params.userId]);
     return res.json({
       userId: req.params.userId,
-      userName: nameOf(req.guild, req.params.userId),
-      submissions: rows.map((s) => submissionView(s, req.guild, { content: seesInboxContent(req) })),
+      userName: nameOf(people, req.params.userId),
+      submissions: rows.map((s) => submissionView(s, req.guild, people, { content: seesInboxContent(req) })),
       contentHidden: !seesInboxContent(req),
     });
   })

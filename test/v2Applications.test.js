@@ -250,6 +250,40 @@ test('the list filters by form, status and member; the detail has the answers, h
   assert.equal((await api.get('/applications/members/not-an-id')).status, 400);
 });
 
+test('the applicant has a name even when the member cache does not hold them; nobody found leaves the id to the page', async () => {
+  const KNOWN = '900000000000000071';
+  const LEFT = '900000000000000072';
+  const GONE = '900000000000000073';
+  const realMembers = app.guild.members.fetch;
+  const realUsers = app.client.users.fetch;
+  app.guild.client = app.client; // the fake guild lacks the back-reference a real one has
+  app.guild.members.fetch = async (id) => {
+    if (id === KNOWN) return { id, displayName: 'Known Kim', user: { username: 'kim' } };
+    throw new Error('Unknown Member');
+  };
+  app.client.users.fetch = async (id) => {
+    if (id === LEFT) return { id, globalName: 'Left Lou', username: 'lou' };
+    throw new Error('Unknown User');
+  };
+  try {
+    const form = (await listForms(GID))[0];
+    const ids = [];
+    for (const userId of [KNOWN, LEFT, GONE]) ids.push(await makeSubmission(form, { userId }));
+    const list = (await json(await api.get('/applications/submissions'))).submissions;
+    const name = (userId) => list.find((x) => x.userId === userId).userName;
+    assert.equal(name(KNOWN), 'Known Kim');
+    assert.equal(name(LEFT), 'Left Lou', 'someone who left the server still has a name');
+    assert.equal(name(GONE), null, 'null: the page shows the id');
+    const detail = (await json(await api.get(`/applications/submissions/${ids[0]}`))).submission;
+    assert.equal(detail.userName, 'Known Kim');
+    const history = await json(await api.get(`/applications/members/${LEFT}`));
+    assert.equal(history.userName, 'Left Lou');
+  } finally {
+    app.guild.members.fetch = realMembers;
+    app.client.users.fetch = realUsers;
+  }
+});
+
 test('accept or deny from the dashboard with a reason; the post and the applicant follow, a second try is refused', async () => {
   const [form] = await listForms(GID);
   const id = await makeSubmission(form, { userId: '900000000000000088' });
