@@ -130,28 +130,46 @@ registerPostgresBootstrap(`
  * settings (guild_modules.config: panelChannelId, panelMessageId, panelText). It becomes the server's first
  * row here, with no title and every open form (form_ids '[]'), so it looks and works as before. A server
  * that never set up a panel (no channel, no message, no text) gets no row. The table itself comes from the
- * bootstrap above. Only a server without a panel row is touched, so it can run twice; a stored config that
- * is not a JSON object is passed over.
+ * bootstrap above. Only a server without a panel row is touched, so it can run twice.
+ *
+ * It reads each config the way the SQLite migration does, so both move the same: a config that is not valid
+ * JSON, or not an object, is passed over (one row at a time, so a broken row cannot stop the boot); an id
+ * counts only as a string of 17 to 20 digits; the text only as a string, with spaces, tabs and line breaks
+ * trimmed at both ends and cut to 500 characters.
  */
 export const PANELS_FROM_SETTINGS_SQL = `
-  INSERT INTO applications_panels
-    (guild_id, title, description, channel_id, message_id, message_channel_id, form_ids, sort_order, created_at, updated_at)
-  SELECT m.guild_id, '',
-         LEFT(btrim(COALESCE(c.cfg->>'panelText', '')), 500),
-         CASE WHEN COALESCE(c.cfg->>'panelChannelId', '') ~ '^[0-9]{17,20}$' THEN c.cfg->>'panelChannelId' ELSE '' END,
-         CASE WHEN COALESCE(c.cfg->>'panelMessageId', '') ~ '^[0-9]{17,20}$' THEN c.cfg->>'panelMessageId' ELSE '' END,
-         CASE WHEN COALESCE(c.cfg->>'panelMessageId', '') ~ '^[0-9]{17,20}$'
-               AND COALESCE(c.cfg->>'panelChannelId', '') ~ '^[0-9]{17,20}$' THEN c.cfg->>'panelChannelId' ELSE '' END,
-         '[]', 0, m.updated_at, m.updated_at
-  FROM guild_modules m
-  CROSS JOIN LATERAL (
-    SELECT CASE WHEN m.config ~ '^[[:space:]]*[{]' THEN m.config::jsonb ELSE '{}'::jsonb END AS cfg
-  ) c
-  WHERE m.module_id = 'applications'
-    AND (COALESCE(c.cfg->>'panelChannelId', '') ~ '^[0-9]{17,20}$'
-      OR COALESCE(c.cfg->>'panelMessageId', '') ~ '^[0-9]{17,20}$'
-      OR btrim(COALESCE(c.cfg->>'panelText', '')) <> '')
-    AND NOT EXISTS (SELECT 1 FROM applications_panels p WHERE p.guild_id = m.guild_id);
+  DO $move_panels$
+  DECLARE
+    r RECORD;
+    cfg jsonb;
+    ws text := ' ' || chr(9) || chr(10) || chr(11) || chr(12) || chr(13);
+    channel text;
+    message text;
+    body text;
+  BEGIN
+    FOR r IN SELECT guild_id, config, updated_at FROM guild_modules WHERE module_id = 'applications' LOOP
+      BEGIN
+        cfg := r.config::jsonb;
+      EXCEPTION WHEN others THEN
+        CONTINUE;
+      END;
+      CONTINUE WHEN jsonb_typeof(cfg) IS DISTINCT FROM 'object';
+      channel := CASE WHEN jsonb_typeof(cfg->'panelChannelId') = 'string'
+                       AND cfg->>'panelChannelId' ~ '^[0-9]{17,20}$' THEN cfg->>'panelChannelId' ELSE '' END;
+      message := CASE WHEN jsonb_typeof(cfg->'panelMessageId') = 'string'
+                       AND cfg->>'panelMessageId' ~ '^[0-9]{17,20}$' THEN cfg->>'panelMessageId' ELSE '' END;
+      body := CASE WHEN jsonb_typeof(cfg->'panelText') = 'string'
+                   THEN LEFT(btrim(cfg->>'panelText', ws), 500) ELSE '' END;
+      CONTINUE WHEN channel = '' AND message = '' AND body = '';
+      CONTINUE WHEN EXISTS (SELECT 1 FROM applications_panels p WHERE p.guild_id = r.guild_id);
+      INSERT INTO applications_panels
+        (guild_id, title, description, channel_id, message_id, message_channel_id, form_ids, sort_order,
+         created_at, updated_at)
+      VALUES (r.guild_id, '', body, channel, message, CASE WHEN message <> '' THEN channel ELSE '' END, '[]', 0,
+              r.updated_at, r.updated_at);
+    END LOOP;
+  END
+  $move_panels$;
 `;
 registerPostgresMigration(87, PANELS_FROM_SETTINGS_SQL);
 

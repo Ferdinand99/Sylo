@@ -73,7 +73,8 @@ emptied** (its message removed, the panel kept) and **deleted** on its own; publ
 message and deletes the old one by its id, also when the panel moved to another channel. A panel whose
 chosen forms are all closed is not published. If someone deletes a panel message by hand, the panel shows
 as not published. A panel is deleted only once its message is gone, so a message is never left behind
-without Sylo knowing it.
+without Sylo knowing it. Each panel says which channel its message is in; when you change the channel without
+publishing again, it says the message is still in the old one until you republish.
 
 Before 5.4 a server had one panel. On upgrade it becomes **panel 1**, with the same channel, message and text
 and every open form, so nothing changes for members. A server that never set up a panel has none until you
@@ -84,8 +85,10 @@ add one. The dashboard and app clients from before 5.4 still publish and remove 
 Each form chooses the icon of its button on the panel: the **default** 📋, **an emoji** (a standard emoji, or one of
 the server's own emojis), or **no icon** (a button with only its name). Sylo checks a server emoji when the form is
 saved: it must be one of this server's emojis, be available (an emoji above the server's boost level is not), and not be
-limited to roles Sylo does not have. If the emoji is deleted later, the form shows a warning and the panel shows the
-default icon until you pick another. In the menu (more than 5 forms) an option shows only an icon the form chose.
+limited to roles Sylo does not have. Only standard emojis from the Unicode emoji list are taken (one typed without its
+emoji variation selector, like ⚠, is stored as ⚠️), so Discord never refuses the panel later. If the emoji is deleted
+later, the form shows a warning and the panel shows the default icon until you pick another. The form still saves
+with that icon (only a new or changed icon is checked), so a client that cannot change it is never stuck. In the menu (more than 5 forms) an option shows only an icon the form chose.
 
 **On Fluxer** the panel shows reactions, and a reaction always needs an emoji: there **no icon** shows the default 📋,
 and a server emoji cannot be chosen (only standard emojis). Two choices with the same emoji get a number reaction for
@@ -161,11 +164,16 @@ A thread in the staff channel cannot be opened to the applicant: a thread follow
 applicant could never see it, and the staff thread is for staff only. So a form can have a separate **discussion
 thread with the applicant** (next to the staff thread setting, Discord only):
 
-- You choose a **text channel the applicant can see**, for example `#application-chats` where members may only
-  read. For each new application Sylo opens a **private thread** there, named after the form and the number, and
-  adds the **applicant** and the members of the form's **roles that may decide** and **ping roles** (at most 25
-  staff, one at a time, so Discord's rate limit is never hit in a burst). Members with **Manage Threads** see every
-  private thread anyway. The applicant cannot invite anyone else.
+- You choose a **text channel where the applicant can answer in a thread**: members need **View Channel**, **Read
+  Message History** and **Send Messages in Threads** there. You can deny them **Send Messages**, so nobody posts in
+  the channel itself (for example `#application-chats`). The form shows a warning when @everyone (or the form's
+  required roles) lack one of these. For each new application Sylo opens a **private thread** there, named after
+  the form and the number, and adds the **applicant** and the members of the form's **roles that may decide** (not
+  the ping roles, which may be wide "notify me" roles; never @everyone), at most 25 staff, one at a time, so
+  Discord's rate limit is never hit in a burst. Members with **Manage Threads** see every private thread anyway. The
+  applicant cannot invite anyone else.
+- The thread is set up **after** the application is submitted and the applicant told, in the background, so making
+  it never delays the confirmation or the waiting role.
 - The first message has **Remove applicant** and **Add applicant** buttons. Only staff (Manage Server or a role that
   may decide) can use them; staff can take the applicant out and keep talking among themselves, and bring them
   back. Each change is noted in the thread and in the application's history.
@@ -178,7 +186,9 @@ thread with the applicant** (next to the staff thread setting, Discord only):
   the retention deletes a decided application, the thread is deleted too.
 - **Nothing fails silently.** The dashboard shows a warning on the form (and on the permission check) when Sylo is
   missing a permission in that channel or the channel is gone. If a thread cannot be opened (no permission, the
-  server has as many active threads as Discord allows, the applicant cannot see the channel or cannot be added), the
+  server has as many active threads as Discord allows, the applicant cannot be added, or cannot read or answer in the
+  thread, which Sylo also says in the thread itself), or cannot be locked or reached when the application is
+  decided (the person deciding is told too), the
   application still stands, the post shows the reason, the history notes it and it is logged.
 - **On Fluxer** there are no threads, private or public, so the setting cannot be turned on there.
 

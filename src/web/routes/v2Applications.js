@@ -46,6 +46,7 @@ import {
   buttonEmojiProblem,
   cancelFormSessions,
   chatThreadProblem,
+  applicantChatWarning,
   decideSubmission,
   decisionGrantIds,
   deleteSubmissionWithPosts,
@@ -70,6 +71,7 @@ import {
   exportCsv,
   exportJson,
   formSetupProblem,
+  normaliseButtonEmoji,
   normalisePanel,
 } from '../../modules/lib/applicationsForm.js';
 import { guildSupports } from '../../platform/platformOf.js';
@@ -117,6 +119,7 @@ function formView(form, guild) {
       roles: roleSetupProblem(guild, form),
       emoji: buttonEmojiProblem(guild, form.buttonEmoji),
       chat: chatThreadProblem(guild, form),
+      chatAccess: applicantChatWarning(guild, form),
     },
   };
 }
@@ -246,8 +249,11 @@ router.post(
   })
 );
 
-/** Read a form body, refuse what cannot be saved, and answer with the normalised form. */
-function readForm(req, res) {
+/**
+ * Read a form body, refuse what cannot be saved, and answer with the normalised form. `prev` is the stored
+ * form when one is edited.
+ */
+function readForm(req, res, prev = null) {
   const form = normaliseForm(req.body);
   if (!form.name) {
     res.status(400).json({ error: 'Give the form a name.' });
@@ -259,8 +265,12 @@ function readForm(req, res) {
     res.status(400).json({ error: 'Pick the channel for the discussion threads with the applicant.' });
     return null;
   }
-  // The icon is checked as it was sent (the normaliser would quietly turn a wrong one into the default).
-  const emojiProblem = buttonEmojiProblem(req.guild, req.body?.buttonEmoji);
+  // A new or changed icon is checked as it was sent (the normaliser would quietly turn a wrong one into the
+  // default). The icon a form already has is kept even when it can no longer be used (its emoji was deleted, or
+  // lost its boost level): the form still saves, also from a client that cannot change the icon, the dashboard
+  // shows the problem, and the panel shows the default icon meanwhile.
+  const unchanged = prev && normaliseButtonEmoji(req.body?.buttonEmoji) === prev.buttonEmoji;
+  const emojiProblem = unchanged ? null : buttonEmojiProblem(req.guild, req.body?.buttonEmoji);
   if (emojiProblem) {
     res.status(400).json({ error: `Panel button icon: ${emojiProblem}` });
     return null;
@@ -322,7 +332,7 @@ router.post(
     const key = req.guild.id;
     const prev = await loadForm(key, req.params.id);
     if (!prev) return res.status(404).json({ error: 'No such form.' });
-    const form = readForm(req, res);
+    const form = readForm(req, res, prev);
     if (!form) return undefined;
     // Only roles that are new in this save need the acting person's rights.
     const had = new Set(grantedRoles(prev));
@@ -447,6 +457,7 @@ router.post(
 
 router.post(
   '/applications/panels/:id/unpublish',
+  platformActionLimit,
   asyncHandler(async (req, res) => {
     const panel = await panelOr404(req, res);
     if (!panel) return undefined;
@@ -462,6 +473,7 @@ router.post(
 // still known and the message can be removed later.
 router.post(
   '/applications/panels/:id/delete',
+  platformActionLimit,
   asyncHandler(async (req, res) => {
     const panel = await panelOr404(req, res);
     if (!panel) return undefined;
@@ -491,7 +503,6 @@ router.post(
       typeof req.body?.text === 'string'
         ? normalisePanel({ description: req.body.text }).description
         : first.description;
-    await updatePanel(key, first.id, { ...first, channelId, description });
     const result = await publishPanel(
       req.guild,
       { channelId, title: first.title, text: description, formIds: first.formIds },
@@ -501,6 +512,8 @@ router.post(
       if (made) await deletePanel(key, first.id); // nothing was published: no panel is left behind
       return res.status(400).json({ error: result.error });
     }
+    // Saved only now that it is published, as before 5.4 (a publish that fails changes nothing).
+    await updatePanel(key, first.id, { ...first, channelId: result.channelId, description });
     await setPanelMessage(key, first.id, result.channelId, result.messageId);
     await audit(req, 'published the panel');
     return res.json({ config: await configView(key), ...(result.warning && { warning: result.warning }) });
@@ -509,6 +522,7 @@ router.post(
 
 router.post(
   '/applications/panel/unpublish',
+  platformActionLimit,
   asyncHandler(async (req, res) => {
     const key = req.guild.id;
     const first = (await listPanels(key))[0];
@@ -517,6 +531,8 @@ router.post(
       if (!removed.ok) return res.status(502).json({ error: removed.error });
       await clearPanelMessage(key, first.id, first.messageId);
     }
+    // Before 5.4 removing the panel forgot its channel too; those clients read an empty panelChannelId.
+    if (first?.channelId) await updatePanel(key, first.id, { ...first, channelId: '' });
     await audit(req, 'removed the panel');
     return res.json({ config: await configView(key) });
   })

@@ -78,9 +78,12 @@ export const DEFAULT_MESSAGES = Object.freeze({
 /** The icon a panel button gets when the form does not choose one. */
 export const DEFAULT_BUTTON_EMOJI = '📋';
 
-// One emoji as Discord and Fluxer draw it: a sequence from the Unicode emoji list (flags, skin tones, ZWJ
-// families, keycaps), or a single pictograph with or without the emoji variation selector.
-const UNICODE_EMOJI = /^(?:\p{RGI_Emoji}|\p{Extended_Pictographic}️?)$/v;
+// One emoji as Discord and Fluxer draw it: a sequence from the Unicode list of recommended emoji (RGI: flags,
+// skin tones, ZWJ families, keycaps), the list the JavaScript engine itself carries. Nothing wider: a reserved
+// or unassigned pictograph would pass a looser check and then be refused by Discord when the panel is
+// published, so it is refused here, when the form is saved.
+const UNICODE_EMOJI = /^\p{RGI_Emoji}$/v;
+const EMOJI_SELECTOR = String.fromCodePoint(0xfe0f);
 const CUSTOM_EMOJI = /^<(a?):([A-Za-z0-9_]{1,32}):(\d{17,20})>$/;
 
 /**
@@ -100,7 +103,10 @@ export function parseButtonEmoji(raw) {
   if (custom) {
     return { kind: 'custom', value: text, id: custom[3], name: custom[2], animated: custom[1] === 'a' };
   }
-  return UNICODE_EMOJI.test(text) ? { kind: 'unicode', value: text } : null;
+  if (UNICODE_EMOJI.test(text)) return { kind: 'unicode', value: text };
+  // A symbol typed without the emoji variation selector ("⚠" for "⚠️") is kept in its emoji form.
+  const withSelector = `${text}${EMOJI_SELECTOR}`;
+  return UNICODE_EMOJI.test(withSelector) ? { kind: 'unicode', value: withSelector } : null;
 }
 
 /** The stored form of a button icon: '', 'none', the emoji, or `<:name:id>`. Not an icon: ''. */

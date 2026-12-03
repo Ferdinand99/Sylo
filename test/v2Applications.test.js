@@ -176,6 +176,18 @@ test('a form’s panel button icon is checked: a server emoji must exist, anythi
     const data = await json(await api.get('/modules/applications/config'));
     assert.match(data.forms.find((f) => f.id === form.id).problems.emoji, /not one of this server's emojis/);
     assert.equal(data.panelReactions, false, 'a Discord server has real buttons');
+    // The form still saves with that icon (a client that cannot change it is not stuck); only a new one is checked.
+    const stored = data.forms.find((f) => f.id === form.id);
+    const kept = await api.post(`/applications/forms/${form.id}`, { ...stored, description: 'Edited' });
+    assert.equal(kept.status, 200, 'an unchanged icon does not block the save');
+    const keptForm = (await json(kept)).form;
+    assert.equal(keptForm.buttonEmoji, `<:hedge:${emojiId}>`);
+    assert.match(keptForm.problems.emoji, /not one of this server's emojis/);
+    const changed = await api.post(`/applications/forms/${form.id}`, {
+      ...stored,
+      buttonEmoji: '<:other:300000000000000779>',
+    });
+    assert.equal(changed.status, 400, 'a changed icon is checked');
     await api.post(`/applications/forms/${form.id}/delete`, {});
   } finally {
     app.guild.emojis.cache.delete(emojiId);

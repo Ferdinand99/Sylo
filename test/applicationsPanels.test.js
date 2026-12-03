@@ -242,3 +242,37 @@ test('a panel message deleted by hand marks the panel as not published', async (
   await dispatch('messageDelete', GID, { id: ID(30) });
   assert.equal((await getPanel(GID, id)).messageId, '');
 });
+
+// Odd stored values, read the same way by the SQLite and the Postgres migration (none can come from a real save:
+// those always wrote trimmed text and ids as strings). [server, config text, the description it moves as, or null]
+const ODD_CONFIGS = [
+  ['g-bad', '{bad', null], // not JSON: passed over, never stops the boot
+  ['g-null', 'null', null],
+  ['g-blank', JSON.stringify({ panelText: '\n\t \r' }), null], // only white space: no text
+  ['g-tabs', JSON.stringify({ panelText: '\tApply!\n' }), 'Apply!'],
+  ['g-numbers', '{"panelChannelId": 400000000000000001, "panelMessageId": 400000000000000002}', null],
+  ['g-object', JSON.stringify({ panelText: { a: 1 } }), null],
+  ['g-long', JSON.stringify({ panelText: '🎮'.repeat(600) }), '🎮'.repeat(500)], // 500 characters, not units
+];
+
+test('the migration reads odd stored values as the Postgres one does: only strings, trimmed, 500 characters', () => {
+  const at = MIGRATIONS.findIndex((m) =>
+    String(m).includes('CREATE TABLE IF NOT EXISTS applications_panels')
+  );
+  const d = new Database(':memory:');
+  for (let i = 0; i < at; i += 1) MIGRATIONS[i](d);
+  const put = d.prepare(
+    "INSERT INTO guild_modules (guild_id, module_id, enabled, config, updated_at) VALUES (?, 'applications', 1, ?, 1)"
+  );
+  for (const [guild, config] of ODD_CONFIGS) put.run(guild, config);
+  MIGRATIONS[at](d);
+  const rows = d
+    .prepare('SELECT guild_id, description, channel_id, message_id FROM applications_panels')
+    .all();
+  assert.deepEqual(
+    Object.fromEntries(rows.map((r) => [r.guild_id, r.description])),
+    Object.fromEntries(ODD_CONFIGS.filter(([, , moved]) => moved !== null).map(([g, , moved]) => [g, moved]))
+  );
+  assert.ok(rows.every((r) => r.channel_id === '' && r.message_id === ''));
+  d.close();
+});

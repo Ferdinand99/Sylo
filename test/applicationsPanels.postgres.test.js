@@ -10,6 +10,18 @@ import { closePostgres } from '../src/db/driver.js';
 
 const url = process.env.DATABASE_URL;
 
+// Odd stored values, read the same way by the SQLite and the Postgres migration (none can come from a real save:
+// those always wrote trimmed text and ids as strings). [server, config text, the description it moves as, or null]
+const ODD_CONFIGS = [
+  ['g-bad', '{bad', null], // not JSON: passed over, never stops the boot
+  ['g-null', 'null', null],
+  ['g-blank', JSON.stringify({ panelText: '\n\t \r' }), null], // only white space: no text
+  ['g-tabs', JSON.stringify({ panelText: '\tApply!\n' }), 'Apply!'],
+  ['g-numbers', '{"panelChannelId": 400000000000000001, "panelMessageId": 400000000000000002}', null],
+  ['g-object', JSON.stringify({ panelText: { a: 1 } }), null],
+  ['g-long', JSON.stringify({ panelText: '🎮'.repeat(600) }), '🎮'.repeat(500)], // 500 characters, not units
+];
+
 test(
   'applications panels against a real Postgres connection',
   { skip: !url && 'DATABASE_URL not set (sqlite-only run)' },
@@ -150,6 +162,30 @@ test(
             .n,
           0
         );
+      }
+    );
+
+    await t.test(
+      'odd stored values move as on SQLite, and a config that is not JSON never stops the move',
+      async () => {
+        const put = prepare(
+          `INSERT INTO guild_modules (guild_id, module_id, enabled, config, updated_at) VALUES (?, 'applications', 1, ?, 1)
+         ON CONFLICT (guild_id, module_id) DO UPDATE SET config = excluded.config`
+        );
+        const g = (name) => `${G}-odd-${name}`;
+        for (const [guild, config] of ODD_CONFIGS) await put.run(g(guild), config);
+        await prepare(apps.PANELS_FROM_SETTINGS_SQL).run();
+        const rows = await prepare(
+          'SELECT guild_id, description, channel_id, message_id FROM applications_panels WHERE guild_id LIKE ?'
+        ).all(`${G}-odd-%`);
+        assert.deepEqual(
+          Object.fromEntries(rows.map((r) => [r.guild_id, r.description])),
+          Object.fromEntries(
+            ODD_CONFIGS.filter(([, , moved]) => moved !== null).map(([name, , moved]) => [g(name), moved])
+          )
+        );
+        assert.ok(rows.every((r) => r.channel_id === '' && r.message_id === ''));
+        for (const [name] of ODD_CONFIGS) await purge.purgeGuild(g(name));
       }
     );
   }

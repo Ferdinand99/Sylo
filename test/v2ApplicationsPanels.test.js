@@ -1,7 +1,7 @@
 // The panels of the Applications page (5.4: several per server): each with its own channel, title, text and
-// forms, published, republished, emptied and deleted on its own, the most a server may have, and the routes of
-// clients from before 5.4 (one panel), which act on the first panel. In a file of its own: publishing is held to
-// 10 a minute per server, and the other Applications routes have their own tests (v2Applications.test.js).
+// forms, published, republished, emptied and deleted on its own, and the most a server may have. In a file of
+// its own: the routes that call Discord are held to 10 a minute per server (the older one-panel routes are in
+// v2ApplicationsPanelsLegacy.test.js, the other Applications routes in v2Applications.test.js).
 import { startWebApp } from './helpers/webApp.js';
 import { v2Open, auditRows } from './helpers/v2Open.js';
 import { GID, CH, ROLE } from './helpers/fakeGuild.js';
@@ -38,40 +38,6 @@ test.before(async () => {
 test.after(() => app.close());
 
 const json = async (res) => res.json();
-
-test('the older panel routes act on the first panel: published, republished (old deleted by id), removed', async () => {
-  const first = await api.post('/applications/panel/publish', { channelId: CH.general, text: 'Apply here' });
-  assert.equal(first.status, 200);
-  const a = (await json(first)).config;
-  assert.equal(a.panelChannelId, CH.general);
-  assert.ok(a.panelMessageId);
-  const sent = app.sink.messages.filter((m) => m.channel === CH.general).at(-1).payload;
-  assert.equal(sent.content, 'Apply here');
-  assert.ok(sent.components.length > 0);
-  const again = await api.post('/applications/panel/publish', { channelId: CH.bots });
-  assert.equal(again.status, 200);
-  const b = (await json(again)).config;
-  assert.equal(b.panelChannelId, CH.bots);
-  assert.equal(b.panelText, 'Apply here', 'the text is kept');
-  assert.notEqual(b.panelMessageId, a.panelMessageId);
-  assert.equal((await listPanels(GID)).length, 1, 'still the one panel');
-  const off = await api.post('/applications/panel/unpublish', {});
-  assert.equal(off.status, 200);
-  assert.equal((await json(off)).config.panelMessageId, '');
-  assert.equal((await listPanels(GID))[0].messageId, '');
-  assert.equal(
-    (await api.post('/applications/panel/publish', { channelId: '' })).status,
-    200,
-    'without a channel in the body the panel keeps its own'
-  );
-  for (const panel of await listPanels(GID)) await api.post(`/applications/panels/${panel.id}/delete`, {});
-  assert.equal(
-    (await api.post('/applications/panel/publish', { channelId: '' })).status,
-    400,
-    'a channel is needed'
-  );
-  for (const panel of await listPanels(GID)) await deletePanel(GID, panel.id);
-});
 
 test('several panels: each has its own channel, title, text and forms, and is published and deleted on its own', async () => {
   const forms = (await listForms(GID)).filter((f) => f.enabled);

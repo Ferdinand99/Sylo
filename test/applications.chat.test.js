@@ -17,7 +17,9 @@ import { normaliseForm } from '../src/modules/lib/applicationsForm.js';
 import {
   CHAT_STAFF_CAP,
   _resetApplications,
+  applicantChatWarning,
   chatThreadProblem,
+  settleChatThreads,
   decideSubmission,
   deleteSubmissionWithPosts,
   forgetApplicationPosts,
@@ -37,6 +39,8 @@ import {
   runtime,
 } from './helpers/fakeApps.js';
 import { enableApplications, makeForm, submitFor } from './helpers/appsSetup.js';
+import { missingAccess } from './helpers/fakeIntro.js';
+import { getSubmissionAny, insertSubmission } from '../src/db/applications.js';
 
 const CHAT = '100000000000000650';
 let env;
@@ -87,7 +91,7 @@ function fakeThread(guild, opts, n) {
 }
 
 /** The channel of the discussion threads. `allow(perm)` says what Sylo has there. */
-function chatChannel(guild, { allow = () => true, applicantSees = true } = {}) {
+function chatChannel(guild, { allow = () => true, applicantSees = true, applicantDenied = [] } = {}) {
   const channel = fakeChannel(CHAT, 'application-chats');
   channel.type = ChannelType.GuildText;
   channel.threads = {
@@ -101,7 +105,10 @@ function chatChannel(guild, { allow = () => true, applicantSees = true } = {}) {
     },
   };
   channel.permissionsFor = (who) => ({
-    has: (perm) => (who === guild.members.me ? allow(perm) : perm !== 'ViewChannel' || applicantSees),
+    has: (perm) =>
+      who === guild.members.me
+        ? allow(perm)
+        : (perm !== 'ViewChannel' || applicantSees) && !applicantDenied.includes(perm),
   });
   guild.channels.cache.set(CHAT, channel);
   return channel;
@@ -131,12 +138,18 @@ afterEach(() => {
 });
 
 const lastThread = () => chat.threads.made.at(-1);
+/** Submit as the applicant, then wait for the discussion thread being set up in the background. */
+const submit = async (formId, opts) => {
+  const done = await submitFor(env, applicant, formId, opts);
+  await settleChatThreads();
+  return done;
+};
 const postOf = (sub) => env.channels.pending.store.get(sub.messageId).payload;
 const postText = (sub) => JSON.stringify(postOf(sub).embeds.map((e) => (e.toJSON ? e.toJSON() : e)));
 
 test('a new application opens a private thread with the applicant and the reviewers, and staff buttons', async () => {
   const formId = await chatForm();
-  const done = await submitFor(env, applicant, formId);
+  const done = await submit(formId);
   assert.equal(done.ok, true);
   const thread = lastThread();
   assert.ok(thread, 'a thread was opened');
@@ -162,7 +175,7 @@ test('a new application opens a private thread with the applicant and the review
 
 test('no thread without the setting, and the staff thread never becomes the discussion thread', async () => {
   const formId = await makeForm({ staffThread: true });
-  const done = await submitFor(env, applicant, formId);
+  const done = await submit(formId);
   assert.equal(chat.threads.made.length, 0);
   assert.equal((await getSubmission(GID, done.id)).chatThreadId, null);
 });
@@ -174,7 +187,7 @@ test('missing permissions in the channel: no thread, the submission stands, the 
   const formId = await chatForm();
   const form = normaliseForm({ applicantThread: true, applicantThreadChannelId: CHAT });
   assert.match(chatThreadProblem(env.guild, form), /missing Create Private Threads in #application-chats/);
-  const done = await submitFor(env, applicant, formId);
+  const done = await submit(formId);
   assert.equal(done.ok, true, 'the application is not undone');
   assert.equal(chat.threads.made.length, 0);
   const sub = await getSubmission(GID, done.id);
@@ -185,20 +198,91 @@ test('missing permissions in the channel: no thread, the submission stands, the 
 test('the server’s thread limit and other failures to open are noted, never silent', async () => {
   chat.createFails = Object.assign(new Error('Maximum number of active threads reached'), { code: 160006 });
   const formId = await chatForm();
-  const done = await submitFor(env, applicant, formId);
+  const done = await submit(formId);
   const sub = await getSubmission(GID, done.id);
   assert.match(sub.history.at(-1).note, /as many active threads as Discord allows/);
   assert.match(postText(sub), /Archive some threads/);
 });
 
-test('an applicant who cannot see the channel, or cannot be added, is noted on the post', async () => {
+test('an applicant who cannot see the channel is noted on the post, in the history and in the thread', async () => {
   chatChannel(env.guild, { applicantSees: false });
   chat = env.guild.channels.cache.get(CHAT);
   const formId = await chatForm();
-  const done = await submitFor(env, applicant, formId);
+  const done = await submit(formId);
   const sub = await getSubmission(GID, done.id);
   assert.ok(sub.chatThreadId, 'the thread is there for staff');
-  assert.match(sub.history.at(-1).note, /cannot see #application-chats/);
+  assert.match(sub.history.at(-1).note, /missing View Channel in #application-chats/);
+  assert.match(lastThread().sent.at(-1).content, /cannot answer here yet: they are missing View Channel/);
+});
+
+test('an applicant who can see the channel but not answer in threads: staff are told, and the form warns', async () => {
+  chatChannel(env.guild, { applicantDenied: ['SendMessagesInThreads', 'ReadMessageHistory'] });
+  chat = env.guild.channels.cache.get(CHAT);
+  const formId = await chatForm();
+  const form = normaliseForm({ applicantThread: true, applicantThreadChannelId: CHAT });
+  assert.match(
+    applicantChatWarning(env.guild, form),
+    /members are missing Read Message History, Send Messages in Threads in #application-chats/
+  );
+  assert.equal(chatThreadProblem(env.guild, form), null, 'Sylo itself can open the thread');
+  const done = await submit(formId);
+  const sub = await getSubmission(GID, done.id);
+  assert.ok(sub.chatThreadId, 'opened for staff');
+  assert.equal(sub.history.at(-1).action, 'chat_failed');
+  assert.match(sub.history.at(-1).note, /Read Message History, Send Messages in Threads/);
+  assert.match(postText(sub), /Discussion thread: Opened, but the applicant is missing/);
+  assert.match(lastThread().sent.at(-1).content, /cannot answer here yet/);
+
+  // A required role that grants it is enough for the form's warning.
+  const withRole = normaliseForm({
+    applicantThread: true,
+    applicantThreadChannelId: CHAT,
+    requiredRoleIds: [APP_ROLE.member],
+  });
+  chat.permissionsFor = (who) => ({
+    has: (perm) =>
+      who === env.guild.members.me ||
+      who?.id === APP_ROLE.member ||
+      !['SendMessagesInThreads'].includes(perm),
+  });
+  assert.equal(applicantChatWarning(env.guild, withRole), null);
+  assert.match(applicantChatWarning(env.guild, form), /Send Messages in Threads/);
+});
+
+test('a channel where members can read and answer in threads gives no warning', async () => {
+  const form = normaliseForm({ applicantThread: true, applicantThreadChannelId: CHAT });
+  assert.equal(applicantChatWarning(env.guild, form), null);
+  assert.equal(applicantChatWarning(env.guild, normaliseForm({})), null, 'no setting, no warning');
+});
+
+test('the thread is set up after the submission, in the background: the applicant is not kept waiting', async () => {
+  let release;
+  const gate = new Promise((resolve) => {
+    release = resolve;
+  });
+  const create = chat.threads.create;
+  chat.threads.create = async (opts) => {
+    await gate;
+    return create(opts);
+  };
+  const formId = await chatForm();
+  const done = await submitFor(env, applicant, formId);
+  assert.equal(done.ok, true, 'submitted and confirmed while the thread is still being made');
+  assert.equal(chat.threads.made.length, 0);
+  release();
+  await settleChatThreads();
+  assert.equal(chat.threads.made.length, 1);
+  assert.equal((await getSubmission(GID, done.id)).chatThreadId, lastThread().id);
+});
+
+test('only the roles that may decide are added: not the ping roles, and never @everyone', async () => {
+  const pinged = appMember(env, '700000000000000020', { username: 'notify-me' });
+  const everybody = appMember(env, '700000000000000021', { username: 'anyone' });
+  env.guild.roles.cache.get(APP_ROLE.ping).members = new Map([[pinged.id, pinged]]);
+  env.guild.roles.cache.get(GID).members = new Map([[everybody.id, everybody]]);
+  const formId = await chatForm({ pingRoleIds: [APP_ROLE.ping], managerRoleIds: [APP_ROLE.manager, GID] });
+  await submit(formId);
+  assert.deepEqual([...lastThread().members.ids].sort(), [STAFF, U].sort());
 });
 
 test('reviewers are added one by one, at most a cap of them, and a bot is not one of them', async () => {
@@ -209,7 +293,7 @@ test('reviewers are added one by one, at most a cap of them, and a bot is not on
   }
   env.guild.roles.cache.get(APP_ROLE.manager).members = many;
   const formId = await chatForm();
-  await submitFor(env, applicant, formId);
+  await submit(formId);
   const ids = [...lastThread().members.ids];
   assert.equal(ids.length, CHAT_STAFF_CAP + 1, 'the applicant and the cap of staff');
   assert.ok(!ids.includes('710000000000000000'), 'no bot');
@@ -217,7 +301,7 @@ test('reviewers are added one by one, at most a cap of them, and a bot is not on
 
 test('only staff can remove the applicant and add them again; each change is noted in the thread', async () => {
   const formId = await chatForm();
-  const done = await submitFor(env, applicant, formId);
+  const done = await submit(formId);
   const thread = lastThread();
 
   const refused = pressAs(env, `apps:chatout:${done.id}`, applicant);
@@ -247,9 +331,61 @@ test('only staff can remove the applicant and add them again; each change is not
   assert.doesNotMatch(postText(sub), /Discussion thread/);
 });
 
+test('a staff member with only a role that may decide (no Manage Server) can use the buttons', async () => {
+  const formId = await chatForm();
+  const done = await submit(formId);
+  assert.equal(staff.permissions.has('ManageGuild'), false);
+  const out = pressAs(env, `apps:chatout:${done.id}`, staff);
+  await routeComponent(out.interaction);
+  assert.match(out.log.replies.at(-1).content, /removed from the thread/);
+  assert.ok(!lastThread().members.ids.has(U));
+});
+
+test('a button with the id of an application of another server does nothing', async () => {
+  const otherId = await insertSubmission({
+    guildId: '900000000000000999',
+    formId: 1,
+    formName: 'Elsewhere',
+    userId: U,
+    source: 'dm',
+    questions: [],
+    answers: {},
+  });
+  assert.equal((await getSubmissionAny(otherId)).guildId, '900000000000000999');
+  const press = pressAs(env, `apps:chatout:${otherId}`, staff, { permissions: manageServer });
+  await routeComponent(press.interaction);
+  assert.match(press.log.replies.at(-1).content, /no longer exists/);
+  await purgeGuild('900000000000000999');
+});
+
+test('a thread Sylo cannot reach when the application is decided: the decider is told and it is noted', async () => {
+  const formId = await chatForm();
+  const a = await submit(formId);
+  const thread = lastThread();
+  env.guild.channels.cache.delete(thread.id);
+  const fetch = env.guild.channels.fetch;
+  env.guild.channels.fetch = async (id) => {
+    if (id === thread.id) throw missingAccess();
+    return fetch(id);
+  };
+  const decided = await decideSubmission({
+    guild: env.guild,
+    id: a.id,
+    action: 'accept',
+    by: STAFF,
+    actor: { dashboard: true },
+  });
+  assert.equal(decided.ok, true, 'the decision stands');
+  assert.ok(decided.warnings.some((w) => /could not reach the discussion thread/.test(w)));
+  const sub = await getSubmission(GID, a.id);
+  assert.equal(sub.history.at(-1).action, 'chat_failed');
+  assert.match(sub.history.at(-1).note, /could not close it \(Missing Access\)/);
+  assert.equal(thread.locked, false);
+});
+
 test('accepting or denying closes the thread with a note: locked and archived, still readable', async () => {
   const formId = await chatForm();
-  const a = await submitFor(env, applicant, formId);
+  const a = await submit(formId);
   const accepted = await decideSubmission({
     guild: env.guild,
     id: a.id,
@@ -279,7 +415,7 @@ test('accepting or denying closes the thread with a note: locked and archived, s
   assert.ok(!thread.members.ids.has(U));
   assert.equal(thread.archived, true, 'archived again afterwards');
 
-  const b = await submitFor(env, applicant, formId);
+  const b = await submit(formId);
   const second = lastThread();
   second.failEdit = new Error('Missing Permissions');
   const denied = await decideSubmission({
@@ -298,7 +434,7 @@ test('accepting or denying closes the thread with a note: locked and archived, s
 
 test('a withdrawal closes the thread too', async () => {
   const formId = await chatForm();
-  await submitFor(env, applicant, formId);
+  await submit(formId);
   assert.equal((await withdrawSubmission({ guild: env.guild, userId: U })).ok, true);
   assert.match(lastThread().sent.at(-1).content, /withdrew the application/);
   assert.equal(lastThread().locked, true);
@@ -306,14 +442,14 @@ test('a withdrawal closes the thread too', async () => {
 
 test('an applicant who leaves: a note in the thread; with "deny when they leave" it is closed as well', async () => {
   const keepId = await chatForm({ name: 'Keep', onLeave: 'keep' });
-  await submitFor(env, applicant, keepId);
+  await submit(keepId);
   const kept = lastThread();
   await dispatch('guildMemberRemove', GID, { id: U });
   assert.match(kept.sent.at(-1).content, /The applicant left the server/);
   assert.equal(kept.locked, false, 'the application stays, so the thread does too');
 
   const denyId = await chatForm({ name: 'Deny', onLeave: 'deny' });
-  await submitFor(env, applicant, denyId);
+  await submit(denyId);
   const closed = lastThread();
   await dispatch('guildMemberRemove', GID, { id: U });
   assert.match(closed.sent.at(-2).content, /left the server/);
@@ -323,7 +459,7 @@ test('an applicant who leaves: a note in the thread; with "deny when they leave"
 
 test('/forget and a staff delete delete the discussion thread with the application', async () => {
   const formId = await chatForm();
-  const a = await submitFor(env, applicant, formId);
+  const a = await submit(formId);
   const first = lastThread();
   await decideSubmission({
     guild: env.guild,
@@ -332,7 +468,7 @@ test('/forget and a staff delete delete the discussion thread with the applicati
     by: STAFF,
     actor: { dashboard: true },
   });
-  const b = await submitFor(env, applicant, formId);
+  const b = await submit(formId);
   const second = lastThread();
   assert.deepEqual(await deleteSubmissionWithPosts(env.guild, b.id), { ok: true });
   assert.equal(second.deleted, true);

@@ -1821,6 +1821,15 @@ export const MIGRATIONS = [
       CREATE INDEX IF NOT EXISTS idx_applications_panels_guild ON applications_panels (guild_id, sort_order, id);
     `);
     const snowflake = (v) => (typeof v === 'string' && /^\d{17,20}$/.test(v) ? v : '');
+    // Spaces, tabs and line breaks off both ends (a loop: what Postgres' btrim with the same characters does).
+    const blank = new Set([' ', '\t', '\n', '\v', '\f', '\r']);
+    const trimAscii = (text) => {
+      let start = 0;
+      let end = text.length;
+      while (start < end && blank.has(text[start])) start += 1;
+      while (end > start && blank.has(text[end - 1])) end -= 1;
+      return text.slice(start, end);
+    };
     const hasPanel = database.prepare('SELECT 1 FROM applications_panels WHERE guild_id = ? LIMIT 1');
     const insert = database.prepare(
       `INSERT INTO applications_panels
@@ -1841,7 +1850,10 @@ export const MIGRATIONS = [
       if (!cfg || typeof cfg !== 'object' || Array.isArray(cfg)) continue;
       const channelId = snowflake(cfg.panelChannelId);
       const messageId = snowflake(cfg.panelMessageId);
-      const text = (typeof cfg.panelText === 'string' ? cfg.panelText.trim() : '').slice(0, 500);
+      // Read as the Postgres migration reads it (PANELS_FROM_SETTINGS_SQL): spaces, tabs and line breaks
+      // trimmed at both ends, at most 500 characters (code points, as Postgres counts them).
+      const text =
+        typeof cfg.panelText === 'string' ? Array.from(trimAscii(cfg.panelText)).slice(0, 500).join('') : '';
       if (!channelId && !messageId && !text) continue;
       if (hasPanel.get(row.guild_id)) continue;
       const at = Number(row.updated_at) || Date.now();

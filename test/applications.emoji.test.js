@@ -123,6 +123,30 @@ test('on Fluxer the panel is reactions, so a server emoji is refused there', () 
   assert.equal(buttonEmojiProblem(env.guild, 'none'), null);
 });
 
+test('only emoji from the Unicode list are taken; a symbol without its variation selector is stored with it', () => {
+  const selector = String.fromCodePoint(0xfe0f);
+  assert.deepEqual(parseButtonEmoji('⚠'), { kind: 'unicode', value: `⚠${selector}` });
+  assert.equal(normaliseButtonEmoji('❤'), `❤${selector}`);
+  // A reserved pictograph (no emoji yet) and a plain symbol that is no emoji are refused when the form is saved,
+  // not by Discord when the panel is published.
+  assert.equal(parseButtonEmoji(String.fromCodePoint(0x1fc00)), null);
+  assert.equal(parseButtonEmoji('©'.repeat(2)), null);
+  assert.equal(parseButtonEmoji('→'), null);
+  assert.match(buttonEmojiProblem(env.guild, String.fromCodePoint(0x1fc00)), /one emoji/);
+});
+
+test('a server emoji is drawn with the name and the animation the server has for it, not what the text says', () => {
+  env.guild.emojis.cache.set(HEDGE, {
+    id: HEDGE,
+    name: 'hedge_spin',
+    animated: true,
+    available: true,
+    roles: { cache: new Map() },
+  });
+  const { payload } = panelPayload([form(1, `<:hedge:${HEDGE}>`)], '', { guild: env.guild });
+  assert.deepEqual(buttons(payload)[0].emoji, { id: HEDGE, name: 'hedge_spin', animated: true });
+});
+
 test('the panel buttons show each form’s icon: the default, none, a Unicode emoji or a server emoji', () => {
   const { payload } = panelPayload(
     [form(1, ''), form(2, 'none'), form(3, '🎮'), form(4, `<:hedge:${HEDGE}>`), form(5, `<:gone:${GONE}>`)],

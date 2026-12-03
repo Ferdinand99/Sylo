@@ -73,7 +73,7 @@ export function newDraft(data) {
     denyRemoveRoleIds: [],
     onLeave: 'keep',
     messages: { ...data.defaultMessages },
-    problems: { setup: null, roles: null, emoji: null, chat: null },
+    problems: { setup: null, roles: null, emoji: null, chat: null, chatAccess: null },
   });
 }
 
@@ -739,7 +739,7 @@ export default function ApplicationsFormEditor({
         ) : (
           <p className="v2-field-hint">
             Sylo opens a private thread for each application in a channel the applicant can see, and adds the
-            applicant and the members of the roles that may decide or are pinged. Staff can remove the
+            applicant and the members of the roles that may decide (not the ping roles). Staff can remove the
             applicant, and add them again, with buttons in the thread. The staff thread stays staff only.
           </p>
         )}
@@ -750,11 +750,14 @@ export default function ApplicationsFormEditor({
             value={draft.applicantThreadChannelId ?? ''}
             onChange={(applicantThreadChannelId) => set({ applicantThreadChannelId })}
             channels={data.channels}
-            hint="A text channel the applicant can see (members may only read it). Sylo needs View Channel, Send Messages in Threads, Create Private Threads and Manage Threads there."
+            hint="A text channel where members have View Channel, Read Message History and Send Messages in Threads, so the applicant can answer in their thread (you can deny Send Messages, so members do not post in the channel itself). Sylo needs View Channel, Send Messages in Threads, Create Private Threads and Manage Threads there."
           />
         ) : null}
         {draft.problems?.chat ? (
           <p className="v2-note v2-row-warn">Discussion thread: {draft.problems.chat}</p>
+        ) : null}
+        {draft.applicantThread && draft.problems?.chatAccess ? (
+          <p className="v2-note v2-row-warn">Discussion thread: {draft.problems.chatAccess}</p>
         ) : null}
       </div>
 

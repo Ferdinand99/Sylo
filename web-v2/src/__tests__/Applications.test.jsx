@@ -514,6 +514,63 @@ describe('Applications form', () => {
     );
   });
 
+  it('says where a panel is published, and that the message stays there until it is republished', async () => {
+    api.getModuleConfig.mockResolvedValue(
+      answer({
+        panels: [
+          {
+            id: 5,
+            title: 'Jobs',
+            description: '',
+            channelId: '333333333333333333',
+            formIds: [],
+            allForms: true,
+            published: true,
+            messageChannelId: CHANNEL,
+          },
+        ],
+      })
+    );
+    renderPage();
+    fireEvent.click(await screen.findByRole('tab', { name: 'Panels and settings' }));
+    const card = await screen.findByTestId('panel-5');
+    expect(within(card).getByTestId('panel-5-where').textContent).toMatch(/The message is in #applications/);
+    expect(
+      within(card).getByText(
+        /The channel was changed: the message is still in #applications\. Republish to move it to #general\./
+      )
+    ).toBeTruthy();
+    fireEvent.change(within(card).getByLabelText('Channel'), { target: { value: CHANNEL } });
+    expect(within(card).queryByText(/The channel was changed/)).toBeNull();
+  });
+
+  it('warns on the form when applicants may not be able to answer in the discussion threads', async () => {
+    api.getModuleConfig.mockResolvedValue(
+      answer({
+        forms: [
+          form({
+            applicantThread: true,
+            applicantThreadChannelId: CHANNEL,
+            problems: {
+              setup: null,
+              roles: null,
+              emoji: null,
+              chat: null,
+              chatAccess: 'Applicants may not be able to answer in the threads.',
+            },
+          }),
+        ],
+      })
+    );
+    renderPage();
+    fireEvent.click((await screen.findAllByRole('button', { name: 'Edit' }))[0]);
+    await screen.findByTestId('application-form-editor');
+    expect(screen.getByText(/Discussion thread: Applicants may not be able to answer/)).toBeTruthy();
+    expect(
+      screen.getByText(/Read Message History and Send Messages in Threads, so the applicant can answer/)
+    ).toBeTruthy();
+  });
+
   it('a server without a panel gets an empty state that adds the first one', async () => {
     api.saveApplicationsPanel.mockResolvedValue({
       panel: {

@@ -53,6 +53,10 @@ function PanelCard({ guildId, panel, index, data, limits, onChanged, onDeleted }
   const [busy, setBusy] = useState(false);
   const set = (patch) => setDraft((d) => ({ ...d, ...patch }));
   const label = panel.title || `Panel ${index + 1}`;
+  const channelName = (id) => {
+    const found = data.channels.find((c) => c.id === id);
+    return found ? `#${found.name}` : 'a channel that is gone';
+  };
   const idp = `ap-${panel.id}`;
   const body = () => ({ ...draft, formIds: draft.allForms ? [] : draft.formIds });
 
@@ -115,6 +119,18 @@ function PanelCard({ guildId, panel, index, data, limits, onChanged, onDeleted }
           </Badge>
         </span>
       </div>
+      {panel.published ? (
+        <p className="v2-field-hint" data-testid={`panel-${panel.id}-where`}>
+          The message is in {channelName(panel.messageChannelId || panel.channelId)}.
+        </p>
+      ) : null}
+      {panel.published && panel.messageChannelId && draft.channelId !== panel.messageChannelId ? (
+        <p className="v2-note v2-row-warn">
+          {draft.channelId
+            ? `The channel was changed: the message is still in ${channelName(panel.messageChannelId)}. Republish to move it to ${channelName(draft.channelId)}.`
+            : `The message is still in ${channelName(panel.messageChannelId)}. Pick a channel and republish to move it.`}
+        </p>
+      ) : null}
       <div className="v2-field">
         <label htmlFor={`${idp}-channel`}>Channel</label>
         <select
