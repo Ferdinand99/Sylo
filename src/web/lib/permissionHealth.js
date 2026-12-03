@@ -18,7 +18,7 @@ import { listScheduled } from '../../db/scheduledMessages.js';
 import { listCleanupSchedules } from '../../db/channelCleanup.js';
 import { listGithubWatches } from '../../db/githubWatches.js';
 import { listItems } from '../../db/economyShop.js';
-import { listForms } from '../../db/applications.js';
+import { listForms, listPanels } from '../../db/applications.js';
 import { bridgeProblems, bridgedChannels } from '../../modules/bridge.js';
 import { guildSupports, platformOfGuild, rawGuildId } from '../../platform/platformOf.js';
 import { healthFor } from '../../lib/healthCache.js';
@@ -279,8 +279,13 @@ export const NEEDS = {
     post(cfg.channelId, 'The introductions channel', { extra: ['ReadMessageHistory'], field: 'channelId' }),
     post(cfg.promptChannelId, 'The prompt channel', { optional: true, field: 'promptChannelId' }),
   ],
-  applications: (cfg, x) => [
-    post(cfg.panelChannelId, 'The panel channel', { optional: true, field: 'panelChannelId' }),
+  applications: (_cfg, x) => [
+    ...arr(x.panels).map((p, i) =>
+      post(p?.channelId, `The channel of ${p?.title ? `the panel "${p.title}"` : `panel ${i + 1}`}`, {
+        optional: true,
+        field: 'channelId',
+      })
+    ),
     ...arr(x.forms)
       .filter((f) => f.enabled)
       .flatMap((f) => {
@@ -459,7 +464,7 @@ export const NEEDS = {
 const EXTRAS = {
   moderation: async (guildId) => ({ settings: await getGuildSettings(guildId) }),
   economy: async (guildId) => ({ shopItems: await listItems(guildId) }),
-  applications: async (guildId) => ({ forms: await listForms(guildId) }),
+  applications: async (guildId) => ({ forms: await listForms(guildId), panels: await listPanels(guildId) }),
   'channel-cleanup': async (guildId) => ({ cleanup: await listCleanupSchedules(guildId) }),
   reminders: async (guildId) => ({ reminders: await listScheduled(guildId) }),
   github: async (guildId) => ({ githubWatches: await listGithubWatches(guildId) }),

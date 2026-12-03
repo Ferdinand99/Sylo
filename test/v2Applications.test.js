@@ -10,9 +10,11 @@ import assert from 'node:assert/strict';
 import { getGuildModule, setGuildModule } from '../src/db/modules.js';
 import {
   claimDecision,
+  deletePanel,
   getSubmission,
   insertSubmission,
   listForms,
+  listPanels,
   setSubmissionPost,
 } from '../src/db/applications.js';
 import { normaliseQuestions } from '../src/modules/lib/applicationsForm.js';
@@ -205,10 +207,7 @@ test('forms can be put in an order', async () => {
   );
 });
 
-test('saving the module settings keeps the panel ids server-side and limits the retention to at least 7 days', async () => {
-  await setGuildModule(GID, 'applications', {
-    config: { panelChannelId: CH.general, panelMessageId: '123456789012345678', retentionDays: 90 },
-  });
+test('saving the module settings stores the retention (at least 7 days); an older client’s panel text goes to panel 1', async () => {
   const res = await api.post('/modules/applications/config', {
     retentionDays: 2,
     panelText: 'Apply!',
@@ -217,38 +216,14 @@ test('saving the module settings keeps the panel ids server-side and limits the 
   assert.equal(res.status, 200);
   const { config } = await json(res);
   assert.equal(config.retentionDays, 7);
-  assert.equal(config.panelText, 'Apply!');
-  assert.equal(
-    config.panelMessageId,
-    '123456789012345678',
-    'the form cannot choose which message is the panel'
-  );
-  await setGuildModule(GID, 'applications', { config: {} });
-});
-
-test('the panel: published to a channel, republished (old deleted by id), removed', async () => {
-  const first = await api.post('/applications/panel/publish', { channelId: CH.general, text: 'Apply here' });
-  assert.equal(first.status, 200);
-  const a = (await json(first)).config;
-  assert.equal(a.panelChannelId, CH.general);
-  assert.ok(a.panelMessageId);
-  const sent = app.sink.messages.filter((m) => m.channel === CH.general).at(-1).payload;
-  assert.equal(sent.content, 'Apply here');
-  assert.ok(sent.components.length > 0);
-  const again = await api.post('/applications/panel/publish', { channelId: CH.bots });
-  assert.equal(again.status, 200);
-  const b = (await json(again)).config;
-  assert.equal(b.panelChannelId, CH.bots);
-  assert.notEqual(b.panelMessageId, a.panelMessageId);
-  const off = await api.post('/applications/panel/unpublish', {});
-  assert.equal(off.status, 200);
-  assert.equal((await json(off)).config.panelMessageId, '');
-  assert.equal((await getGuildModule(GID, 'applications')).config.panelMessageId, '');
-  assert.equal(
-    (await api.post('/applications/panel/publish', { channelId: '' })).status,
-    400,
-    'a channel is needed'
-  );
+  assert.equal(config.panelText, 'Apply!', 'the first panel was made with that text');
+  assert.equal(config.panelMessageId, '', 'the body cannot choose which message is the panel');
+  const stored = (await getGuildModule(GID, 'applications')).config;
+  assert.deepEqual(stored, { retentionDays: 7 }, 'the panel is not kept with the settings any more');
+  const [first] = await listPanels(GID);
+  assert.equal(first.description, 'Apply!');
+  assert.deepEqual(first.formIds, []);
+  await deletePanel(GID, first.id);
 });
 
 // --- submissions ------------------------------------------------------------------------------------------

@@ -2,8 +2,10 @@ import { useState } from 'react';
 import { useCmd } from '../platformContext.jsx';
 import { useParams, useSearchParams } from 'react-router-dom';
 import {
+  deleteApplicationsPanel,
   getModuleConfig,
   publishApplicationsPanel,
+  saveApplicationsPanel,
   saveModuleConfig,
   unpublishApplicationsPanel,
 } from '../api.js';
@@ -24,7 +26,7 @@ import { limitOf, useModuleLimits } from '../components/useModuleLimits.js';
 const TABS = [
   ['forms', 'Forms'],
   ['submissions', 'Submissions'],
-  ['panel', 'Panel and settings'],
+  ['panel', 'Panels and settings'],
 ];
 
 /** The label of a tab; the queue says how many applications wait for a decision. */
@@ -33,21 +35,35 @@ const tabLabel = (key, label, pending) =>
 
 const MODE_TEXT = { both: 'DM or web', discord: 'DM only', web: 'Web only' };
 
-/** The module's settings that are not one form: the panel message and how long decided ones are kept. */
-function PanelAndSettings({ guildId, data, setData, limits }) {
-  const [text, setText] = useState(data.config.panelText);
-  const [channelId, setChannelId] = useState(data.config.panelChannelId);
-  const [retention, setRetention] = useState(data.config.retentionDays);
+/** A panel's settings as the editor holds them. */
+const panelDraft = (panel) => ({
+  title: panel.title ?? '',
+  description: panel.description ?? '',
+  channelId: panel.channelId ?? '',
+  allForms: panel.allForms ?? !(panel.formIds ?? []).length,
+  formIds: panel.formIds ?? [],
+});
+
+/**
+ * One panel: its channel, title, text and forms, and its own publish, republish, remove-message and delete.
+ * Publishing saves what is on the card first.
+ */
+function PanelCard({ guildId, panel, index, data, limits, onChanged, onDeleted }) {
+  const [draft, setDraft] = useState(() => panelDraft(panel));
   const [busy, setBusy] = useState(false);
-  const published = Boolean(data.config.panelMessageId);
-  const textLimit = limitOf(limits, 'panelText');
-  const retentionLimit = limitOf(limits, 'retentionDays');
+  const set = (patch) => setDraft((d) => ({ ...d, ...patch }));
+  const label = panel.title || `Panel ${index + 1}`;
+  const idp = `ap-${panel.id}`;
+  const body = () => ({ ...draft, formIds: draft.allForms ? [] : draft.formIds });
 
   async function run(fn, done) {
     setBusy(true);
     try {
       const out = await fn();
-      setData((d) => ({ ...d, config: out.config }));
+      if (out.panel) {
+        onChanged(out.panel);
+        setDraft(panelDraft(out.panel));
+      }
       if (out.warning) notify(out.warning);
       notify(done, 'info');
     } catch (err) {
@@ -59,64 +75,234 @@ function PanelAndSettings({ guildId, data, setData, limits }) {
 
   async function onUnpublish() {
     const ok = await confirmDialog({
-      title: 'Remove the panel message?',
-      body: 'The message is deleted from the channel. Members can still use /apply.',
+      title: `Remove the message of ${label}?`,
+      body: 'The message is deleted from the channel. The panel stays here and can be published again. Members can still use /apply.',
       confirmLabel: 'Remove message',
     });
-    if (ok) await run(() => unpublishApplicationsPanel(guildId), 'Panel message removed.');
+    if (ok) await run(() => unpublishApplicationsPanel(guildId, panel.id), 'Panel message removed.');
+  }
+
+  async function onDelete() {
+    const ok = await confirmDialog({
+      title: `Delete ${label}?`,
+      body: 'Its message is deleted from the channel, and the panel is removed from this list. The forms stay.',
+      confirmLabel: 'Delete panel',
+    });
+    if (!ok) return;
+    setBusy(true);
+    try {
+      await deleteApplicationsPanel(guildId, panel.id);
+      onDeleted(panel.id);
+      notify('Panel deleted.', 'info');
+    } catch (err) {
+      notify(err.message);
+      setBusy(false);
+    }
+  }
+
+  const toggleForm = (id, on) =>
+    set({
+      formIds: on ? [...draft.formIds.filter((x) => x !== id), id] : draft.formIds.filter((x) => x !== id),
+    });
+
+  return (
+    <div className="v2-rule-card" data-testid={`panel-${panel.id}`}>
+      <div className="v2-rule-head">
+        <span className="v2-rule-title">
+          {label}{' '}
+          <Badge tone={panel.published ? 'success' : 'neutral'} inline>
+            {panel.published ? 'Published' : 'Not published'}
+          </Badge>
+        </span>
+      </div>
+      <div className="v2-field">
+        <label htmlFor={`${idp}-channel`}>Channel</label>
+        <select
+          id={`${idp}-channel`}
+          value={draft.channelId}
+          onChange={(e) => set({ channelId: e.target.value })}
+        >
+          <option value="">— select a channel —</option>
+          {data.channels.map((c) => (
+            <option key={c.id} value={c.id}>
+              #{c.name}
+            </option>
+          ))}
+        </select>
+      </div>
+      <div className="v2-field">
+        <label htmlFor={`${idp}-title`}>Title (optional)</label>
+        <input
+          id={`${idp}-title`}
+          type="text"
+          maxLength={limitOf(limits, 'panelTitle').maxLength}
+          value={draft.title}
+          onChange={(e) => set({ title: e.target.value })}
+        />
+      </div>
+      <div className="v2-field">
+        <label htmlFor={`${idp}-text`}>Message text</label>
+        <textarea
+          id={`${idp}-text`}
+          rows={2}
+          maxLength={limitOf(limits, 'panelText').maxLength}
+          placeholder={data.defaultPanelText}
+          value={draft.description}
+          onChange={(e) => set({ description: e.target.value })}
+        />
+      </div>
+      <div className="v2-field">
+        <span className="v2-field-label">Forms on this panel</span>
+        <label className="v2-check">
+          <input
+            type="radio"
+            name={`${idp}-forms`}
+            checked={draft.allForms}
+            onChange={() => set({ allForms: true })}
+          />
+          Every open form (also forms made later)
+        </label>
+        <label className="v2-check">
+          <input
+            type="radio"
+            name={`${idp}-forms`}
+            checked={!draft.allForms}
+            onChange={() => set({ allForms: false })}
+          />
+          Only the forms I choose
+        </label>
+        {!draft.allForms ? (
+          <div className="v2-field" role="group" aria-label={`Forms on ${label}`}>
+            {data.forms.map((f) => (
+              <label className="v2-check" key={f.id}>
+                <input
+                  type="checkbox"
+                  checked={draft.formIds.includes(f.id)}
+                  onChange={(e) => toggleForm(f.id, e.target.checked)}
+                />
+                {f.name}
+                {f.enabled ? '' : ' (closed)'}
+              </label>
+            ))}
+            {data.forms.length === 0 ? <p className="v2-field-hint">There are no forms yet.</p> : null}
+          </div>
+        ) : null}
+      </div>
+      <div className="v2-field-row">
+        <button
+          type="button"
+          className="v2-btn-primary"
+          disabled={busy || !draft.channelId}
+          onClick={() =>
+            run(
+              () => publishApplicationsPanel(guildId, panel.id, body()),
+              panel.published ? 'Panel republished.' : 'Panel published.'
+            )
+          }
+        >
+          {panel.published ? 'Republish panel' : 'Publish panel'}
+        </button>
+        <button
+          type="button"
+          className="v2-btn-ghost"
+          disabled={busy}
+          onClick={() => run(() => saveApplicationsPanel(guildId, panel.id, body()), 'Panel saved.')}
+        >
+          Save without publishing
+        </button>
+        {panel.published ? (
+          <button type="button" className="v2-btn-danger-ghost" disabled={busy} onClick={onUnpublish}>
+            Remove message
+          </button>
+        ) : null}
+        <button type="button" className="v2-btn-danger-ghost" disabled={busy} onClick={onDelete}>
+          Delete panel
+        </button>
+      </div>
+    </div>
+  );
+}
+
+/** The module's settings that are not one form: the panels, and how long decided applications are kept. */
+function PanelAndSettings({ guildId, data, setData, limits }) {
+  const [retention, setRetention] = useState(data.config.retentionDays);
+  const [busy, setBusy] = useState(false);
+  const retentionLimit = limitOf(limits, 'retentionDays');
+  const panels = data.panels ?? [];
+  const maxPanels = data.maxPanels ?? 10;
+
+  const replacePanel = (panel) =>
+    setData((d) => ({ ...d, panels: (d.panels ?? []).map((x) => (x.id === panel.id ? panel : x)) }));
+
+  async function addPanel() {
+    setBusy(true);
+    try {
+      const out = await saveApplicationsPanel(guildId, null, { allForms: true });
+      setData((d) => ({ ...d, panels: [...(d.panels ?? []), out.panel] }));
+    } catch (err) {
+      notify(err.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function saveSettings() {
+    setBusy(true);
+    try {
+      const out = await saveModuleConfig(guildId, 'applications', { retentionDays: retention });
+      setData((d) => ({ ...d, config: out.config }));
+      notify('Settings saved.', 'info');
+    } catch (err) {
+      notify(err.message);
+    } finally {
+      setBusy(false);
+    }
   }
 
   return (
     <div className="v2-section-gap">
       <div className="v2-group">
-        <h2 className="v2-group-title">Panel message</h2>
+        <h2 className="v2-group-title">Panels</h2>
         <p className="v2-field-hint">
-          A message in a channel with one button for each open form (a menu when there are more than 5). On
-          Fluxer the buttons are shown as reactions. Publishing again sends a new panel and deletes the old
-          one.
+          A panel is a message in a channel with one button for each of its forms (a menu when there are more
+          than 5). Each panel has its own channel, title, text and forms, so you can sort applications, for
+          example staff jobs in one channel and event sign-ups in another. On Fluxer the buttons are shown as
+          reactions. Publishing again sends a new message and deletes the old one.
         </p>
-        <div className="v2-field">
-          <label htmlFor="ap-channel">Channel</label>
-          <select id="ap-channel" value={channelId} onChange={(e) => setChannelId(e.target.value)}>
-            <option value="">— select a channel —</option>
-            {data.channels.map((c) => (
-              <option key={c.id} value={c.id}>
-                #{c.name}
-              </option>
-            ))}
-          </select>
+        {panels.length === 0 ? (
+          <EmptyList start={{ label: 'Add a panel', onClick: addPanel }}>
+            No panel yet. Members can still apply with the command or the web form.
+          </EmptyList>
+        ) : null}
+        <div className="v2-section-gap">
+          {panels.map((panel, i) => (
+            <PanelCard
+              key={panel.id}
+              guildId={guildId}
+              panel={panel}
+              index={i}
+              data={data}
+              limits={limits}
+              onChanged={replacePanel}
+              onDeleted={(id) =>
+                setData((d) => ({ ...d, panels: (d.panels ?? []).filter((x) => x.id !== id) }))
+              }
+            />
+          ))}
         </div>
-        <div className="v2-field">
-          <label htmlFor="ap-text">Message text</label>
-          <textarea
-            id="ap-text"
-            rows={2}
-            maxLength={textLimit.maxLength}
-            placeholder={data.defaultPanelText}
-            value={text}
-            onChange={(e) => setText(e.target.value)}
-          />
-        </div>
-        <div className="v2-field-row">
+        {panels.length > 0 ? (
           <button
             type="button"
-            className="v2-btn-primary"
-            disabled={busy || !channelId}
-            onClick={() =>
-              run(
-                () => publishApplicationsPanel(guildId, { channelId, text }),
-                published ? 'Panel republished.' : 'Panel published.'
-              )
-            }
+            className="v2-btn-ghost"
+            disabled={busy || panels.length >= maxPanels}
+            onClick={addPanel}
           >
-            {published ? 'Republish panel' : 'Publish panel'}
+            + Add panel
           </button>
-          {published ? (
-            <button type="button" className="v2-btn-danger-ghost" disabled={busy} onClick={onUnpublish}>
-              Remove panel
-            </button>
-          ) : null}
-        </div>
+        ) : null}
+        {panels.length >= maxPanels ? (
+          <p className="v2-field-hint">A server can have at most {maxPanels} panels.</p>
+        ) : null}
       </div>
 
       <div className="v2-group v2-section-gap">
@@ -136,17 +322,7 @@ function PanelAndSettings({ guildId, data, setData, limits }) {
             posts after this many days. Applications waiting for a decision are kept.
           </p>
         </div>
-        <button
-          type="button"
-          className="v2-btn-primary"
-          disabled={busy}
-          onClick={() =>
-            run(
-              () => saveModuleConfig(guildId, 'applications', { retentionDays: retention, panelText: text }),
-              'Settings saved.'
-            )
-          }
-        >
+        <button type="button" className="v2-btn-primary" disabled={busy} onClick={saveSettings}>
           Save settings
         </button>
       </div>

@@ -17,12 +17,17 @@
 //   applications_cooldowns    (guild, form, member) -> until_at: the cooldown after a denial. It is kept
 //                             when a member is forgotten and when decided submissions are deleted, so
 //                             neither is a way around the cooldown; it is pruned once it has run out.
+//   applications_panels       the panel messages a server publishes: id, guild_id, title, description,
+//                             channel_id (where it is to be published), message_id and message_channel_id
+//                             (the message it is published as, '' while not published), form_ids (JSON list of form
+//                             ids; [] means every open form), sort_order, created_at, updated_at
+//                             (SQLite: migration 87, which also moved the one panel of older versions here)
 //
 // `guild_id` is the server key (a Discord id, or "fluxer:<id>"), like every other table, so the
 // guild-leave purge and /forget find it. The tables are created here for Postgres (SQLite: migration 72).
 // Only one submission per form and member may be pending: a partial unique index makes the database
 // itself refuse a second one, whatever the code does.
-import { prepare, registerPostgresBootstrap, transaction } from './driver.js';
+import { prepare, registerPostgresBootstrap, registerPostgresMigration, transaction } from './driver.js';
 
 registerPostgresBootstrap(`
   CREATE TABLE IF NOT EXISTS applications_forms (
@@ -101,7 +106,51 @@ registerPostgresBootstrap(`
   );
   ALTER TABLE applications_cooldowns ADD COLUMN IF NOT EXISTS until_at BIGINT NOT NULL DEFAULT 0;
   CREATE INDEX IF NOT EXISTS idx_applications_cooldowns_until ON applications_cooldowns (until_at);
+  CREATE TABLE IF NOT EXISTS applications_panels (
+    id          BIGSERIAL PRIMARY KEY,
+    guild_id    TEXT NOT NULL,
+    title       TEXT NOT NULL DEFAULT '',
+    description TEXT NOT NULL DEFAULT '',
+    channel_id  TEXT NOT NULL DEFAULT '',
+    message_id  TEXT NOT NULL DEFAULT '',
+    message_channel_id TEXT NOT NULL DEFAULT '',
+    form_ids    TEXT NOT NULL DEFAULT '[]',
+    sort_order  INTEGER NOT NULL DEFAULT 0,
+    created_at  BIGINT NOT NULL,
+    updated_at  BIGINT NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS idx_applications_panels_guild ON applications_panels (guild_id, sort_order, id);
 `);
+
+/**
+ * Mirrors SQLite migration 87 (src/db/index.js): before 5.4 a server had one panel, kept in the module's
+ * settings (guild_modules.config: panelChannelId, panelMessageId, panelText). It becomes the server's first
+ * row here, with no title and every open form (form_ids '[]'), so it looks and works as before. A server
+ * that never set up a panel (no channel, no message, no text) gets no row. The table itself comes from the
+ * bootstrap above. Only a server without a panel row is touched, so it can run twice; a stored config that
+ * is not a JSON object is passed over.
+ */
+export const PANELS_FROM_SETTINGS_SQL = `
+  INSERT INTO applications_panels
+    (guild_id, title, description, channel_id, message_id, message_channel_id, form_ids, sort_order, created_at, updated_at)
+  SELECT m.guild_id, '',
+         LEFT(btrim(COALESCE(c.cfg->>'panelText', '')), 500),
+         CASE WHEN COALESCE(c.cfg->>'panelChannelId', '') ~ '^[0-9]{17,20}$' THEN c.cfg->>'panelChannelId' ELSE '' END,
+         CASE WHEN COALESCE(c.cfg->>'panelMessageId', '') ~ '^[0-9]{17,20}$' THEN c.cfg->>'panelMessageId' ELSE '' END,
+         CASE WHEN COALESCE(c.cfg->>'panelMessageId', '') ~ '^[0-9]{17,20}$'
+               AND COALESCE(c.cfg->>'panelChannelId', '') ~ '^[0-9]{17,20}$' THEN c.cfg->>'panelChannelId' ELSE '' END,
+         '[]', 0, m.updated_at, m.updated_at
+  FROM guild_modules m
+  CROSS JOIN LATERAL (
+    SELECT CASE WHEN m.config ~ '^[[:space:]]*[{]' THEN m.config::jsonb ELSE '{}'::jsonb END AS cfg
+  ) c
+  WHERE m.module_id = 'applications'
+    AND (COALESCE(c.cfg->>'panelChannelId', '') ~ '^[0-9]{17,20}$'
+      OR COALESCE(c.cfg->>'panelMessageId', '') ~ '^[0-9]{17,20}$'
+      OR btrim(COALESCE(c.cfg->>'panelText', '')) <> '')
+    AND NOT EXISTS (SELECT 1 FROM applications_panels p WHERE p.guild_id = m.guild_id);
+`;
+registerPostgresMigration(87, PANELS_FROM_SETTINGS_SQL);
 
 export const STATUSES = ['pending', 'accepted', 'denied', 'withdrawn'];
 export const SOURCES = ['dm', 'web'];
@@ -498,3 +547,98 @@ export const getCooldownUntil = async (guildId, formId, userId) =>
 export const setCooldownUntil = (guildId, formId, userId, untilAt) =>
   s.setCooldown.run(guildId, Number(formId), userId, untilAt);
 export const pruneCooldowns = async (now = Date.now()) => (await s.pruneCooldowns.run(now)).changes;
+
+// --- panels ---------------------------------------------------------------------------------------
+
+const panelOf = (row) =>
+  row && {
+    id: Number(row.id),
+    guildId: row.guild_id,
+    title: row.title ?? '',
+    description: row.description ?? '',
+    channelId: row.channel_id ?? '',
+    messageId: row.message_id ?? '',
+    messageChannelId: row.message_channel_id ?? '',
+    formIds: (() => {
+      const list = parse(row.form_ids, []);
+      return Array.isArray(list) ? list.map(Number).filter((n) => Number.isInteger(n) && n > 0) : [];
+    })(),
+    sortOrder: Number(row.sort_order),
+    createdAt: Number(row.created_at),
+    updatedAt: Number(row.updated_at),
+  };
+
+const p = {
+  list: prepare('SELECT * FROM applications_panels WHERE guild_id = ? ORDER BY sort_order, id'),
+  get: prepare('SELECT * FROM applications_panels WHERE guild_id = ? AND id = ?'),
+  count: prepare('SELECT COUNT(*) AS n FROM applications_panels WHERE guild_id = ?'),
+  maxOrder: prepare('SELECT MAX(sort_order) AS m FROM applications_panels WHERE guild_id = ?'),
+  insert: prepare(
+    `INSERT INTO applications_panels (guild_id, title, description, channel_id, message_id, form_ids, sort_order, created_at, updated_at)
+     VALUES (?, ?, ?, ?, '', ?, ?, ?, ?)`,
+    { returningId: true }
+  ),
+  update: prepare(
+    `UPDATE applications_panels SET title = ?, description = ?, channel_id = ?, form_ids = ?, updated_at = ?
+     WHERE guild_id = ? AND id = ?`
+  ),
+  setMessage: prepare(
+    'UPDATE applications_panels SET message_channel_id = ?, message_id = ?, updated_at = ? WHERE guild_id = ? AND id = ?'
+  ),
+  // Only while the panel still points at that message: a republish may have replaced it meanwhile.
+  clearMessage: prepare(
+    "UPDATE applications_panels SET message_id = '', message_channel_id = '', updated_at = ? WHERE guild_id = ? AND id = ? AND message_id = ?"
+  ),
+  byMessage: prepare('SELECT * FROM applications_panels WHERE guild_id = ? AND message_id = ?'),
+  remove: prepare('DELETE FROM applications_panels WHERE guild_id = ? AND id = ?'),
+};
+
+/** A server's panels, in their order. */
+export const listPanels = async (guildId) => (await p.list.all(guildId)).map(panelOf);
+export const getPanel = async (guildId, id) => panelOf(await p.get.get(guildId, Number(id))) ?? null;
+export const panelCount = async (guildId) => Number((await p.count.get(guildId)).n);
+export const panelByMessage = async (guildId, messageId) =>
+  panelOf(await p.byMessage.get(guildId, String(messageId))) ?? null;
+
+/**
+ * @param {{ guildId: string, title: string, description: string, channelId: string, formIds: number[] }} panel
+ * @returns {Promise<number>} the id
+ */
+export async function insertPanel({ guildId, title, description, channelId, formIds }) {
+  const now = Date.now();
+  const order = Number((await p.maxOrder.get(guildId))?.m ?? -1) + 1;
+  const out = await p.insert.run(
+    guildId,
+    title,
+    description,
+    channelId || '',
+    JSON.stringify(formIds ?? []),
+    order,
+    now,
+    now
+  );
+  return Number(out.lastInsertRowid);
+}
+
+/** Save a panel's settings (not which message it is: that is setPanelMessage). @returns {Promise<number>} rows */
+export async function updatePanel(guildId, id, { title, description, channelId, formIds }) {
+  return (
+    await p.update.run(
+      title,
+      description,
+      channelId || '',
+      JSON.stringify(formIds ?? []),
+      Date.now(),
+      guildId,
+      Number(id)
+    )
+  ).changes;
+}
+
+/** The message a panel is published as ('' when it is not). */
+export const setPanelMessage = (guildId, id, channelId, messageId) =>
+  p.setMessage.run(channelId || '', messageId || '', Date.now(), guildId, Number(id));
+/** Forget the message, but only if the panel still points at `messageId`. @returns {Promise<number>} rows */
+export const clearPanelMessage = async (guildId, id, messageId) =>
+  (await p.clearMessage.run(Date.now(), guildId, Number(id), String(messageId))).changes;
+export const deletePanel = async (guildId, id) => (await p.remove.run(guildId, Number(id))).changes;

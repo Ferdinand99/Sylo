@@ -52,14 +52,30 @@ cannot be opened before it has a question and a channel for new applications.
 - **`/apply start [form]`** (Fluxer: `!apply start Staff`). With one open form the name is not needed; the
   form box suggests names as you type on Discord. Discord cannot run a command that has an option and
   subcommands at once, so withdrawing is `/apply withdraw [form]`.
-- **The panel message**, which staff publish in a channel from the dashboard: one button for each open form,
-  or a menu when there are more than 5. Publishing again sends a new panel and deletes the old one by its
-  id. On Fluxer the buttons are reactions (at most 10).
+- **A panel message**, which staff publish in a channel from the dashboard: one button for each of its forms,
+  or a menu when there are more than 5. A server can have up to **10 panels** (see [Panels](#panels)). On
+  Fluxer the buttons are reactions (at most 10).
 - **The web form** at `/apply/<server>/<form>` (see below).
 
 What happens next depends on the fill mode. In DM: **Check your DMs** (private on Discord, a short notice
 that Sylo deletes on Fluxer) and the questions in DM. On the web: a link. On both: two choices, **Answer in
 DMs** and **Open on the web** (on Fluxer, two reactions).
+
+### Panels
+
+A panel is a message with a button for each of its forms. Each panel has its own **channel**, an optional
+**title** (shown in bold above the text), its **text** (the default text when empty), and its **forms**: every
+open form (also forms made later), or only the forms you choose. That lets you sort applications, for
+example staff jobs in one channel and event sign-ups in another. Each panel is **published, republished,
+emptied** (its message removed, the panel kept) and **deleted** on its own; publishing again sends a new
+message and deletes the old one by its id, also when the panel moved to another channel. A panel whose
+chosen forms are all closed is not published. If someone deletes a panel message by hand, the panel shows
+as not published. A panel is deleted only once its message is gone, so a message is never left behind
+without Sylo knowing it.
+
+Before 5.4 a server had one panel. On upgrade it becomes **panel 1**, with the same channel, message and text
+and every open form, so nothing changes for members. A server that never set up a panel has none until you
+add one. The dashboard and app clients from before 5.4 still publish and remove that first panel.
 
 ### The panel button icon
 
@@ -164,7 +180,7 @@ pass. Leave one empty to send nothing. A DM that fails is noted on the applicati
   status and date (no reviewer, reason or history). Every cell is quoted, and a cell that a spreadsheet would run as a formula (it starts with `=`, `+`, `-`, `@`, a tab or a
   line break, also after spaces or separators) gets a leading `'`. The download
   is for staff only and is written to the audit log (who, which form, how many; never the answers).
-- **Panel and settings**: publish, republish or remove the panel message, and the retention.
+- **Panels and settings**: add panels, and publish, republish, empty or delete each one; and the retention.
 
 ## Privacy
 

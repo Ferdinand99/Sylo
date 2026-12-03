@@ -54,8 +54,13 @@ export const LIMITS = {
   'messages.denied': { maxLength: 1000 },
   retentionDays: { min: 7, max: 3650 },
   panelText: { maxLength: 500 },
+  panelTitle: { maxLength: 100 },
+  panelFormIds: { maxItems: 10 },
   buttonEmoji: { maxLength: 64 },
 };
+
+/** How many panels a server can have. */
+export const MAX_PANELS = 10;
 
 export const PLACEHOLDERS = ['{user}', '{server}', '{form}', '{reason}'];
 
@@ -254,14 +259,40 @@ export function normaliseForm(raw = {}) {
   };
 }
 
-/** The settings that belong to the module as a whole (not to one form). */
+/**
+ * The settings that belong to the module as a whole (not to one form or panel). The panels have their own
+ * table since 5.4 (db/applications.js); the panel keys older versions kept here are dropped on the next save.
+ */
 export function normaliseApplicationsConfig(raw = {}) {
   return {
     retentionDays: clampInt(raw?.retentionDays, LIMITS.retentionDays, DEFAULT_RETENTION_DAYS),
-    panelChannelId: snowflake(raw?.panelChannelId),
-    panelMessageId: snowflake(raw?.panelMessageId),
-    panelText: clip(String(raw?.panelText ?? '').trim(), LIMITS.panelText.maxLength),
   };
+}
+
+/**
+ * Coerce a panel (a request body) into its stored settings: a title (optional), a description (the
+ * message text; empty uses the default text), the channel, and the forms on it: a list of form ids, or an
+ * empty list for every open form. Which message the panel is published as is never taken from a body.
+ */
+export function normalisePanel(raw = {}) {
+  const formIds = [];
+  for (const v of Array.isArray(raw?.formIds) ? raw.formIds : []) {
+    const n = Number(v);
+    if (Number.isInteger(n) && n > 0 && !formIds.includes(n)) formIds.push(n);
+    if (formIds.length >= LIMITS.panelFormIds.maxItems) break;
+  }
+  return {
+    title: clip(String(raw?.title ?? '').trim(), LIMITS.panelTitle.maxLength),
+    description: clip(String(raw?.description ?? '').trim(), LIMITS.panelText.maxLength),
+    channelId: snowflake(raw?.channelId),
+    formIds,
+  };
+}
+
+/** The forms a panel offers, in the forms' order: all of them, or the ones it lists (a deleted one is gone). */
+export function formsOfPanel(forms, panel) {
+  const wanted = panel?.formIds ?? [];
+  return wanted.length ? forms.filter((f) => wanted.includes(f.id)) : forms;
 }
 
 /** Why a form cannot take applications yet (what staff still have to set), or null. */

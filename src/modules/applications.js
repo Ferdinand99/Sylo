@@ -45,8 +45,10 @@ import {
   pendingOfUser,
   pendingSubmission,
   pruneCooldowns,
+  clearPanelMessage,
   clearSubmissionCopy,
   clearSubmissionPost,
+  panelByMessage,
   setSubmissionCopy,
   setSubmissionDmNote,
   setSubmissionPost,
@@ -88,6 +90,7 @@ import {
   dmQuestionOf,
   fillTemplate,
   formSetupProblem,
+  formsOfPanel,
   idsOfAnswer,
   normaliseApplicationsConfig,
   normaliseForm,
@@ -1331,19 +1334,34 @@ export function panelPayload(forms, text, { guild = null } = {}) {
   return { open, payload };
 }
 
+/** The text of a panel message: the title in bold over the description (or the default text). */
+export function panelContent({ title = '', text = '' } = {}) {
+  const body = text || PANEL_DEFAULT_TEXT;
+  return title ? `**${title}**\n${body}` : body;
+}
+
+/** The message a panel was published as, from a panel row or the older settings shape. */
+const previousMessage = (previous = {}) =>
+  previous.messageId
+    ? { channelId: previous.messageChannelId || previous.channelId, messageId: previous.messageId }
+    : { channelId: previous.panelChannelId, messageId: previous.panelMessageId || '' };
+
 /**
- * Publish the panel in a channel. A panel that exists is replaced: the new one is sent first, then
- * the old one deleted by its id.
+ * Publish a panel in a channel. A panel that exists is replaced: the new one is sent first, then the old
+ * one deleted by its id. `formIds` are the forms on the panel (empty: every open form), `title` and `text`
+ * its message. `previous` is the panel as stored (its channelId and messageId).
  * @returns {Promise<{ ok: true, channelId: string, messageId: string, warning?: string } | { ok: false, error: string }>}
  */
-export async function publishPanel(guild, { channelId, text }, previous = {}) {
+export async function publishPanel(guild, { channelId, title = '', text, formIds = [] }, previous = {}) {
   const key = guildKey(guild);
-  const forms = await loadForms(key);
-  const { open, payload } = panelPayload(forms, text, { guild });
+  const forms = formsOfPanel(await loadForms(key), { formIds });
+  const { open, payload } = panelPayload(forms, panelContent({ title, text }), { guild });
   if (!open.length) {
     return {
       ok: false,
-      error: 'Enable at least one form that has questions and a channel for new applications first.',
+      error: formIds.length
+        ? 'None of the forms on this panel is open yet. Open one (with questions and a channel for new applications), or choose other forms.'
+        : 'Enable at least one form that has questions and a channel for new applications first.',
     };
   }
   const channel = await textChannel(guild, channelId);
@@ -1361,18 +1379,20 @@ export async function publishPanel(guild, { channelId, text }, previous = {}) {
     return { ok: false, error: err.message || 'Publishing failed.' };
   }
   let warning;
-  if (previous.panelMessageId) {
-    const state = await actOnMessage(guild, previous.panelChannelId, previous.panelMessageId, 'delete');
+  const old = previousMessage(previous);
+  if (old.messageId) {
+    const state = await actOnMessage(guild, old.channelId, old.messageId, 'delete');
     if (state !== 'ok' && state !== 'gone')
       warning = 'The new panel is published, but the old one could not be deleted.';
   }
   return { ok: true, channelId: channel.id, messageId: sent.id, ...(warning && { warning }) };
 }
 
-/** Delete the panel message. Ok when it is deleted or already gone. */
+/** Delete a panel's message (a panel row, or the older settings shape). Ok when it is deleted or already gone. */
 export async function unpublishPanel(guild, previous) {
-  if (!previous.panelMessageId) return { ok: true };
-  const state = await actOnMessage(guild, previous.panelChannelId, previous.panelMessageId, 'delete');
+  const old = previousMessage(previous);
+  if (!old.messageId) return { ok: true };
+  const state = await actOnMessage(guild, old.channelId, old.messageId, 'delete');
   if (state === 'ok' || state === 'gone') return { ok: true };
   return {
     ok: false,
@@ -1437,6 +1457,9 @@ on('applications', 'guildMemberRemove', async (member, _config, key) => {
 });
 
 async function forgetPostPointer(key, messageId) {
+  // A panel message deleted by hand: the panel shows as not published, so publishing it again is offered.
+  const panel = await panelByMessage(key, messageId);
+  if (panel) await clearPanelMessage(key, panel.id, messageId);
   const row = await submissionByMessage(key, messageId);
   if (!row) return;
   // Only while the row still points at that id: a move may have pointed it at a new post meanwhile.
