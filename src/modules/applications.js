@@ -617,7 +617,21 @@ export const settleChatThreads = async () => {
  */
 const chatOpeningDone = async (key, id) => {
   const opening = chatOpenings.get(openingKey(key, id));
-  if (opening) await opening.catch(() => {});
+  if (!opening) return;
+  // At most CHAT_OPENING_WAIT_MS (10 s): the delete is safe without the wait too (the setup deletes a thread whose
+  // application is gone, under the lock), the wait only lets this delete remove it at once.
+  let timer;
+  const timeout = new Promise((resolve) => {
+    timer = setTimeout(resolve, chatOpeningWait.ms);
+  });
+  await Promise.race([opening.catch(() => {}), timeout]);
+  clearTimeout(timer);
+};
+/** How long a delete or /forget waits for a discussion thread being set up (shorter in tests). */
+export const CHAT_OPENING_WAIT_MS = 10_000;
+const chatOpeningWait = { ms: CHAT_OPENING_WAIT_MS };
+export const _setChatOpeningWait = (ms) => {
+  chatOpeningWait.ms = ms;
 };
 /** When this process started: an opening of a submission made before that was lost with the old process. */
 const PROCESS_STARTED_AT = Date.now();
@@ -698,8 +712,16 @@ export function applicantChatWarning(guild, form) {
     // An applicant holds every required role at once: a permission any of them (or @everyone) gives counts,
     // as it does in the member's own permissions that the thread checks when it opens.
     const all = roles.map(permsOf);
+    // In a channel, the overwrites of a member's roles count together: one role's deny holds unless another of
+    // their roles' overwrites allows it, whatever the roles give on the server. So a required role's deny there
+    // makes the permission missing, even when another role gives it.
+    const overwrite = (role) => channel.permissionOverwrites?.cache?.get?.(role.id);
+    const required = roles.filter((role) => role !== everyone);
+    const deniedHere = (p) =>
+      required.some((role) => hasPermission(overwrite(role)?.deny, p)) &&
+      !required.some((role) => hasPermission(overwrite(role)?.allow, p));
     missing = APPLICANT_CHAT_PERMISSIONS.filter(
-      (p) => !all.some((perms) => perms && hasPermission(perms, p))
+      (p) => !all.some((perms) => perms && hasPermission(perms, p)) || deniedHere(p)
     );
   } else {
     // @everyone alone, or any one of the required roles: enough when one of them gives everything.
@@ -865,6 +887,17 @@ async function openChatThread(guild, key, form, id, userId) {
     return;
   }
 
+  // Read under the lock before each step that adds someone or posts: decided, withdrawn or removed meanwhile,
+  // the setup stops (nobody more is added, nothing is posted, nothing false is noted) and the last check below
+  // closes or deletes the thread. Someone added before the decision stays in the closed thread.
+  const stillPending = () => locked(async () => (await getSubmission(key, id))?.status === 'pending');
+  const finish = () =>
+    locked(async () => {
+      const now = await getSubmission(key, id);
+      if (!now) await deleteOrphanThread(thread, id);
+      else if (now.status !== 'pending') await closeChatThread(guild, key, now, now.status);
+    });
+
   const notes = [];
   const member = await fetchMember(guild, userId);
   const lacking = applicantMissing(channel, member);
@@ -873,6 +906,7 @@ async function openChatThread(guild, key, form, id, userId) {
       `the applicant is missing ${permissionList(lacking)} in #${channel.name ?? 'the channel'}, so they cannot answer there`
     );
   }
+  if (!(await stillPending())) return finish();
   try {
     await thread.members.add(userId);
   } catch (err) {
@@ -880,12 +914,14 @@ async function openChatThread(guild, key, form, id, userId) {
   }
   let missed = 0;
   for (const staffId of reviewersOf(guild, form, userId)) {
+    if (!(await stillPending())) return finish();
     // One at a time: discord.js waits out the rate limit of this route between them.
     await thread.members.add(staffId).catch(() => {
       missed += 1;
     });
   }
   if (missed) notes.push(`${missed} staff member${missed === 1 ? '' : 's'} could not be added`);
+  if (!(await stillPending())) return finish();
   try {
     await thread.send({
       content: [
@@ -909,13 +945,16 @@ async function openChatThread(guild, key, form, id, userId) {
         log.warn('module:applications', `could not post in a discussion thread: ${err.message}`)
       );
   }
-  if (notes.length) await failed(`Opened, but ${notes.join('; ')}.`);
+  // A problem is noted only for an application that is still waiting (a decided one has no use for it).
+  if (notes.length) {
+    await locked(async () => {
+      if ((await getSubmission(key, id))?.status === 'pending') {
+        await chatFailed(guild, key, id, `Opened, but ${notes.join('; ')}.`);
+      }
+    });
+  }
   // The application may have been decided, or removed, while the thread was set up: closed, or deleted, now.
-  await locked(async () => {
-    const now = await getSubmission(key, id);
-    if (!now) await deleteOrphanThread(thread, id);
-    else if (now.status !== 'pending') await closeChatThread(guild, key, now, now.status);
-  });
+  return finish();
 }
 
 /**
@@ -1845,8 +1884,10 @@ export function panelPayload(forms, text, { guild = null } = {}) {
 export function publishError(err, open) {
   const message = String(err?.message ?? '');
   if (/emoji/i.test(message)) {
-    const at = /components\[0\]\.components\[(\d+)\]|options\[(\d+)\]/.exec(message);
-    const form = at ? open[Number(at[1] ?? at[2])] : null;
+    // A menu's path also starts with components[0].components[0], so its option index is looked for first.
+    const at =
+      /\.options\[(\d+)\]/.exec(message) ?? /components\[0\]\.components\[(\d+)\](?!\.options)/.exec(message);
+    const form = at ? open[Number(at[1])] : null;
     return form
       ? `Discord did not accept the icon of the form "${form.name}" (it may be too new for Discord). Pick another icon for that form, then publish again.`
       : 'Discord did not accept the icon of one of the forms on this panel (it may be too new for Discord). Pick another icon, then publish again.';

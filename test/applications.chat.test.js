@@ -23,6 +23,7 @@ import {
   decideSubmission,
   deleteSubmissionWithPosts,
   forgetApplicationPosts,
+  _setChatOpeningWait,
   noteLostChatThreads,
   withdrawSubmission,
 } from '../src/modules/applications.js';
@@ -284,6 +285,26 @@ test('with "all required roles", what the roles give together counts; with "any"
   );
 });
 
+test('with "all required roles", a required role’s deny in the channel counts, unless another required role allows', async () => {
+  const A = APP_ROLE.member;
+  const B = APP_ROLE.tourist;
+  chat.permissionsFor = (who) => ({
+    has: (perm) => who === env.guild.members.me || who?.id === A || perm !== 'x',
+  });
+  const bits = (list) => ({ has: (perm) => list.includes(perm) });
+  const overwrites = new Map([[B, { deny: bits(['SendMessagesInThreads']), allow: bits([]) }]]);
+  chat.permissionOverwrites = { cache: overwrites };
+  const form = normaliseForm({
+    applicantThread: true,
+    applicantThreadChannelId: CHAT,
+    requiredRoleIds: [A, B],
+    requiredRolesMode: 'all',
+  });
+  assert.match(applicantChatWarning(env.guild, form), /members are missing Send Messages in Threads/);
+  overwrites.set(A, { deny: bits([]), allow: bits(['SendMessagesInThreads']) });
+  assert.equal(applicantChatWarning(env.guild, form), null, 'an allow on another required role wins');
+});
+
 test('a channel where members can read and answer in threads gives no warning', async () => {
   const form = normaliseForm({ applicantThread: true, applicantThreadChannelId: CHAT });
   assert.equal(applicantChatWarning(env.guild, form), null);
@@ -364,6 +385,73 @@ for (const [what, act, status] of [
     assert.match(thread.sent[0].content, new RegExp(status === 'withdrawn' ? 'withdrew' : 'was accepted'));
   });
 }
+
+test('decided while the applicant is being added: nobody else is added, nothing is posted or noted, and it closes', async () => {
+  let release;
+  const gate = new Promise((resolve) => {
+    release = resolve;
+  });
+  let adding;
+  const reached = new Promise((resolve) => {
+    adding = resolve;
+  });
+  const create = chat.threads.create;
+  chat.threads.create = async (opts) => {
+    const thread = await create(opts);
+    const add = thread.members.add;
+    thread.members.add = async (id) => {
+      if (id === U) {
+        adding();
+        await gate;
+      }
+      return add(id);
+    };
+    return thread;
+  };
+  const formId = await chatForm();
+  const done = await submitFor(env, applicant, formId);
+  await reached;
+  const decided = await decideSubmission({
+    guild: env.guild,
+    id: done.id,
+    action: 'deny',
+    by: STAFF,
+    actor: { dashboard: true },
+  });
+  assert.equal(decided.ok, true);
+  release();
+  await settleChatThreads();
+  const thread = lastThread();
+  assert.equal(thread.locked, true);
+  assert.equal(thread.members.ids.has(STAFF), false, 'no staff were added after the decision');
+  assert.equal(pinged(thread), false, 'the first message with the mention was never sent');
+  assert.equal(thread.sent.length, 1);
+  assert.match(thread.sent[0].content, /was denied/);
+  const sub = await getSubmission(GID, done.id);
+  assert.equal(
+    sub.history.some((h) => h.action === 'chat_failed'),
+    false,
+    'nothing false is noted on a decided application'
+  );
+});
+
+test('a delete waits for a thread being set up at most a while, then goes ahead (the setup cleans up after)', async () => {
+  _setChatOpeningWait(50);
+  try {
+    const hold = holdCreation();
+    const formId = await chatForm();
+    const done = await submitFor(env, applicant, formId);
+    await hold.waiting;
+    assert.deepEqual(await deleteSubmissionWithPosts(env.guild, done.id), { ok: true }, 'not held up');
+    assert.equal(await getSubmission(GID, done.id), null);
+    hold.release();
+    await settleChatThreads();
+    assert.equal(lastThread().deleted, true, 'the setup found the row gone and deleted its thread');
+    assert.equal(lastThread().members.ids.size, 0);
+  } finally {
+    _setChatOpeningWait(10_000);
+  }
+});
 
 test('deleted by staff while the thread is being made: the delete waits, and the thread goes with it', async () => {
   const hold = holdCreation();

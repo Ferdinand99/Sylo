@@ -176,8 +176,10 @@ thread with the applicant** (next to the staff thread setting, Discord only):
   applicant cannot invite anyone else.
 - The thread is set up **after** the application is submitted and the applicant told, in the background, so making
   it never delays the confirmation or the waiting role. If the application is decided or withdrawn while the thread
-  is being made, nobody is added or mentioned and the thread is closed at once. If it is deleted meanwhile (staff,
-  `/forget`), the delete waits for the thread and removes it too, so no thread is ever left behind.
+  is being made, Sylo stops there: nobody more is added, no message with a mention is posted, and the thread is closed
+  at once (someone already added before the decision stays in the closed thread). If it is deleted meanwhile (staff,
+  `/forget`), the delete waits (at most 10 seconds) for the thread and removes it too; if it does not wait that long, the setup
+  deletes its thread itself when it finds the application gone. No thread is left behind.
 - If Sylo restarts while it is setting up a thread, it does not try again (a half-made thread could be doubled):
   the application gets a note on its post and in its history, so staff know to reach the applicant another way.
 - The first message has **Remove applicant** and **Add applicant** buttons. Only staff (Manage Server or a role that
