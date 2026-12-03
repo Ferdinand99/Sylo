@@ -123,6 +123,13 @@ giveaway's entries) stay intact — confirmed by inserting a new row through
 Sylo's own code right after a migration and checking it didn't collide with
 a copied one.
 
+The script copies every table the SQLite file has, and it finds the files
+that create the Postgres side of those tables by reading `src/db`, so a new
+table needs nothing added to the script. Its tests keep that true: a guard
+test fails when a table has no Postgres counterpart, and an end-to-end test
+(Postgres only) fills every table of a fresh SQLite database, runs the script
+and compares the row count of each table.
+
 ## Least-privilege database role
 
 The role in `DATABASE_URL` should own the Sylo database and have no other rights. The reason is

@@ -29,7 +29,9 @@
 //
 // Safety:
 //  - The table list comes from sqlite_master, not a hand-maintained array,
-//    so it can never silently drift from the real schema.
+//    so it can never silently drift from the real schema. The files that
+//    create those tables on the Postgres side are found by reading src/db
+//    (scripts/lib/dbModules.js), for the same reason.
 //  - Every table gets a cheap column-name check against Postgres's
 //    information_schema before it's trusted for a blind INSERT.
 //  - The handful of tables with a SQLite surrogate `id` (SERIAL on the
@@ -41,62 +43,13 @@
 import { config } from '../src/config.js';
 import { db, closeDb } from '../src/db/index.js';
 import { prepare, closePostgres } from '../src/db/driver.js';
+import { importTableOwningModules } from './lib/dbModules.js';
 
-// Side-effect imports: registerPostgresBootstrap() only runs for a file
-// that's actually been imported somewhere in this process — same reasoning
-// as src/db/purge.js's own import list, just for literally every
-// table-owning file this time (purge.js's list is guild-scoped tables only;
-// this needs every table, e.g. cache.js's non-guild-scoped stats_cache too).
-import '../src/db/guildSettings.js';
-import '../src/db/modules.js';
-import '../src/db/commandOverrides.js';
-import '../src/db/modCases.js';
-import '../src/db/tickets.js';
-import '../src/db/composedMessages.js';
-import '../src/db/counting.js';
-import '../src/db/countingPenalties.js';
-import '../src/db/scheduledMessages.js';
-import '../src/db/leveling.js';
-import '../src/db/audit.js';
-import '../src/db/afk.js';
-import '../src/db/postedKeys.js';
-import '../src/db/appeals.js';
-import '../src/db/tempVoice.js';
-import '../src/db/starboard.js';
-import '../src/db/inviteTracker.js';
-import '../src/db/polls.js';
-import '../src/db/giveaways.js';
-import '../src/db/events.js';
-import '../src/db/suggestions.js';
-import '../src/db/tempRoles.js';
-import '../src/db/quotes.js';
-import '../src/db/introductions.js';
-import '../src/db/applications.js';
-import '../src/db/economy.js';
-import '../src/db/economyShop.js';
-import '../src/db/collectibleImages.js';
-import '../src/db/welcomeSent.js';
-import '../src/db/pushEvents.js';
-import '../src/db/leaderboardVanity.js';
-import '../src/db/tempBans.js';
-import '../src/db/channelLocks.js';
-import '../src/db/birthdays.js';
-import '../src/db/insights.js';
-import '../src/db/channelCleanup.js';
-import '../src/db/githubWatches.js';
-import '../src/db/cache.js';
-import '../src/db/appSettings.js';
-import '../src/db/accounts.js';
-import '../src/db/apiTokens.js';
-import '../src/db/botAudit.js';
-import '../src/db/componentReactions.js';
-import '../src/db/devLogEntries.js';
-import '../src/db/honeypotCatches.js';
-import '../src/db/pushRelay.js';
-import '../src/db/roadmap.js';
-import '../src/db/userPrefs.js';
-import '../src/db/verificationKicks.js';
-import '../src/db/youtubeWebsub.js';
+// registerPostgresBootstrap() only runs for a file that has actually been imported in this process, so every
+// file that owns a table has to be loaded before the target schema is created. The list is found by reading
+// src/db (scripts/lib/dbModules.js), not kept by hand here, so a new db file is picked up without anyone
+// remembering to add it to this script. test/migrateScript.test.js fails if one is ever missed.
+await importTableOwningModules();
 
 const FORCE = process.argv.includes('--force');
 const DRY_RUN = process.argv.includes('--dry-run');
@@ -111,20 +64,39 @@ function fail(msg) {
   return false;
 }
 
-/** Every real table in the source database, alphabetical for stable output. */
+/**
+ * Every real table in the source database. Alphabetical for stable output, except that a table comes after
+ * the tables its foreign keys point at (the Postgres side enforces them while rows are inserted).
+ */
 function listSqliteTables() {
-  return db
+  const names = db
     .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'")
     .all()
     .map((r) => r.name)
     .sort();
+  const parentsOf = (table) =>
+    db
+      .prepare(`PRAGMA foreign_key_list(${table})`)
+      .all()
+      .map((fk) => fk.table)
+      .filter((parent) => parent !== table && names.includes(parent));
+  const ordered = [];
+  const visit = (table, path = []) => {
+    if (ordered.includes(table) || path.includes(table)) return;
+    for (const parent of parentsOf(table)) visit(parent, [...path, table]);
+    ordered.push(table);
+  };
+  names.forEach((table) => visit(table));
+  return ordered;
 }
 
 /** SQLite's column order for a table, and whether it has a single-column integer `id` PK. */
 function tableShape(table) {
   const cols = db.prepare(`PRAGMA table_info(${table})`).all();
   const pk = cols.filter((c) => c.pk > 0);
-  const hasSerialId = pk.length === 1 && pk[0].name === 'id';
+  // Only an INTEGER id is a SERIAL on the Postgres side. A TEXT id (accounts, sessions, ticket_files...) has no
+  // sequence, and the reset below would fail on it ("COALESCE types text and integer cannot be matched").
+  const hasSerialId = pk.length === 1 && pk[0].name === 'id' && /^INT/i.test(pk[0].type);
   return { columns: cols.map((c) => c.name), hasSerialId };
 }
 
