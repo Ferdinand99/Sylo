@@ -25,6 +25,7 @@ Sylo uses member join, leave and update events and the member list for:
 | Invite tracking | Shows which invite a new member joined through | [invite tracker](modules/invite-tracker.md) |
 | Server stats | Member count channels | [server stats](modules/server-stats.md) |
 | Leveling and economy | Leaderboards that need accurate membership | [leveling](modules/leveling.md), [economy](modules/economy.md) |
+| Applications | Denies a pending application when its member leaves (if the form says so), notes it in the discussion thread, and adds the reviewers' role members to that thread | [applications](modules/applications.md) |
 
 ![Setup wizard in the dashboard](media/setup-wizard.webp)
 

@@ -120,6 +120,7 @@ export const GUILD_TABLES = [
   'applications_forms',
   'applications_submissions',
   'applications_cooldowns',
+  'applications_panels',
   'economy_accounts',
   'economy_transactions',
   'economy_cooldowns',
