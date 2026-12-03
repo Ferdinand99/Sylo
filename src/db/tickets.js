@@ -1,5 +1,22 @@
-// Ticket (modmail) storage.
-import { prepare, registerPostgresBootstrap } from './driver.js';
+// Ticket storage: DM tickets (modmail) and web tickets (the chat on the member page), one row each in `tickets`.
+//
+//   source           'dm' | 'web'. The DM side (getOpenTicket, openTicketGuildKeys, openOrCreateTicket) only ever
+//                    sees 'dm', and the "one open ticket per member" unique index only covers 'dm': a member can
+//                    have one open DM ticket and several open web tickets at the same time.
+//   category_id /    the category a web ticket was opened in, and a snapshot of its emoji and name, so a deleted
+//   category_label   category still shows. Empty for DM tickets.
+//   assignee_id      the staff member (platform user id) who took it, NULL when nobody did
+//   waiting_on       'staff' | 'member': who the next move is up to. With status it gives the three states of the
+//                    inbox: Open (open, staff), Waiting on member (open, member), Solved (closed).
+//   last_staff_at    when staff last wrote to the member (the member page shows "New reply" while it is newer than
+//                    member_seen_at)
+//   member_seen_at   when the member last opened the ticket
+//
+// The notes, images, saved replies and link tokens that belong to web tickets are in ticketWeb.js. Schema: SQLite
+// migration 89 (the columns and the index swap); on Postgres it is the bootstrap below plus migration 89.
+import { prepare, registerPostgresBootstrap, registerPostgresMigration } from './driver.js';
+// The inbox search looks into the internal notes, so their table has to exist wherever this file is loaded.
+import './ticketWeb.js';
 
 registerPostgresBootstrap(`
   CREATE TABLE IF NOT EXISTS tickets (
@@ -11,10 +28,29 @@ registerPostgresBootstrap(`
     last_at       BIGINT NOT NULL,
     closed_at     BIGINT,
     closed_by     TEXT,
-    staff_seen_at BIGINT NOT NULL DEFAULT 0
+    staff_seen_at BIGINT NOT NULL DEFAULT 0,
+    source         TEXT NOT NULL DEFAULT 'dm',
+    category_id    TEXT NOT NULL DEFAULT '',
+    category_label TEXT NOT NULL DEFAULT '',
+    assignee_id    TEXT,
+    waiting_on     TEXT NOT NULL DEFAULT 'staff',
+    last_staff_at  BIGINT NOT NULL DEFAULT 0,
+    member_seen_at BIGINT NOT NULL DEFAULT 0
   );
+  ALTER TABLE tickets ADD COLUMN IF NOT EXISTS source TEXT NOT NULL DEFAULT 'dm';
+  ALTER TABLE tickets ADD COLUMN IF NOT EXISTS category_id TEXT NOT NULL DEFAULT '';
+  ALTER TABLE tickets ADD COLUMN IF NOT EXISTS category_label TEXT NOT NULL DEFAULT '';
+  ALTER TABLE tickets ADD COLUMN IF NOT EXISTS assignee_id TEXT;
+  ALTER TABLE tickets ADD COLUMN IF NOT EXISTS waiting_on TEXT NOT NULL DEFAULT 'staff';
+  ALTER TABLE tickets ADD COLUMN IF NOT EXISTS last_staff_at BIGINT NOT NULL DEFAULT 0;
+  ALTER TABLE tickets ADD COLUMN IF NOT EXISTS member_seen_at BIGINT NOT NULL DEFAULT 0;
   CREATE INDEX IF NOT EXISTS idx_tickets_guild_status ON tickets (guild_id, status, last_at DESC);
-  CREATE UNIQUE INDEX IF NOT EXISTS idx_tickets_open_user ON tickets (guild_id, user_id) WHERE status = 'open';
+  -- The old one-open-ticket index also covered web tickets. It is dropped here and no longer created, or it
+  -- would come back at the next start-up.
+  DROP INDEX IF EXISTS idx_tickets_open_user;
+  CREATE UNIQUE INDEX IF NOT EXISTS idx_tickets_open_dm_user ON tickets (guild_id, user_id) WHERE status = 'open' AND source = 'dm';
+  CREATE INDEX IF NOT EXISTS idx_tickets_member ON tickets (guild_id, user_id, source, last_at DESC);
+  CREATE INDEX IF NOT EXISTS idx_tickets_assignee ON tickets (guild_id, assignee_id, status);
   CREATE INDEX IF NOT EXISTS idx_tickets_user_open ON tickets (user_id) WHERE status = 'open';
 
   CREATE TABLE IF NOT EXISTS ticket_messages (
@@ -30,11 +66,17 @@ registerPostgresBootstrap(`
   CREATE INDEX IF NOT EXISTS idx_ticket_messages_ticket ON ticket_messages (ticket_id, created_at);
 `);
 
+// Migration 89 on Postgres: the same drop as the bootstrap above, for a database that has already run the old
+// bootstrap. (SQLite does it in migration 89 itself; the new tables of migration 90 are made by ticketWeb.js.)
+registerPostgresMigration(89, 'DROP INDEX IF EXISTS idx_tickets_open_user');
+
 const openByUserStmt = prepare(
-  "SELECT * FROM tickets WHERE guild_id = ? AND user_id = ? AND status = 'open'"
+  "SELECT * FROM tickets WHERE guild_id = ? AND user_id = ? AND status = 'open' AND source = 'dm'"
 );
 const getStmt = prepare('SELECT * FROM tickets WHERE id = ?');
-const openGuildsStmt = prepare("SELECT guild_id FROM tickets WHERE user_id = ? AND status = 'open'");
+const openGuildsStmt = prepare(
+  "SELECT guild_id FROM tickets WHERE user_id = ? AND status = 'open' AND source = 'dm'"
+);
 const createStmt = prepare(
   `
   INSERT INTO tickets (guild_id, user_id, status, created_at, last_at)
@@ -42,7 +84,15 @@ const createStmt = prepare(
 `,
   { returningId: true }
 );
+const createWebStmt = prepare(
+  `
+  INSERT INTO tickets (guild_id, user_id, status, created_at, last_at, source, category_id, category_label, waiting_on)
+  VALUES (@guildId, @userId, 'open', @now, @now, 'web', @categoryId, @categoryLabel, 'staff')
+`,
+  { returningId: true }
+);
 const touchStmt = prepare('UPDATE tickets SET last_at = ? WHERE id = ?');
+const touchStaffStmt = prepare('UPDATE tickets SET last_at = ?, last_staff_at = ? WHERE id = ?');
 const closeStmt = prepare("UPDATE tickets SET status = 'closed', closed_at = ?, closed_by = ? WHERE id = ?");
 const seenStmt = prepare('UPDATE tickets SET staff_seen_at = ? WHERE id = ?');
 const listStmt = prepare(
@@ -53,10 +103,13 @@ const unreadCountStmt = prepare(
   "SELECT COUNT(*) AS n FROM tickets WHERE guild_id = ? AND status = 'open' AND last_at > staff_seen_at"
 );
 
-const addMsgStmt = prepare(`
+const addMsgStmt = prepare(
+  `
   INSERT INTO ticket_messages (ticket_id, author_id, author_kind, content, attachments, delivered, created_at)
   VALUES (@ticketId, @authorId, @authorKind, @content, @attachments, @delivered, @now)
-`);
+`,
+  { returningId: true }
+);
 const msgsStmt = prepare('SELECT * FROM ticket_messages WHERE ticket_id = ? ORDER BY created_at, id');
 const msgsAfterStmt = prepare(
   'SELECT * FROM ticket_messages WHERE ticket_id = ? AND id > ? ORDER BY created_at, id'
@@ -79,18 +132,20 @@ function toTicket(row) {
     last_at: Number(row.last_at),
     closed_at: row.closed_at == null ? null : Number(row.closed_at),
     staff_seen_at: Number(row.staff_seen_at),
+    last_staff_at: Number(row.last_staff_at),
+    member_seen_at: Number(row.member_seen_at),
   };
 }
 function toMsg(row) {
   return { ...row, created_at: Number(row.created_at) };
 }
 
-/** The user's open ticket in a guild, or undefined. */
+/** The user's open DM ticket in a guild, or undefined. Web tickets are never returned: a DM must not join one. */
 export async function getOpenTicket(guildId, userId) {
   return toTicket(await openByUserStmt.get(guildId, userId));
 }
 
-/** The servers where the user has an open ticket (a DM to the bot continues one of them). */
+/** The servers where the user has an open DM ticket (a DM to the bot continues one of them). */
 export async function openTicketGuildKeys(userId) {
   return (await openGuildsStmt.all(userId)).map((r) => r.guild_id);
 }
@@ -99,7 +154,7 @@ export async function getTicket(id) {
   return toTicket(await getStmt.get(id));
 }
 
-/** Create an open ticket (caller must ensure there isn't one already). */
+/** Create an open DM ticket (caller must ensure there isn't one already: the unique index refuses a second). */
 export async function createTicket(guildId, userId) {
   const now = Date.now();
   const info = await createStmt.run({ guildId, userId, now });
@@ -110,7 +165,7 @@ export async function createTicket(guildId, userId) {
 const isUniqueViolation = (err) => err.code === '23505' || /unique/i.test(String(err.message));
 
 /**
- * The member's open ticket in a guild, made if there is none. Two DMs arriving together both
+ * The member's open DM ticket in a guild, made if there is none. Two DMs arriving together both
  * find none; the partial unique index refuses the second insert, which then joins the first.
  * @returns {Promise<{ ticket: object, created: boolean }>}
  */
@@ -128,12 +183,15 @@ export async function openOrCreateTicket(guildId, userId) {
 }
 
 /**
+ * Add a message and move the ticket's last_at. A message from staff also sets last_staff_at (system messages and
+ * the member's own do not).
  * @param {number} ticketId
  * @param {{ authorId: string, authorKind: 'user'|'staff'|'system', content?: string, attachments?: string[], delivered?: boolean }} m
+ * @returns {Promise<{ id: number }>} the id of the new message (an image is linked to it)
  */
 export async function addTicketMessage(ticketId, m) {
   const now = Date.now();
-  await addMsgStmt.run({
+  const info = await addMsgStmt.run({
     ticketId,
     authorId: m.authorId,
     authorKind: m.authorKind,
@@ -142,7 +200,9 @@ export async function addTicketMessage(ticketId, m) {
     delivered: m.delivered === false ? 0 : 1,
     now,
   });
-  await touchStmt.run(now, ticketId);
+  if (m.authorKind === 'staff') await touchStaffStmt.run(now, now, ticketId);
+  else await touchStmt.run(now, ticketId);
+  return { id: Number(info.lastInsertRowid) };
 }
 
 export async function closeTicket(ticketId, staffUserId) {
@@ -177,6 +237,231 @@ export async function openTicketCount(guildId) {
 }
 export async function unreadTicketCount(guildId) {
   return Number((await unreadCountStmt.get(guildId))?.n) || 0;
+}
+
+// --- web tickets and the shared inbox ----------------------------------------------------------------------------
+
+const memberWebStmt = prepare(
+  "SELECT * FROM tickets WHERE guild_id = ? AND user_id = ? AND source = 'web' ORDER BY last_at DESC, id DESC LIMIT ?"
+);
+const openWebCountStmt = prepare(
+  "SELECT COUNT(*) AS n FROM tickets WHERE guild_id = ? AND user_id = ? AND source = 'web' AND status = 'open'"
+);
+const countsStmt = prepare(`
+  SELECT COUNT(*) AS n_all,
+         SUM(CASE WHEN assignee_id = ? THEN 1 ELSE 0 END) AS n_mine,
+         SUM(CASE WHEN assignee_id IS NULL THEN 1 ELSE 0 END) AS n_unassigned
+  FROM tickets WHERE guild_id = ? AND status = 'open'
+`);
+// Compare-and-set: the row changes only when it still holds what the caller saw.
+const assignFromNoneStmt = prepare('UPDATE tickets SET assignee_id = ? WHERE id = ? AND assignee_id IS NULL');
+const assignFromStmt = prepare('UPDATE tickets SET assignee_id = ? WHERE id = ? AND assignee_id = ?');
+const waitingStmt = prepare('UPDATE tickets SET waiting_on = ? WHERE id = ?');
+const categoryStmt = prepare(
+  "UPDATE tickets SET category_id = ?, category_label = ? WHERE id = ? AND source = 'web'"
+);
+const reopenStmt = prepare(
+  "UPDATE tickets SET status = 'open', closed_at = NULL, closed_by = NULL, waiting_on = 'staff', last_at = ? WHERE id = ? AND source = 'web' AND status = 'closed'"
+);
+const memberSeenStmt = prepare('UPDATE tickets SET member_seen_at = ? WHERE id = ?');
+
+/**
+ * Create an open web ticket. Any number of them may be open for a member; the caller applies the limit
+ * (countOpenWeb against the server's maxOpenPerMember). It starts out waiting on staff.
+ * @param {string} guildId
+ * @param {string} userId
+ * @param {{ categoryId: string, categoryLabel: string }} category  the category's id and a snapshot of "emoji name"
+ */
+export async function createWebTicket(guildId, userId, { categoryId, categoryLabel }) {
+  const info = await createWebStmt.run({
+    guildId,
+    userId,
+    now: Date.now(),
+    categoryId: String(categoryId ?? ''),
+    categoryLabel: String(categoryLabel ?? ''),
+  });
+  return toTicket(await getStmt.get(Number(info.lastInsertRowid)));
+}
+
+/** How many web tickets the member has open in the guild (for the "open tickets per member" limit). */
+export async function countOpenWeb(guildId, userId) {
+  return Number((await openWebCountStmt.get(guildId, userId))?.n) || 0;
+}
+
+/**
+ * The member's own web tickets in a guild, newest activity first ("Your tickets" on the member page). DM tickets
+ * are not part of it. Each row has `preview`/`previewKind` (the last message) and `unread`: staff wrote after the
+ * member last opened it.
+ */
+export async function memberTickets(guildId, userId, limit = 100) {
+  const rows = await memberWebStmt.all(guildId, userId, clampLimit(limit));
+  const out = [];
+  for (const row of rows) {
+    const t = toTicket(row);
+    const p = await lastPreviewStmt.get(t.id);
+    out.push({
+      ...t,
+      preview: p ? p.content.slice(0, 120) : '',
+      previewKind: p?.author_kind ?? null,
+      unread: t.last_staff_at > t.member_seen_at,
+    });
+  }
+  return out;
+}
+
+const clampLimit = (n) => Math.min(500, Math.max(1, Math.floor(Number(n)) || 100));
+
+// Where each status tab looks: Open = open and waiting on staff, Waiting = open and waiting on the member,
+// Solved = closed. Anything else is no filter.
+const STATUS_SQL = {
+  open: "t.status = 'open' AND t.waiting_on = 'staff'",
+  waiting: "t.status = 'open' AND t.waiting_on = 'member'",
+  solved: "t.status = 'closed'",
+};
+
+/** Escape the LIKE wildcards (and the escape character itself) so the search text is taken literally. */
+const escapeLike = (text) => text.replace(/[\\%_]/g, (c) => `\\${c}`);
+
+// Built statements by SQL text: the filters make a handful of shapes, each worth preparing only once.
+const inboxStmts = new Map();
+function inboxStmt(text) {
+  let stmt = inboxStmts.get(text);
+  if (!stmt) inboxStmts.set(text, (stmt = prepare(text)));
+  return stmt;
+}
+
+/**
+ * The inbox: DM and web tickets of a guild in one list, newest activity first.
+ * @param {string} guildId
+ * @param {object} [o]
+ * @param {'mine'|'unassigned'|'all'} [o.view]  'mine' needs `me`; default 'all'
+ * @param {string} [o.me]  the viewer's platform user id
+ * @param {'open'|'waiting'|'solved'} [o.status]  the status tabs (see STATUS_SQL); omitted: every status
+ * @param {string} [o.category]  a category id (only web tickets have one)
+ * @param {string} [o.q]  a ticket number (with or without #), a member id, and, with `searchContent`, text
+ * @param {boolean} [o.searchContent]  also search message and note text. Default false, because the text is content:
+ *   a viewer who may see the list but not the conversations (View level) must not get an oracle into it
+ * @param {number} [o.limit]  1 to 500, default 100
+ * @returns {Promise<object[]>} ticket rows with `preview`, `previewKind` and `unread` (newer than staff last saw)
+ */
+export async function listInbox(
+  guildId,
+  { view = 'all', me, status, category, q, searchContent = false, limit = 100 } = {}
+) {
+  const where = ['t.guild_id = ?'];
+  const params = [guildId];
+  if (view === 'mine') {
+    if (!me) return [];
+    where.push('t.assignee_id = ?');
+    params.push(String(me));
+  } else if (view === 'unassigned') {
+    where.push('t.assignee_id IS NULL');
+  }
+  if (STATUS_SQL[status]) where.push(STATUS_SQL[status]);
+  if (category) {
+    where.push('t.category_id = ?');
+    params.push(String(category));
+  }
+  const text = String(q ?? '')
+    .trim()
+    .slice(0, 100);
+  if (text) {
+    const any = [];
+    const number = /^#?(\d{1,9})$/.exec(text);
+    if (number) {
+      any.push('t.id = ?');
+      params.push(Number(number[1]));
+    }
+    any.push('t.user_id = ?');
+    params.push(text);
+    if (searchContent) {
+      const pattern = `%${escapeLike(text.toLowerCase())}%`;
+      any.push(
+        "EXISTS (SELECT 1 FROM ticket_messages m WHERE m.ticket_id = t.id AND LOWER(m.content) LIKE ? ESCAPE '\\')",
+        "EXISTS (SELECT 1 FROM ticket_notes n WHERE n.ticket_id = t.id AND LOWER(n.content) LIKE ? ESCAPE '\\')"
+      );
+      params.push(pattern, pattern);
+    }
+    where.push(`(${any.join(' OR ')})`);
+  }
+  params.push(clampLimit(limit));
+  const rows = await inboxStmt(
+    `SELECT t.* FROM tickets t WHERE ${where.join(' AND ')} ORDER BY t.last_at DESC, t.id DESC LIMIT ?`
+  ).all(...params);
+  const out = [];
+  for (const row of rows) {
+    const t = toTicket(row);
+    const p = await lastPreviewStmt.get(t.id);
+    out.push({
+      ...t,
+      preview: p ? p.content.slice(0, 120) : '',
+      previewKind: p?.author_kind ?? null,
+      unread: t.last_at > t.staff_seen_at,
+    });
+  }
+  return out;
+}
+
+/**
+ * The numbers beside Mine / Unassigned / All in the inbox: tickets that are not solved (Open and Waiting on member),
+ * so they do not count the closed ones.
+ * @returns {Promise<{ mine: number, unassigned: number, all: number }>}
+ */
+export async function inboxCounts(guildId, me) {
+  const r = await countsStmt.get(me == null ? null : String(me), guildId);
+  return {
+    mine: Number(r?.n_mine) || 0,
+    unassigned: Number(r?.n_unassigned) || 0,
+    all: Number(r?.n_all) || 0,
+  };
+}
+
+/**
+ * Take a ticket, or hand it back, only if it still has the assignee the caller saw (`expected`, null for nobody).
+ * @param {number} id
+ * @param {string|null} next  the new assignee's platform user id, or null to unassign
+ * @param {string|null} expected  who the caller believes has it now
+ * @returns {Promise<boolean>} false when somebody else changed it first (or there is no such ticket)
+ */
+export async function setAssignee(id, next, expected) {
+  const to = next == null ? null : String(next);
+  const info =
+    expected == null
+      ? await assignFromNoneStmt.run(to, id)
+      : await assignFromStmt.run(to, id, String(expected));
+  return info.changes > 0;
+}
+
+/** Who the next move is up to ('staff' | 'member'). */
+export async function setWaitingOn(id, side) {
+  if (side !== 'staff' && side !== 'member') throw new TypeError("waiting_on must be 'staff' or 'member'");
+  await waitingStmt.run(side, id);
+}
+
+/**
+ * Move a web ticket to another category (last write wins). Not for DM tickets, which have none.
+ * @param {number} id
+ * @param {{ categoryId: string, categoryLabel: string }} category
+ * @returns {Promise<boolean>} false for a DM ticket or no such ticket
+ */
+export async function setCategory(id, { categoryId, categoryLabel }) {
+  const info = await categoryStmt.run(String(categoryId ?? ''), String(categoryLabel ?? ''), id);
+  return info.changes > 0;
+}
+
+/**
+ * Open a solved web ticket again; it goes back to waiting on staff. A closed DM ticket is never reopened (the
+ * member would have to open a new one, and the unique index only allows one open DM ticket).
+ * @returns {Promise<boolean>} false when it is not a closed web ticket
+ */
+export async function reopenTicket(id) {
+  const info = await reopenStmt.run(Date.now(), id);
+  return info.changes > 0;
+}
+
+/** The member has opened the ticket now (clears "New reply"). */
+export async function markMemberSeen(id) {
+  await memberSeenStmt.run(Date.now(), id);
 }
 
 function safeArr(json) {
