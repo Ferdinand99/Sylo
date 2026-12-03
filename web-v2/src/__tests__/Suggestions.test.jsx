@@ -97,15 +97,134 @@ async function deleteFirst() {
   fireEvent.click(await screen.findByRole('menuitem', { name: 'Delete' }));
 }
 
+const LONG = 'A very long idea that goes on. '.repeat(30);
+
+describe('reading a whole suggestion', () => {
+  it('the row shows a cut preview; "Show full text" opens text, reason, status, votes, author and date', async () => {
+    load([
+      item({
+        text: `${LONG}\nSecond line\n\nThird paragraph`,
+        reason: 'Because of reasons that are also quite long.\nSecond reason line',
+        status: 'denied',
+        authorAvatar: 'https://cdn.example/alice.png',
+      }),
+    ]);
+    renderAtGuild(<Suggestions />, GUILD);
+    const toggle = await screen.findByRole('button', { name: 'Show full text of suggestion #7' });
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
+    expect(document.querySelector('.v2-sug-detail')).toBeNull();
+    expect(document.querySelector('.v2-sug-text.is-clamped')).toBeTruthy();
+
+    fireEvent.click(toggle);
+    const hide = screen.getByRole('button', { name: 'Hide details of suggestion #7' });
+    expect(hide.getAttribute('aria-expanded')).toBe('true');
+    const detail = document.getElementById(hide.getAttribute('aria-controls'));
+    expect(detail).toBeTruthy();
+    const full = detail.querySelectorAll('.v2-sug-full');
+    // the whole text and the whole reason, in one piece with their line breaks (CSS keeps them)
+    expect(full[0].textContent).toBe(`${LONG}\nSecond line\n\nThird paragraph`);
+    expect(full[1].textContent).toBe('Because of reasons that are also quite long.\nSecond reason line');
+    const text = detail.textContent;
+    expect(text).toContain('Denied');
+    expect(text).toContain('👍 3 · 👎 1');
+    expect(text).toContain('Alice');
+    expect(detail.querySelector('time')).toBeTruthy();
+    expect(detail.querySelector('img.v2-sug-avatar').getAttribute('src')).toBe(
+      'https://cdn.example/alice.png'
+    );
+    // the cut preview is replaced, not repeated
+    expect(document.querySelector('.v2-sug-text.is-clamped')).toBeNull();
+
+    fireEvent.click(hide);
+    expect(document.querySelector('.v2-sug-detail')).toBeNull();
+    expect(screen.getByRole('button', { name: 'Show full text of suggestion #7' })).toBeTruthy();
+  });
+
+  it('each row opens on its own, and the reason row is left out when there is no reason', async () => {
+    load([item(), item({ id: 69, number: 6, title: '', text: 'Older', reason: '' })]);
+    renderAtGuild(<Suggestions />, GUILD);
+    fireEvent.click(await screen.findByRole('button', { name: 'Show full text of suggestion #6' }));
+    expect(screen.getByRole('button', { name: 'Show full text of suggestion #7' })).toBeTruthy();
+    const details = document.querySelectorAll('.v2-sug-detail');
+    expect(details).toHaveLength(1);
+    expect(details[0].textContent).not.toContain('Reason');
+  });
+
+  it('user text is shown as text, never as markup', async () => {
+    load([item({ text: '<img src=x onerror="window.__pwned=1"><b>bold</b>', reason: '<script>1</script>' })]);
+    renderAtGuild(<Suggestions />, GUILD);
+    fireEvent.click(await screen.findByRole('button', { name: 'Show full text of suggestion #7' }));
+    const full = document.querySelectorAll('.v2-sug-full');
+    expect(full[0].textContent).toBe('<img src=x onerror="window.__pwned=1"><b>bold</b>');
+    expect(full[0].querySelector('img, b')).toBeNull();
+    expect(full[1].querySelector('script')).toBeNull();
+    expect(window.__pwned).toBeUndefined();
+  });
+
+  it('staff buttons keep working while a row is open', async () => {
+    decideSuggestion.mockResolvedValue({});
+    renderAtGuild(<Suggestions />, GUILD);
+    fireEvent.click(await screen.findByRole('button', { name: 'Show full text of suggestion #7' }));
+    expect(screen.getByRole('button', { name: 'Approve suggestion #7' })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Approve suggestion #7' }));
+    expect(await screen.findByLabelText(/Reason/)).toBeTruthy();
+  });
+});
+
+describe('who wrote it', () => {
+  it('shows the display name with the avatar', async () => {
+    load([item({ authorAvatar: 'https://cdn.example/alice.png' })]);
+    renderAtGuild(<Suggestions />, GUILD);
+    await screen.findByText(/#7 · Movie night/);
+    const meta = document.querySelector('.v2-sug-meta');
+    expect(meta.querySelector('img.v2-sug-avatar').getAttribute('src')).toBe('https://cdn.example/alice.png');
+    expect(meta.querySelector('.v2-sug-author-name').textContent).toBe('Alice');
+  });
+
+  it('a name without an avatar gets the initial; a broken avatar falls back to it', async () => {
+    load([item({ authorAvatar: 'https://cdn.example/broken.png' })]);
+    renderAtGuild(<Suggestions />, GUILD);
+    await screen.findByText(/#7 · Movie night/);
+    const img = document.querySelector('.v2-sug-meta img.v2-sug-avatar');
+    fireEvent.error(img);
+    await waitFor(() => expect(document.querySelector('.v2-sug-meta img.v2-sug-avatar')).toBeNull());
+    expect(document.querySelector('.v2-sug-meta .v2-sug-avatar.is-initial').textContent).toBe('A');
+  });
+
+  it('falls back to the raw id when nobody was found (no initial, no avatar, a hint)', async () => {
+    const id = '1178849749181403271';
+    load([item({ authorId: id, author: id, authorAvatar: null })]);
+    renderAtGuild(<Suggestions />, GUILD);
+    await screen.findByText(/#7 · Movie night/);
+    const name = document.querySelector('.v2-sug-meta .v2-sug-author-name');
+    expect(name.textContent).toBe(id);
+    expect(name.getAttribute('title')).toMatch(/could not be found/);
+    expect(document.querySelector('.v2-sug-meta .v2-sug-avatar')).toBeNull();
+  });
+
+  it('says "author removed" when the server sends no author', async () => {
+    load([item({ authorId: null, author: null })]);
+    renderAtGuild(<Suggestions />, GUILD);
+    await screen.findByText(/#7 · Movie night/);
+    expect(document.querySelector('.v2-sug-meta').textContent).toMatch(/by author removed/);
+  });
+});
+
 describe('Suggestions form', () => {
   it('lists suggestions with votes, status and author; an anonymous one is marked as hidden from members', async () => {
     renderAtGuild(<Suggestions />, GUILD);
     expect(await screen.findByRole('heading', { name: 'Suggestions' })).toBeTruthy();
     expect(screen.getByText(/#7 · Movie night/)).toBeTruthy();
     expect(screen.getByText('Add a movie night on Fridays')).toBeTruthy();
-    expect(screen.getByText(/👍 3 · 👎 1/)).toBeTruthy();
-    expect(screen.getByText(/by Alice$/)).toBeTruthy();
-    expect(screen.getByText(/by Alice \(hidden from members\)/)).toBeTruthy();
+    expect(screen.getByText('👍 3')).toBeTruthy();
+    expect(screen.getByText('👎 1')).toBeTruthy();
+    const authors = [...document.querySelectorAll('.v2-sug-author')];
+    expect(authors.map((a) => a.querySelector('.v2-sug-author-name').textContent)).toEqual([
+      'Alice',
+      'Alice',
+    ]);
+    expect(authors[0].textContent).not.toMatch(/hidden from members/);
+    expect(authors[1].textContent).toMatch(/\(hidden from members\)$/);
     // the pill says the word once, with its coloured dot (no emoji on top)
     const pills = [...document.querySelectorAll('.v2-status-pill')].map((p) => p.textContent);
     expect(pills).toEqual(['Open', 'Approved']);

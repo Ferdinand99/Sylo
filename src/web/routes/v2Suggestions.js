@@ -8,6 +8,7 @@ import { actingUserId, currentUser } from '../middleware/auth.js';
 import { asyncHandler } from '../lib/asyncHandler.js';
 import { assignableRoles } from '../lib/guildContext.js';
 import { guildTextChannels } from '../lib/discord.js';
+import { nameIn, resolveProfiles } from '../lib/memberProfiles.js';
 import { recordAudit } from '../../db/audit.js';
 import { getGuildModule, setGuildModule } from '../../db/modules.js';
 import { platformActionLimit } from '../middleware/rateLimit.js';
@@ -43,9 +44,9 @@ const fail = (res, message, status = 400) => res.status(status).json({ error: me
  * What the list shows. Staff see who wrote an anonymous suggestion; members do not, and neither does
  * someone with View access (`content: false`).
  */
-function view(row, guild, cfg, { content = true } = {}) {
+function view(row, cfg, people, { content = true } = {}) {
   const hidden = row.anonymous && !content;
-  const member = row.author_id && !hidden ? guild.members?.cache?.get?.(row.author_id) : null;
+  const shownAuthor = row.author_id && !hidden ? row.author_id : null;
   return {
     id: row.id,
     number: row.number,
@@ -57,7 +58,9 @@ function view(row, guild, cfg, { content = true } = {}) {
     down: row.down ?? 0,
     anonymous: row.anonymous,
     authorId: hidden ? null : row.author_id,
-    author: row.author_id && !hidden ? (member?.displayName ?? row.author_id) : null,
+    // The display name (the id only when nobody by that id can be found any more) and the avatar.
+    author: nameIn(people, shownAuthor),
+    authorAvatar: shownAuthor ? (people.get(shownAuthor)?.avatar ?? null) : null,
     decidedBy: row.decided_by,
     decidedAt: row.decided_at,
     createdAt: row.created_at,
@@ -66,6 +69,16 @@ function view(row, guild, cfg, { content = true } = {}) {
     canMoveBack: canMoveBack(row, cfg),
   };
 }
+
+/**
+ * Names and avatars of the authors of `rows` that the caller may see. The member cache alone is not enough:
+ * it only holds members Sylo has seen since it started, so the rest would show as a raw id.
+ */
+const authorsOf = (guild, rows, content = true) =>
+  resolveProfiles(
+    guild,
+    rows.filter((r) => r.author_id && !(r.anonymous && !content)).map((r) => r.author_id)
+  );
 
 /** The filter the list was asked for; anything unknown falls back to everything, newest first. */
 function filterOf(query = {}) {
@@ -84,8 +97,9 @@ const settingsOf = async (guildId) =>
 async function listOf(guild, query, content) {
   const cfg = await settingsOf(guild.id);
   const rows = await listSuggestions(guild.id, { ...filterOf(query), limit: LIST_SHOWN });
+  const people = await authorsOf(guild, rows, content);
   return {
-    suggestions: rows.map((r) => view(r, guild, cfg, { content })),
+    suggestions: rows.map((r) => view(r, cfg, people, { content })),
     outside: cfg.channel ? await countSuggestionsOutside(guild.id, cfg.channel) : 0,
     openCount: await openSuggestionCount(guild.id),
     // Per status, whatever the filter, for the counts on the filter chips.
@@ -166,7 +180,7 @@ router.post(
     });
     const fresh = await getSuggestionByNumber(req.guild.id, row.number);
     return res.json({
-      suggestion: view(fresh, req.guild, await settingsOf(req.guild.id)),
+      suggestion: view(fresh, await settingsOf(req.guild.id), await authorsOf(req.guild, [fresh])),
       moved: result.moved,
       copied: result.copied,
       dm: result.dm,
@@ -220,7 +234,9 @@ router.post(
       detail: `moved back #${row.number}`,
     });
     const fresh = await getSuggestionByNumber(req.guild.id, row.number);
-    return res.json({ suggestion: view(fresh, req.guild, await settingsOf(req.guild.id)) });
+    return res.json({
+      suggestion: view(fresh, await settingsOf(req.guild.id), await authorsOf(req.guild, [fresh])),
+    });
   })
 );
 

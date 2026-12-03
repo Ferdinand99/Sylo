@@ -81,9 +81,44 @@ const withList = (d, { suggestions, outside, openCount, counts }) => ({
   counts: counts ?? d.counts,
 });
 
+/**
+ * Who wrote it: the display name with the avatar. A name equal to the id means the server could not
+ * find the account (deleted), so the id is shown as it is, as a last resort.
+ */
+export function Author({ item }) {
+  const [broken, setBroken] = useState(false);
+  if (!item.author) return <span>author removed</span>;
+  const named = item.author !== item.authorId;
+  return (
+    <span className="v2-sug-author">
+      {item.authorAvatar && !broken ? (
+        <img
+          className="v2-sug-avatar"
+          src={item.authorAvatar}
+          alt=""
+          loading="lazy"
+          referrerPolicy="no-referrer"
+          onError={() => setBroken(true)}
+        />
+      ) : named ? (
+        <span className="v2-sug-avatar is-initial" aria-hidden="true">
+          {Array.from(item.author)[0]?.toUpperCase()}
+        </span>
+      ) : null}
+      <span className="v2-sug-author-name" title={named ? undefined : 'This member could not be found'}>
+        {item.author}
+      </span>
+      {item.anonymous ? <span> (hidden from members)</span> : null}
+    </span>
+  );
+}
+
 function Item({ item, busy, limits, onDecide, onMoveBack, onDelete }) {
   const [action, setAction] = useState(null);
   const [reason, setReason] = useState('');
+  // The whole suggestion (text, reason, status, votes, author, date) opens in place under the row.
+  const [open, setOpen] = useState(false);
+  const detailId = `sug-detail-${item.number}`;
   const actionsRef = useRef(null);
   // Which control opened the reason form: 'approve', 'deny' or 'menu' (the "Set status" button). The buttons
   // are gone while the form is open, so it is the new one of the same kind that gets the focus back.
@@ -124,14 +159,54 @@ function Item({ item, busy, limits, onDecide, onMoveBack, onDelete }) {
             {STATUS_LABEL[item.status] ?? item.status}
           </Badge>
         </h3>
-        <p>{item.text}</p>
-        <p className="v2-field-hint">
-          👍 {item.up} · 👎 {item.down} · <Time value={item.createdAt} />
-          {item.author
-            ? ` · by ${item.author}${item.anonymous ? ' (hidden from members)' : ''}`
-            : ' · author removed'}
+        {open ? null : <p className="v2-sug-text is-clamped">{item.text}</p>}
+        {open ? null : item.reason ? (
+          <p className="v2-field-hint v2-sug-text is-clamped is-reason">Reason: {item.reason}</p>
+        ) : null}
+        <p className="v2-field-hint v2-sug-meta">
+          <span>👍 {item.up}</span>
+          <span>👎 {item.down}</span>
+          <Time value={item.createdAt} />
+          <span>
+            by <Author item={item} />
+          </span>
         </p>
-        {item.reason ? <p className="v2-field-hint">Reason: {item.reason}</p> : null}
+        <button
+          type="button"
+          className="v2-btn-ghost v2-sug-toggle"
+          aria-expanded={open}
+          aria-controls={detailId}
+          aria-label={`${open ? 'Hide details of' : 'Show full text of'} suggestion #${item.number}`}
+          onClick={() => setOpen((v) => !v)}
+        >
+          {open ? 'Hide details' : 'Show full text'}
+        </button>
+        {open ? (
+          <dl className="v2-sug-detail" id={detailId}>
+            <dt>Suggestion</dt>
+            <dd className="v2-sug-full">{item.text}</dd>
+            {item.reason ? (
+              <>
+                <dt>Reason</dt>
+                <dd className="v2-sug-full">{item.reason}</dd>
+              </>
+            ) : null}
+            <dt>Status</dt>
+            <dd>{STATUS_LABEL[item.status] ?? item.status}</dd>
+            <dt>Votes</dt>
+            <dd>
+              👍 {item.up} · 👎 {item.down}
+            </dd>
+            <dt>Author</dt>
+            <dd>
+              <Author item={item} />
+            </dd>
+            <dt>Posted</dt>
+            <dd>
+              <Time value={item.createdAt} />
+            </dd>
+          </dl>
+        ) : null}
         {action ? (
           <form
             className="v2-field-row"
