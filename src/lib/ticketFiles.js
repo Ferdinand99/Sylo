@@ -16,7 +16,7 @@
 // removes files that have no row, but never a row because its file is missing: a volume that is not mounted for a
 // moment must not wipe the metadata.
 import { randomBytes } from 'node:crypto';
-import { mkdir, readFile as fsRead, rename, rm, writeFile, readdir, stat, unlink } from 'node:fs/promises';
+import { mkdir, readFile as fsRead, rename, rm, writeFile, readdir, lstat, unlink } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { config } from '../config.js';
 
@@ -144,7 +144,8 @@ export async function deleteGuildFiles(guildKey) {
  * files of an interrupted write.
  *
  * Only things that look like ours are touched (a slug folder, an `<id>.webp|gif` file, a `.<id>...tmp-` file), and
- * only when older than `minAgeMs`, so an upload in the middle of being stored is safe.
+ * only when older than `minAgeMs`, so an upload in the middle of being stored is safe. Symbolic links, to a folder
+ * or to a file, are skipped, never followed.
  * @param {Iterable<string>} knownIds  every file id that has a row
  * @param {{ minAgeMs?: number }} [opts]
  * @returns {Promise<{ removed: number }>}
@@ -165,6 +166,8 @@ export async function sweepOrphans(knownIds, { minAgeMs = DEFAULT_MIN_AGE_MS } =
     const dir = dirFor(slug);
     let names;
     try {
+      // lstat, not stat: a symbolic link in here is never followed (it would lead the sweep out of the folder).
+      if (!(await lstat(dir)).isDirectory()) continue;
       names = await readdir(dir);
     } catch {
       continue; // not a folder
@@ -174,8 +177,8 @@ export async function sweepOrphans(knownIds, { minAgeMs = DEFAULT_MIN_AGE_MS } =
       const orphan = file ? !known.has(file[1]) : TMP_RE.test(name);
       if (!orphan) continue;
       try {
-        const info = await stat(join(dir, name));
-        if (info.mtimeMs > cutoff) continue;
+        const info = await lstat(join(dir, name));
+        if (!info.isFile() || info.mtimeMs > cutoff) continue;
         await unlink(join(dir, name));
         removed += 1;
       } catch (err) {

@@ -14,7 +14,8 @@
 //
 // The notes, images, saved replies and link tokens that belong to web tickets are in ticketWeb.js. Schema: SQLite
 // migration 89 (the columns and the index swap); on Postgres it is the bootstrap below plus migration 89.
-import { prepare, registerPostgresBootstrap, registerPostgresMigration } from './driver.js';
+import { prepare, registerPostgresBootstrap, registerPostgresMigration, transaction } from './driver.js';
+import { config } from '../config.js';
 // The inbox search looks into the internal notes, so their table has to exist wherever this file is loaded.
 import './ticketWeb.js';
 
@@ -84,13 +85,6 @@ const createStmt = prepare(
 `,
   { returningId: true }
 );
-const createWebStmt = prepare(
-  `
-  INSERT INTO tickets (guild_id, user_id, status, created_at, last_at, source, category_id, category_label, waiting_on)
-  VALUES (@guildId, @userId, 'open', @now, @now, 'web', @categoryId, @categoryLabel, 'staff')
-`,
-  { returningId: true }
-);
 const touchStmt = prepare('UPDATE tickets SET last_at = ? WHERE id = ?');
 const touchStaffStmt = prepare('UPDATE tickets SET last_at = ?, last_staff_at = ? WHERE id = ?');
 const closeStmt = prepare("UPDATE tickets SET status = 'closed', closed_at = ?, closed_by = ? WHERE id = ?");
@@ -150,6 +144,10 @@ export async function openTicketGuildKeys(userId) {
   return (await openGuildsStmt.all(userId)).map((r) => r.guild_id);
 }
 
+/**
+ * A ticket by its bare id, with no check of whose it is. For staff and internal code that has already
+ * checked the ticket against the server in the address. Member-facing code uses getMemberTicket.
+ */
 export async function getTicket(id) {
   return toTicket(await getStmt.get(id));
 }
@@ -227,6 +225,7 @@ export async function listTickets(guildId, status = 'open', limit = 100) {
   return out;
 }
 
+/** The messages of a ticket by its bare id, no ownership check: staff and internal code only (see memberTicketMessages). */
 export async function ticketMessages(ticketId, afterId = 0) {
   const rows = afterId ? await msgsAfterStmt.all(ticketId, afterId) : await msgsStmt.all(ticketId);
   return rows.map((r) => ({ ...toMsg(r), attachments: safeArr(r.attachments) }));
@@ -241,9 +240,30 @@ export async function unreadTicketCount(guildId) {
 
 // --- web tickets and the shared inbox ----------------------------------------------------------------------------
 
+// The last message of a ticket (its first 120 characters and who wrote it), as two columns of the ticket's own row
+// query, so a list is one round trip, not one more per row.
+const PREVIEW_SQL = `
+  (SELECT SUBSTR(content, 1, 120) FROM ticket_messages WHERE ticket_id = t.id ORDER BY created_at DESC, id DESC LIMIT 1) AS preview_content,
+  (SELECT author_kind FROM ticket_messages WHERE ticket_id = t.id ORDER BY created_at DESC, id DESC LIMIT 1) AS preview_kind`;
+
+/** A row from a query with PREVIEW_SQL: the ticket plus preview and previewKind. */
+function withPreview(row, unread) {
+  const { preview_content: content, preview_kind: kind, ...rest } = row;
+  const t = toTicket(rest);
+  return { ...t, preview: content ?? '', previewKind: kind ?? null, unread: unread(t) };
+}
+
 const memberWebStmt = prepare(
-  "SELECT * FROM tickets WHERE guild_id = ? AND user_id = ? AND source = 'web' ORDER BY last_at DESC, id DESC LIMIT ?"
+  `SELECT t.*, ${PREVIEW_SQL} FROM tickets t WHERE t.guild_id = ? AND t.user_id = ? AND t.source = 'web' ORDER BY t.last_at DESC, t.id DESC LIMIT ?`
 );
+const memberTicketStmt = prepare(
+  "SELECT * FROM tickets WHERE id = ? AND guild_id = ? AND user_id = ? AND source = 'web'"
+);
+const memberMsgsStmt = prepare(`
+  SELECT m.* FROM ticket_messages m JOIN tickets t ON t.id = m.ticket_id
+  WHERE t.id = ? AND t.guild_id = ? AND t.user_id = ? AND t.source = 'web' AND m.id > ?
+  ORDER BY m.created_at, m.id
+`);
 const openWebCountStmt = prepare(
   "SELECT COUNT(*) AS n FROM tickets WHERE guild_id = ? AND user_id = ? AND source = 'web' AND status = 'open'"
 );
@@ -263,24 +283,49 @@ const categoryStmt = prepare(
 const reopenStmt = prepare(
   "UPDATE tickets SET status = 'open', closed_at = NULL, closed_by = NULL, waiting_on = 'staff', last_at = ? WHERE id = ? AND source = 'web' AND status = 'closed'"
 );
-const memberSeenStmt = prepare('UPDATE tickets SET member_seen_at = ? WHERE id = ?');
+const memberSeenStmt = prepare(
+  "UPDATE tickets SET member_seen_at = ? WHERE id = ? AND guild_id = ? AND user_id = ? AND source = 'web'"
+);
 
 /**
- * Create an open web ticket. Any number of them may be open for a member; the caller applies the limit
- * (countOpenWeb against the server's maxOpenPerMember). It starts out waiting on staff.
+ * Create an open web ticket, waiting on staff. With `maxOpen` the member's open-ticket limit is part of the same
+ * step: the count and the insert run in one transaction (on Postgres after a lock that is per member and server),
+ * so parallel requests cannot go past it. Without `maxOpen` there is no limit.
  * @param {string} guildId
  * @param {string} userId
- * @param {{ categoryId: string, categoryLabel: string }} category  the category's id and a snapshot of "emoji name"
+ * @param {{ categoryId: string, categoryLabel: string, maxOpen?: number }} o  the category's id and a snapshot of
+ *   "emoji name", and the most open web tickets the member may have
+ * @returns {Promise<object|null>} the ticket row, or null when the member already has `maxOpen` open
  */
-export async function createWebTicket(guildId, userId, { categoryId, categoryLabel }) {
-  const info = await createWebStmt.run({
-    guildId,
-    userId,
-    now: Date.now(),
-    categoryId: String(categoryId ?? ''),
-    categoryLabel: String(categoryLabel ?? ''),
+export async function createWebTicket(guildId, userId, { categoryId, categoryLabel, maxOpen } = {}) {
+  const now = Date.now();
+  const row = await transaction(function* (tx) {
+    // Postgres runs READ COMMITTED: two transactions would both count 2 of 3 and both insert. The lock makes the
+    // second one count only after the first has committed. (SQLite has one connection and runs the body whole.)
+    if (config.databaseUrl) {
+      yield tx.get('SELECT pg_advisory_xact_lock(hashtextextended(?, 0))', `web-ticket:${guildId}:${userId}`);
+    }
+    if (maxOpen != null) {
+      const open = yield tx.get(
+        "SELECT COUNT(*) AS n FROM tickets WHERE guild_id = ? AND user_id = ? AND source = 'web' AND status = 'open'",
+        guildId,
+        userId
+      );
+      if (Number(open.n) >= maxOpen) return null;
+    }
+    const id = yield tx.insertId(
+      `INSERT INTO tickets (guild_id, user_id, status, created_at, last_at, source, category_id, category_label, waiting_on)
+       VALUES (?, ?, 'open', ?, ?, 'web', ?, ?, 'staff')`,
+      guildId,
+      userId,
+      now,
+      now,
+      String(categoryId ?? ''),
+      String(categoryLabel ?? '')
+    );
+    return yield tx.get('SELECT * FROM tickets WHERE id = ?', id);
   });
-  return toTicket(await getStmt.get(Number(info.lastInsertRowid)));
+  return row ? toTicket(row) : null;
 }
 
 /** How many web tickets the member has open in the guild (for the "open tickets per member" limit). */
@@ -295,18 +340,27 @@ export async function countOpenWeb(guildId, userId) {
  */
 export async function memberTickets(guildId, userId, limit = 100) {
   const rows = await memberWebStmt.all(guildId, userId, clampLimit(limit));
-  const out = [];
-  for (const row of rows) {
-    const t = toTicket(row);
-    const p = await lastPreviewStmt.get(t.id);
-    out.push({
-      ...t,
-      preview: p ? p.content.slice(0, 120) : '',
-      previewKind: p?.author_kind ?? null,
-      unread: t.last_staff_at > t.member_seen_at,
-    });
-  }
-  return out;
+  return rows.map((row) => withPreview(row, (t) => t.last_staff_at > t.member_seen_at));
+}
+
+/**
+ * One of the member's own web tickets: it has to be in this server, be this member's and be a web ticket, and
+ * `ticketId` has to be a whole number. Anything else is undefined (the caller answers 404 for all of them).
+ * Member-facing code reads tickets only through this, memberTicketMessages, memberTicketFiles and markMemberSeen.
+ */
+export async function getMemberTicket(guildId, userId, ticketId) {
+  if (!Number.isSafeInteger(ticketId)) return undefined;
+  return toTicket(await memberTicketStmt.get(ticketId, guildId, userId));
+}
+
+/**
+ * The messages of one of the member's own web tickets after `afterId`, oldest first. Notes are a different table and
+ * never come out here. An id that is not the member's own ticket in this server gives an empty list.
+ */
+export async function memberTicketMessages(guildId, userId, ticketId, afterId = 0) {
+  if (!Number.isSafeInteger(ticketId)) return [];
+  const rows = await memberMsgsStmt.all(ticketId, guildId, userId, Number(afterId) || 0);
+  return rows.map((r) => ({ ...toMsg(r), attachments: safeArr(r.attachments) }));
 }
 
 const clampLimit = (n) => Math.min(500, Math.max(1, Math.floor(Number(n)) || 100));
@@ -321,6 +375,15 @@ const STATUS_SQL = {
 
 /** Escape the LIKE wildcards (and the escape character itself) so the search text is taken literally. */
 const escapeLike = (text) => text.replace(/[\\%_]/g, (c) => `\\${c}`);
+
+// Case-insensitive search folds the letters A to Z and nothing else, on both databases, so a search finds the same
+// tickets on SQLite and Postgres. (SQLite's LOWER() is ASCII-only; Postgres's follows the database's locale, which
+// differs from server to server, so there it is spelled out.) Other letters, such as Ø or É, match by exact case.
+const UPPER = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ';
+const LOWER = UPPER.toLowerCase();
+const fold = (column) =>
+  config.databaseUrl ? `translate(${column}, '${UPPER}', '${LOWER}')` : `LOWER(${column})`;
+const foldText = (text) => text.replace(/[A-Z]/g, (c) => c.toLowerCase());
 
 // Built statements by SQL text: the filters make a handful of shapes, each worth preparing only once.
 const inboxStmts = new Map();
@@ -375,10 +438,10 @@ export async function listInbox(
     any.push('t.user_id = ?');
     params.push(text);
     if (searchContent) {
-      const pattern = `%${escapeLike(text.toLowerCase())}%`;
+      const pattern = `%${escapeLike(foldText(text))}%`;
       any.push(
-        "EXISTS (SELECT 1 FROM ticket_messages m WHERE m.ticket_id = t.id AND LOWER(m.content) LIKE ? ESCAPE '\\')",
-        "EXISTS (SELECT 1 FROM ticket_notes n WHERE n.ticket_id = t.id AND LOWER(n.content) LIKE ? ESCAPE '\\')"
+        `EXISTS (SELECT 1 FROM ticket_messages m WHERE m.ticket_id = t.id AND ${fold('m.content')} LIKE ? ESCAPE '\\')`,
+        `EXISTS (SELECT 1 FROM ticket_notes n WHERE n.ticket_id = t.id AND ${fold('n.content')} LIKE ? ESCAPE '\\')`
       );
       params.push(pattern, pattern);
     }
@@ -386,20 +449,9 @@ export async function listInbox(
   }
   params.push(clampLimit(limit));
   const rows = await inboxStmt(
-    `SELECT t.* FROM tickets t WHERE ${where.join(' AND ')} ORDER BY t.last_at DESC, t.id DESC LIMIT ?`
+    `SELECT t.*, ${PREVIEW_SQL} FROM tickets t WHERE ${where.join(' AND ')} ORDER BY t.last_at DESC, t.id DESC LIMIT ?`
   ).all(...params);
-  const out = [];
-  for (const row of rows) {
-    const t = toTicket(row);
-    const p = await lastPreviewStmt.get(t.id);
-    out.push({
-      ...t,
-      preview: p ? p.content.slice(0, 120) : '',
-      previewKind: p?.author_kind ?? null,
-      unread: t.last_at > t.staff_seen_at,
-    });
-  }
-  return out;
+  return rows.map((row) => withPreview(row, (t) => t.last_at > t.staff_seen_at));
 }
 
 /**
@@ -459,9 +511,13 @@ export async function reopenTicket(id) {
   return info.changes > 0;
 }
 
-/** The member has opened the ticket now (clears "New reply"). */
-export async function markMemberSeen(id) {
-  await memberSeenStmt.run(Date.now(), id);
+/**
+ * The member has opened the ticket now (clears "New reply"). Only their own web ticket in this server counts.
+ * @returns {Promise<boolean>} false when it is not that member's web ticket in that server
+ */
+export async function markMemberSeen(guildId, userId, ticketId) {
+  if (!Number.isSafeInteger(ticketId)) return false;
+  return (await memberSeenStmt.run(Date.now(), ticketId, guildId, userId)).changes > 0;
 }
 
 function safeArr(json) {

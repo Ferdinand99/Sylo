@@ -13,7 +13,8 @@
 // Schema: SQLite migration 90; on Postgres the bootstrap below makes them (no separate migration is needed, it is
 // all CREATE ... IF NOT EXISTS).
 import { randomBytes } from 'node:crypto';
-import { prepare, registerPostgresBootstrap } from './driver.js';
+import { prepare, registerPostgresBootstrap, transaction } from './driver.js';
+import { config } from '../config.js';
 
 registerPostgresBootstrap(`
   CREATE TABLE IF NOT EXISTS ticket_notes (
@@ -75,10 +76,13 @@ const toReply = (row) =>
 
 // --- internal notes -------------------------------------------------------------------------------------------
 
+// The note's server comes from the ticket row itself, and the caller's server has to be the same one: a note can
+// never be stored under a different server than its ticket (purge and /mydata find notes through both).
 const addNoteStmt = prepare(
   `
   INSERT INTO ticket_notes (ticket_id, guild_id, author_id, content, created_at)
-  VALUES (@ticketId, @guildId, @authorId, @content, @now)
+  SELECT t.id, t.guild_id, CAST(@authorId AS TEXT), CAST(@content AS TEXT), CAST(@now AS BIGINT)
+  FROM tickets t WHERE t.id = @ticketId AND t.guild_id = @guildId
 `,
   { returningId: true }
 );
@@ -88,10 +92,11 @@ const notesStmt = prepare('SELECT * FROM ticket_notes WHERE ticket_id = ? AND id
 /**
  * Add an internal staff note to a ticket.
  * @param {number} ticketId
- * @param {string} guildId  the ticket's server (a note carries it so a purge finds it)
+ * @param {string} guildId  the server the caller found the ticket in; it has to be the ticket's own server
  * @param {string} authorId  the staff member's platform user id
  * @param {string} content
- * @returns {Promise<{ id: number, ticket_id: number, guild_id: string, author_id: string, content: string, created_at: number }>}
+ * @returns {Promise<{ id: number, ticket_id: number, guild_id: string, author_id: string, content: string, created_at: number } | null>}
+ *   null when there is no such ticket in that server
  */
 export async function addNote(ticketId, guildId, authorId, content) {
   const info = await addNoteStmt.run({
@@ -101,6 +106,7 @@ export async function addNote(ticketId, guildId, authorId, content) {
     content: String(content),
     now: Date.now(),
   });
+  if (!info.changes) return null;
   return toNote(await getNoteStmt.get(Number(info.lastInsertRowid)));
 }
 
@@ -111,12 +117,22 @@ export async function notesFor(ticketId, afterId = 0) {
 
 // --- images ---------------------------------------------------------------------------------------------------
 
+// Like the notes: the server is taken from the ticket row, and has to match the caller's.
 const addFileStmt = prepare(`
   INSERT INTO ticket_files (id, ticket_id, message_id, guild_id, uploader_id, uploader_kind, mime, bytes, width, height, created_at)
-  VALUES (@id, @ticketId, @messageId, @guildId, @uploaderId, @uploaderKind, @mime, @bytes, @width, @height, @now)
+  SELECT CAST(@id AS TEXT), t.id, CAST(@messageId AS INTEGER), t.guild_id, CAST(@uploaderId AS TEXT), CAST(@uploaderKind AS TEXT),
+         CAST(@mime AS TEXT), CAST(@bytes AS INTEGER), CAST(@width AS INTEGER), CAST(@height AS INTEGER), CAST(@now AS BIGINT)
+  FROM tickets t WHERE t.id = @ticketId AND t.guild_id = @guildId
 `);
-const getFileStmt = prepare('SELECT * FROM ticket_files WHERE id = ?');
-const filesForStmt = prepare('SELECT * FROM ticket_files WHERE ticket_id = ? ORDER BY created_at, id');
+const getFileStmt = prepare('SELECT * FROM ticket_files WHERE id = ? AND ticket_id = ? AND guild_id = ?');
+const filesForStmt = prepare(
+  'SELECT * FROM ticket_files WHERE ticket_id = ? AND guild_id = ? ORDER BY created_at, id'
+);
+const memberFilesStmt = prepare(`
+  SELECT f.* FROM ticket_files f JOIN tickets t ON t.id = f.ticket_id
+  WHERE t.id = ? AND t.guild_id = ? AND t.user_id = ? AND t.source = 'web' AND f.guild_id = t.guild_id
+  ORDER BY f.created_at, f.id
+`);
 const allFileIdsStmt = prepare('SELECT id FROM ticket_files');
 const memberFileIdsStmt = prepare(`
   SELECT id FROM ticket_files
@@ -124,15 +140,18 @@ const memberFileIdsStmt = prepare(`
 `);
 
 /**
- * Record an image that has been (or is about to be) written to disk (lib/ticketFiles.js putFile).
+ * Record an image that has been (or is about to be) written to disk (lib/ticketFiles.js putFile). The row takes its
+ * server from the ticket, and `guildId` has to be that server.
  * @param {{ id: string, ticketId: number, messageId?: number, guildId: string, uploaderId: string, uploaderKind: 'user'|'staff', mime: 'image/webp'|'image/gif', bytes: number, width: number, height: number }} f
+ * @returns {Promise<object|null>} the row, or null when there is no such ticket in that server (the caller then
+ *   deletes the file it wrote)
  */
 export async function addFileRow(f) {
   if (!FILE_ID_RE.test(String(f.id))) throw new TypeError('addFileRow: not a file id');
   if (!UPLOADER_KINDS.has(f.uploaderKind))
     throw new TypeError('addFileRow: uploader kind must be user or staff');
   if (!FILE_MIMES.has(f.mime)) throw new TypeError('addFileRow: mime must be image/webp or image/gif');
-  await addFileStmt.run({
+  const info = await addFileStmt.run({
     id: f.id,
     ticketId: f.ticketId,
     messageId: f.messageId ?? 0,
@@ -145,18 +164,30 @@ export async function addFileRow(f) {
     height: Math.floor(f.height),
     now: Date.now(),
   });
-  return toFile(await getFileStmt.get(f.id));
+  if (!info.changes) return null;
+  return toFile(await getFileStmt.get(f.id, f.ticketId, f.guildId));
 }
 
-/** One image's row, or undefined (also for anything that is not a file id: that is never looked up). */
-export async function getFile(id) {
-  if (!FILE_ID_RE.test(String(id))) return undefined;
-  return toFile(await getFileStmt.get(id));
+/**
+ * One image's row, looked up by server, ticket and file id together: a file id from another ticket or another
+ * server is undefined, whoever asks. (There is no lookup by file id alone.) Staff routes pass the server in the
+ * address and the ticket they have checked; member routes pass the member's own ticket from getMemberTicket.
+ */
+export async function getTicketFile(guildId, ticketId, fileId) {
+  if (!FILE_ID_RE.test(String(fileId)) || !Number.isSafeInteger(ticketId)) return undefined;
+  return toFile(await getFileStmt.get(fileId, ticketId, guildId));
 }
 
-/** The images of a ticket, oldest first. */
-export async function filesFor(ticketId) {
-  return (await filesForStmt.all(ticketId)).map(toFile);
+/** The images of a ticket in a server, oldest first. Staff and internal code; members use memberTicketFiles. */
+export async function filesFor(ticketId, guildId) {
+  if (typeof guildId !== 'string') throw new TypeError('filesFor: the server is required');
+  return (await filesForStmt.all(ticketId, guildId)).map(toFile);
+}
+
+/** The images of one of the member's own web tickets (empty for any other ticket). */
+export async function memberTicketFiles(guildId, userId, ticketId) {
+  if (!Number.isSafeInteger(ticketId)) return [];
+  return (await memberFilesStmt.all(ticketId, guildId, userId)).map(toFile);
 }
 
 const CHUNK = 500;
@@ -209,16 +240,6 @@ export async function deleteOrphanRows() {
 
 // --- saved replies --------------------------------------------------------------------------------------------
 
-// One statement checks the limit and inserts, so two staff saving at once cannot both slip under it.
-const addReplyStmt = prepare(
-  `
-  INSERT INTO ticket_saved_replies (guild_id, title, body, created_by, created_at, updated_at)
-  SELECT CAST(@guildId AS TEXT), CAST(@title AS TEXT), CAST(@body AS TEXT), CAST(@createdBy AS TEXT),
-         CAST(@now AS BIGINT), CAST(@now AS BIGINT)
-  WHERE (SELECT COUNT(*) FROM ticket_saved_replies WHERE guild_id = @guildId) < @max
-`,
-  { returningId: true }
-);
 const repliesStmt = prepare('SELECT * FROM ticket_saved_replies WHERE guild_id = ? ORDER BY id');
 const replyStmt = prepare('SELECT * FROM ticket_saved_replies WHERE guild_id = ? AND id = ?');
 const updateReplyStmt = prepare(
@@ -237,21 +258,34 @@ export async function getSavedReply(guildId, id) {
 }
 
 /**
+ * Save a reply, unless the server already has MAX_SAVED_REPLIES. The count and the insert run in one transaction (on
+ * Postgres after a lock per server), so parallel saves cannot go past the limit.
  * @param {string} guildId
  * @param {{ title: string, body: string, createdBy: string }} r
  * @returns {Promise<{ ok: true, reply: object } | { ok: false, error: 'limit' }>}
  */
 export async function createSavedReply(guildId, { title, body, createdBy }) {
-  const info = await addReplyStmt.run({
-    guildId,
-    title: String(title),
-    body: String(body),
-    createdBy: String(createdBy ?? ''),
-    now: Date.now(),
-    max: MAX_SAVED_REPLIES,
+  const now = Date.now();
+  const id = await transaction(function* (tx) {
+    // READ COMMITTED: without the lock two transactions would both count 49 and both insert.
+    if (config.databaseUrl) {
+      yield tx.get('SELECT pg_advisory_xact_lock(hashtextextended(?, 0))', `ticket-replies:${guildId}`);
+    }
+    const have = yield tx.get('SELECT COUNT(*) AS n FROM ticket_saved_replies WHERE guild_id = ?', guildId);
+    if (Number(have.n) >= MAX_SAVED_REPLIES) return null;
+    return yield tx.insertId(
+      `INSERT INTO ticket_saved_replies (guild_id, title, body, created_by, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?)`,
+      guildId,
+      String(title),
+      String(body),
+      String(createdBy ?? ''),
+      now,
+      now
+    );
   });
-  if (!info.changes) return { ok: false, error: 'limit' };
-  return { ok: true, reply: await getSavedReply(guildId, Number(info.lastInsertRowid)) };
+  if (id == null) return { ok: false, error: 'limit' };
+  return { ok: true, reply: await getSavedReply(guildId, id) };
 }
 
 /** @returns {Promise<boolean>} false when the server has no such saved reply */

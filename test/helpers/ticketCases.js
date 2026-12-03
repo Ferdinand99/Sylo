@@ -6,6 +6,10 @@
 // Not a test file itself (it sits in helpers/), and it imports nothing from src/: the caller imports
 // the modules after its own DB setup (tmpDb.js / isolateSqlite.js) and hands them in.
 import assert from 'node:assert/strict';
+import { randomBytes } from 'node:crypto';
+
+/** A fresh file id, so cases never collide on the one primary key in a shared database. */
+const newFileId = () => randomBytes(16).toString('hex');
 
 /** Ticket numbers of a list, for readable assertions. */
 const ids = (rows) => rows.map((t) => t.id);
@@ -114,7 +118,7 @@ export function ticketCases(prefix, only) {
       assert.equal(list[0].previewKind, 'staff');
       assert.equal(list[0].unread, true, 'staff replied and the member has not opened it');
       assert.equal(list[1].unread, false);
-      await tk.markMemberSeen(a.id);
+      await tk.markMemberSeen(G, 'u1', a.id);
       assert.equal((await tk.memberTickets(G, 'u1'))[0].unread, false);
       assert.deepEqual(await tk.memberTickets(G, 'nobody'), []);
     }
@@ -202,7 +206,7 @@ export function ticketCases(prefix, only) {
     assert.equal(reopened.waiting_on, 'staff');
 
     assert.equal((await tk.getTicket(web.id)).member_seen_at, 0);
-    await tk.markMemberSeen(web.id);
+    await tk.markMemberSeen(G, 'u1', web.id);
     assert.ok((await tk.getTicket(web.id)).member_seen_at > 0);
   });
 
@@ -331,6 +335,112 @@ export function ticketCases(prefix, only) {
     assert.deepEqual(await tk.inboxCounts(`${G}-none`, 'nova'), { mine: 0, unassigned: 0, all: 0 });
   });
 
+  add('a #id or number search never finds a ticket of another server', async ({ tk }, G) => {
+    const mine = await tk.createWebTicket(G, 'u1', { categoryId: 'c', categoryLabel: 'C' });
+    const theirs = await tk.createWebTicket(`${G}-other`, 'u1', { categoryId: 'c', categoryLabel: 'C' });
+    await tk.addTicketMessage(theirs.id, { authorId: 'u1', authorKind: 'user', content: 'secret text' });
+    for (const q of [`#${theirs.id}`, String(theirs.id), 'u1-never', 'secret']) {
+      const found = await tk.listInbox(G, { view: 'all', me: 'x', q, searchContent: true }).then(ids);
+      assert.equal(found.includes(theirs.id), false, q);
+    }
+    assert.deepEqual(await tk.listInbox(G, { view: 'all', me: 'x', q: `#${mine.id}` }).then(ids), [mine.id]);
+    assert.deepEqual(
+      await tk.listInbox(G, { view: 'all', me: 'x', q: 'u1' }).then(ids),
+      [mine.id],
+      'by member id, in this server'
+    );
+  });
+
+  add('the case-insensitive search folds A to Z only, the same on both databases', async ({ tk }, G) => {
+    const t = await tk.createWebTicket(G, 'u1', { categoryId: 'c', categoryLabel: 'C' });
+    await tk.addTicketMessage(t.id, {
+      authorId: 'u1',
+      authorKind: 'user',
+      content: 'Ørn and FOX and Éclair',
+    });
+    const find = (q) => tk.listInbox(G, { view: 'all', me: 'x', q, searchContent: true }).then(ids);
+    assert.deepEqual(await find('fox'), [t.id]);
+    assert.deepEqual(await find('FoX'), [t.id]);
+    assert.deepEqual(await find('Ørn'), [t.id], 'a letter outside A to Z matches by exact case');
+    assert.deepEqual(await find('ørn'), [], 'and not by folding it');
+    assert.deepEqual(await find('éclair'), []);
+    assert.deepEqual(await find('Éclair'), [t.id]);
+  });
+
+  add(
+    'createWebTicket with maxOpen is atomic: parallel creates never go past the limit',
+    async ({ tk }, G) => {
+      const make = () => tk.createWebTicket(G, 'u1', { categoryId: 'c', categoryLabel: 'C', maxOpen: 3 });
+      const results = await Promise.all(Array.from({ length: 12 }, make));
+      assert.equal(results.filter(Boolean).length, 3, 'exactly three got a ticket');
+      assert.equal(results.filter((r) => r === null).length, 9);
+      assert.equal(await tk.countOpenWeb(G, 'u1'), 3);
+      // Another member and another server have their own three; a closed ticket frees a place.
+      assert.ok(await tk.createWebTicket(G, 'u2', { categoryId: 'c', categoryLabel: 'C', maxOpen: 3 }));
+      assert.ok(
+        await tk.createWebTicket(`${G}-b`, 'u1', { categoryId: 'c', categoryLabel: 'C', maxOpen: 3 })
+      );
+      assert.equal(
+        await tk.createWebTicket(G, 'u1', { categoryId: 'c', categoryLabel: 'C', maxOpen: 3 }),
+        null
+      );
+      await tk.closeTicket(results.find(Boolean).id, 'mod');
+      assert.ok(await tk.createWebTicket(G, 'u1', { categoryId: 'c', categoryLabel: 'C', maxOpen: 3 }));
+      // A DM ticket does not count.
+      await tk.createTicket(G, 'u3');
+      assert.ok(await tk.createWebTicket(G, 'u3', { categoryId: 'c', categoryLabel: 'C', maxOpen: 1 }));
+      // Without a limit, no limit.
+      for (let i = 0; i < 5; i += 1)
+        assert.ok(await tk.createWebTicket(G, 'u4', { categoryId: 'c', categoryLabel: 'C' }));
+    }
+  );
+
+  add('member reads are scoped to server, member and web tickets', async ({ tk }, G) => {
+    const mine = await tk.createWebTicket(G, 'u1', { categoryId: 'c', categoryLabel: 'C' });
+    const m1 = await tk.addTicketMessage(mine.id, { authorId: 'u1', authorKind: 'user', content: 'one' });
+    await tk.addTicketMessage(mine.id, { authorId: 'staff', authorKind: 'staff', content: 'two' });
+    const other = await tk.createWebTicket(G, 'u2', { categoryId: 'c', categoryLabel: 'C' });
+    await tk.addTicketMessage(other.id, { authorId: 'u2', authorKind: 'user', content: 'not yours' });
+    const elsewhere = await tk.createWebTicket(`${G}-other`, 'u1', { categoryId: 'c', categoryLabel: 'C' });
+    const dm = await tk.createTicket(G, 'u1');
+    await tk.addTicketMessage(dm.id, { authorId: 'u1', authorKind: 'user', content: 'dm text' });
+
+    assert.equal((await tk.getMemberTicket(G, 'u1', mine.id)).id, mine.id);
+    for (const [g, u, id, why] of [
+      [G, 'u2', mine.id, "another member's ticket"],
+      [G, 'u1', other.id, "another member's ticket, asked as u1"],
+      [`${G}-other`, 'u1', mine.id, 'right member, other server'],
+      [G, 'u1', elsewhere.id, 'a ticket of another server, with this server\u2019s link'],
+      [G, 'u1', dm.id, 'a DM ticket'],
+      [G, 'u1', 999_999_999, 'no such ticket'],
+      [G, 'u1', String(mine.id), 'an id that is not a number'],
+      [G, 'u1', NaN, 'NaN'],
+      [G, 'u1', 1.5, 'a fraction'],
+      [G, 'u1', undefined, 'nothing'],
+    ]) {
+      assert.equal(await tk.getMemberTicket(g, u, id), undefined, why);
+      assert.deepEqual(await tk.memberTicketMessages(g, u, id), [], why);
+      assert.equal(await tk.markMemberSeen(g, u, id), false, why);
+    }
+    assert.equal(
+      (await tk.getTicket(other.id)).member_seen_at,
+      0,
+      'a refused markMemberSeen changed nothing'
+    );
+
+    const msgs = await tk.memberTicketMessages(G, 'u1', mine.id);
+    assert.deepEqual(
+      msgs.map((m) => m.content),
+      ['one', 'two']
+    );
+    assert.deepEqual(
+      (await tk.memberTicketMessages(G, 'u1', mine.id, m1.id)).map((m) => m.content),
+      ['two']
+    );
+    assert.equal(await tk.markMemberSeen(G, 'u1', mine.id), true);
+    assert.ok((await tk.getMemberTicket(G, 'u1', mine.id)).member_seen_at > 0);
+  });
+
   // ---- ticketWeb.js ----
   group = 'web';
 
@@ -409,16 +519,20 @@ export function ticketCases(prefix, only) {
       height: 1,
     });
 
-    const got = await tw.getFile(idA);
+    const got = await tw.getTicketFile(G, t1.id, idA);
     assert.equal(got.ticket_id, t1.id);
     assert.equal(got.guild_id, G);
     assert.equal(got.bytes, 1234);
     assert.equal(got.width, 800);
-    assert.equal(await tw.getFile('f'.repeat(32)), undefined);
-    assert.equal(await tw.getFile('../etc/passwd'), undefined, 'a wrong-shaped id is just not found');
+    assert.equal(await tw.getTicketFile(G, t1.id, 'f'.repeat(32)), undefined);
+    assert.equal(
+      await tw.getTicketFile(G, t1.id, '../etc/passwd'),
+      undefined,
+      'a wrong-shaped id is just not found'
+    );
 
-    assert.deepEqual((await tw.filesFor(t1.id)).map((f) => f.id).sort(), [idA, idB].sort());
-    assert.deepEqual(await tw.filesFor(t2.id), []);
+    assert.deepEqual((await tw.filesFor(t1.id, G)).map((f) => f.id).sort(), [idA, idB].sort());
+    assert.deepEqual(await tw.filesFor(t2.id, G), []);
     assert.deepEqual((await tw.fileIdsForTickets([t1.id, t2.id, t3.id])).sort(), [idA, idB, idC].sort());
     assert.deepEqual(await tw.fileIdsForTickets([t2.id]), []);
     assert.deepEqual(await tw.fileIdsForTickets([]), []);
@@ -443,7 +557,7 @@ export function ticketCases(prefix, only) {
     await assert.rejects(() => tw.addFileRow({ ...ok, id: 'xyz' }), /file id/);
     await assert.rejects(() => tw.addFileRow({ ...ok, uploaderKind: 'bot' }), /uploader/);
     await assert.rejects(() => tw.addFileRow({ ...ok, mime: 'text/html' }), /mime/);
-    assert.deepEqual(await tw.filesFor(t.id), []);
+    assert.deepEqual(await tw.filesFor(t.id, G), []);
   });
 
   add('saved replies: CRUD per server, at most 50', async ({ tw }, G) => {
@@ -551,6 +665,120 @@ export function ticketCases(prefix, only) {
       assert.equal(await tw.guildForToken(bad), null, JSON.stringify(bad));
     }
     assert.equal(await tw.guildForToken('0'.repeat(32)), null, 'right shape, unknown token');
+  });
+
+  add(
+    'a note or an image row is stored under its ticket\u2019s server, and only if the ticket is there',
+    async ({ tk, tw }, G) => {
+      const t = await tk.createWebTicket(G, 'u1', { categoryId: 'c', categoryLabel: 'C' });
+      const note = await tw.addNote(t.id, G, 'nova', 'fine');
+      assert.equal(note.guild_id, G);
+      assert.equal(await tw.addNote(t.id, `${G}-other`, 'nova', 'wrong server'), null);
+      assert.equal(await tw.addNote(999_999_999, G, 'nova', 'no ticket'), null);
+      assert.deepEqual(
+        (await tw.notesFor(t.id)).map((n) => n.content),
+        ['fine']
+      );
+      const file = (id, guildId, ticketId) => ({
+        id,
+        ticketId,
+        messageId: 0,
+        guildId,
+        uploaderId: 'u1',
+        uploaderKind: 'user',
+        mime: 'image/webp',
+        bytes: 1,
+        width: 1,
+        height: 1,
+      });
+      const fileA = newFileId();
+      const ok = await tw.addFileRow(file(fileA, G, t.id));
+      assert.equal(ok.guild_id, G);
+      assert.equal(await tw.addFileRow(file(newFileId(), `${G}-other`, t.id)), null);
+      assert.equal(await tw.addFileRow(file(newFileId(), G, 999_999_999)), null);
+      assert.deepEqual(
+        (await tw.filesFor(t.id, G)).map((f) => f.id),
+        [fileA]
+      );
+    }
+  );
+
+  add(
+    'an image is only reachable with its own server and ticket (and, for a member, their own ticket)',
+    async ({ tk, tw }, G) => {
+      const mine = await tk.createWebTicket(G, 'u1', { categoryId: 'c', categoryLabel: 'C' });
+      const other = await tk.createWebTicket(G, 'u2', { categoryId: 'c', categoryLabel: 'C' });
+      const elsewhere = await tk.createWebTicket(`${G}-other`, 'u1', { categoryId: 'c', categoryLabel: 'C' });
+      const dm = await tk.createTicket(G, 'u1');
+      const make = (id, t) =>
+        tw.addFileRow({
+          id,
+          ticketId: t.id,
+          messageId: 0,
+          guildId: t.guild_id,
+          uploaderId: 'u1',
+          uploaderKind: 'user',
+          mime: 'image/webp',
+          bytes: 1,
+          width: 1,
+          height: 1,
+        });
+      const mineId = newFileId();
+      const otherId = newFileId();
+      const elsewhereId = newFileId();
+      await make(mineId, mine);
+      await make(otherId, other);
+      await make(elsewhereId, elsewhere);
+
+      assert.equal((await tw.getTicketFile(G, mine.id, mineId)).id, mineId);
+      assert.equal(
+        await tw.getTicketFile(G, mine.id, otherId),
+        undefined,
+        "a file id of someone else's ticket"
+      );
+      assert.equal(await tw.getTicketFile(G, other.id, mineId), undefined, 'a file id with the wrong ticket');
+      assert.equal(
+        await tw.getTicketFile(G, elsewhere.id, elsewhereId),
+        undefined,
+        'right ticket, wrong server'
+      );
+      assert.equal(
+        await tw.getTicketFile(`${G}-other`, mine.id, mineId),
+        undefined,
+        'right file, other server'
+      );
+      assert.equal(await tw.getTicketFile(G, '1', mineId), undefined);
+      assert.equal(await tw.getTicketFile(G, mine.id, '../1'), undefined);
+      assert.equal(tw.getFile, undefined, 'there is no lookup by file id alone');
+
+      assert.deepEqual(
+        (await tw.memberTicketFiles(G, 'u1', mine.id)).map((f) => f.id),
+        [mineId]
+      );
+      for (const [g, u, id] of [
+        [G, 'u2', mine.id],
+        [G, 'u1', other.id],
+        [G, 'u1', elsewhere.id],
+        [`${G}-other`, 'u1', mine.id],
+        [G, 'u1', dm.id],
+        [G, 'u1', 'x'],
+      ]) {
+        assert.deepEqual(await tw.memberTicketFiles(g, u, id), [], `${g} ${u} ${id}`);
+      }
+      await assert.rejects(() => tw.filesFor(mine.id), /server is required/);
+      assert.deepEqual(await tw.filesFor(mine.id, `${G}-other`), []);
+    }
+  );
+
+  add('saved replies stop at exactly the limit when created in parallel', async ({ tw }, G) => {
+    const results = await Promise.all(
+      Array.from({ length: tw.MAX_SAVED_REPLIES + 15 }, (_, i) =>
+        tw.createSavedReply(G, { title: `t${i}`, body: 'b', createdBy: 'nova' })
+      )
+    );
+    assert.equal(results.filter((r) => r.ok).length, tw.MAX_SAVED_REPLIES);
+    assert.equal(results.filter((r) => !r.ok).length, 15);
+    assert.equal((await tw.listSavedReplies(G)).length, tw.MAX_SAVED_REPLIES);
   });
 
   return cases;

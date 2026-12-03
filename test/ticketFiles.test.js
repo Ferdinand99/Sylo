@@ -2,7 +2,16 @@
 import './helpers/tmpDb.js';
 import test, { beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, existsSync, readdirSync, writeFileSync, mkdirSync, utimesSync } from 'node:fs';
+import {
+  mkdtempSync,
+  rmSync,
+  existsSync,
+  readdirSync,
+  writeFileSync,
+  mkdirSync,
+  utimesSync,
+  symlinkSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
@@ -168,4 +177,30 @@ test('sweepOrphans also clears stale temporary files from an interrupted upload'
 test('sweepOrphans on a folder that does not exist yet is fine', async () => {
   rmSync(root, { recursive: true, force: true });
   assert.deepEqual(await sweepOrphans([]), { removed: 0 });
+});
+
+test('sweepOrphans never follows a symbolic link, to a folder or to a file', async (t) => {
+  const outside = mkdtempSync(join(tmpdir(), 'sylo-ticket-outside-'));
+  t.after(() => rmSync(outside, { recursive: true, force: true }));
+  const old = new Date(Date.now() - 3 * 3_600_000);
+  // A file outside the store with a name the sweep would remove, reached through a linked server folder.
+  const victim = join(outside, `${id('a')}.webp`);
+  writeFileSync(victim, 'keep');
+  utimesSync(victim, old, old);
+  // And a linked file inside a real server folder.
+  mkdirSync(join(root, F.replace(':', '-')));
+  const victim2 = join(outside, 'target.webp');
+  writeFileSync(victim2, 'keep too');
+  utimesSync(victim2, old, old);
+  try {
+    symlinkSync(outside, join(root, G), 'dir');
+    symlinkSync(victim2, join(root, F.replace(':', '-'), `${id('b')}.webp`), 'file');
+  } catch (err) {
+    t.skip(`cannot make symbolic links here: ${err.code}`);
+    return;
+  }
+  const r = await sweepOrphans([], { minAgeMs: 0 });
+  assert.equal(r.removed, 0);
+  assert.ok(existsSync(victim), 'the file behind the linked folder is untouched');
+  assert.ok(existsSync(victim2), 'the file behind the linked file is untouched');
 });
