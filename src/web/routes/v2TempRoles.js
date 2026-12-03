@@ -63,17 +63,24 @@ async function listOf(guild, query = {}) {
   const found = (await listTempRoles(guild.id, { limit: 2000 })).filter(
     (r) => !roleId || r.role_id === roleId
   );
-  const people = await resolveProfiles(
-    guild,
-    found.flatMap((r) => [r.user_id, r.added_by])
-  );
-  const all = found.map((r) => view(r, guild, people));
-  const rows = q
-    ? all.filter((r) =>
-        [r.member, r.userId, r.role, r.reason].some((v) => String(v).toLowerCase().includes(q))
-      )
-    : all;
-  return { total: await tempRoleCount(guild.id), matching: rows.length, rows: rows.slice(0, LIST_SHOWN) };
+  const idsOf = (list) => list.flatMap((r) => [r.user_id, r.added_by]);
+  // The text filter looks at the names already in the member cache (and at the id, the role and the reason): a
+  // name is looked up on the platform only for the rows that are shown, after the filter and the cut, so the
+  // lookup budget is not spent on rows nobody sees. A member who is not cached is found by their id.
+  const cachedNames = await resolveProfiles(guild, idsOf(found), { maxFetch: 0 });
+  const matching = q
+    ? found.filter((r) => {
+        const v = view(r, guild, cachedNames);
+        return [v.member, v.userId, v.role, v.reason].some((x) => String(x).toLowerCase().includes(q));
+      })
+    : found;
+  const shown = matching.slice(0, LIST_SHOWN);
+  const people = await resolveProfiles(guild, idsOf(shown));
+  return {
+    total: await tempRoleCount(guild.id),
+    matching: matching.length,
+    rows: shown.map((r) => view(r, guild, people)),
+  };
 }
 
 const settingsOf = async (guildId) =>

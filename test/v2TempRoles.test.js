@@ -281,3 +281,39 @@ test('a member missing from the cache gets a name; one who left gets the account
     app.client.users.fetch = realUsers;
   }
 });
+
+test('search: an id finds a member who is not cached; the lookup budget goes to the rows that are shown', async () => {
+  const ids = Array.from({ length: 60 }, (_, i) => `1000000000000001${String(i).padStart(2, '0')}`);
+  const realMembers = app.guild.members.fetch;
+  const calls = [];
+  app.guild.client = app.client; // the fake guild lacks the back-reference a real one has
+  app.guild.members.fetch = async (id) => {
+    calls.push(id);
+    throw Object.assign(new Error('Unknown Member'), { code: 10007 });
+  };
+  try {
+    for (const userId of ids) {
+      await putTempRole({
+        guildId: GID,
+        userId,
+        roleId: ROLE.admin,
+        expiresAt: Date.now() + 9000,
+        addedBy: null,
+      });
+    }
+    const list = async (query) => (await json(await api.get(`/modules/temp-roles/list${query}`))).list;
+    const byId = await list(`?q=${ids[45]}`);
+    assert.deepEqual(
+      byId.rows.map((r) => r.userId),
+      [ids[45]],
+      'found by id although nobody has resolved that member'
+    );
+    assert.deepEqual(calls, [ids[45]], 'only the one shown row was looked up, not all 60 rows');
+    calls.length = 0;
+    const all = await list('');
+    assert.ok(all.matching >= 60);
+    assert.ok(calls.length <= 40, `at most 40 platform lookups for one answer, got ${calls.length}`);
+  } finally {
+    app.guild.members.fetch = realMembers;
+  }
+});

@@ -151,27 +151,59 @@ test('sales counts and revenue show on the item, and refunds take them back', as
   assert.deepEqual([item.sold, item.left, item.purchases, item.revenue], [2, 8, 2, 80]);
 });
 
-test('the member and the staff on an inventory row have names even when the member cache does not hold them', async () => {
+test('names on inventory rows: one lookup per person for the whole answer, member, fulfilledBy and inServer', async () => {
   const id = (await json(await add({ name: 'Legend', type: 'custom', price: 300 }))).id;
   await api.post(`/modules/economy/members/${U}/inventory/grant`, { itemId: id });
+  // two more copies of the row, straight in the table (a grant through the route counts against the post limit)
+  const cols = db
+    .prepare('PRAGMA table_info(economy_inventory)')
+    .all()
+    .map((c) => c.name)
+    .filter((n) => n !== 'id')
+    .join(', ');
+  for (let i = 0; i < 2; i++) {
+    db.prepare(
+      `INSERT INTO economy_inventory (${cols}) SELECT ${cols} FROM economy_inventory WHERE guild_id = ? LIMIT 1`
+    ).run(GID);
+  }
+  db.prepare('UPDATE economy_inventory SET fulfilled_by = ? WHERE guild_id = ?').run(V, GID);
   const real = app.guild.members.fetch;
   const realUsers = app.client.users.fetch;
+  const cachedU = app.guild.members.cache.get(U);
+  const cachedV = app.guild.members.cache.get(V);
+  const calls = [];
   app.guild.client = app.client; // the fake guild lacks the back-reference a real one has
   app.guild.members.cache.delete(U); // not seen since the last restart
+  app.guild.members.cache.delete(V); // and V has left the server
   app.guild.members.fetch = async (uid) => {
-    if (uid === U) return { id: uid, displayName: 'Fetched Una', user: { username: 'una' } };
-    throw new Error('Unknown Member');
+    calls.push(`member:${uid}`);
+    if (uid !== U) throw Object.assign(new Error('Unknown Member'), { code: 10007 });
+    const member = { id: uid, displayName: 'Fetched Una', user: { username: 'una' } };
+    app.guild.members.cache.set(uid, member); // a real fetch fills the cache
+    return member;
   };
-  app.client.users.fetch = async () => {
-    throw new Error('Unknown User');
+  app.client.users.fetch = async (uid) => {
+    calls.push(`user:${uid}`);
+    if (uid === V) return { id: uid, globalName: 'Left Vic', username: 'vic' };
+    throw Object.assign(new Error('Unknown User'), { code: 10013 });
   };
   try {
-    const row = (await json(await api.get(`/modules/economy/members/${U}/inventory`))).inventory[0];
-    assert.equal(row.member.name, 'Fetched Una');
-    assert.equal(row.member.id, U);
+    const rows = (await json(await api.get(`/modules/economy/members/${U}/inventory`))).inventory;
+    assert.equal(rows.length, 3);
+    for (const row of rows) {
+      assert.deepEqual(row.member, { id: U, name: 'Fetched Una', inServer: true });
+      assert.deepEqual(row.fulfilledBy, { id: V, name: 'Left Vic', inServer: false });
+    }
+    assert.deepEqual(
+      [...calls].sort(),
+      [`member:${U}`, `member:${V}`, `user:${V}`].sort(),
+      'three rows, two people: each asked for once'
+    );
   } finally {
     app.guild.members.fetch = real;
     app.client.users.fetch = realUsers;
+    app.guild.members.cache.set(U, cachedU);
+    app.guild.members.cache.set(V, cachedV);
   }
 });
 

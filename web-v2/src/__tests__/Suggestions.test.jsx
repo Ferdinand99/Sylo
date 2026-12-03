@@ -112,12 +112,18 @@ describe('reading a whole suggestion', () => {
     renderAtGuild(<Suggestions />, GUILD);
     const toggle = await screen.findByRole('button', { name: 'Show full text of suggestion #7' });
     expect(toggle.getAttribute('aria-expanded')).toBe('false');
+    // nothing to control while it is closed (the detail list does not exist then)
+    expect(toggle.hasAttribute('aria-controls')).toBe(false);
+    expect(document.querySelector('.v2-sug-meta')).toBeTruthy();
     expect(document.querySelector('.v2-sug-detail')).toBeNull();
     expect(document.querySelector('.v2-sug-text.is-clamped')).toBeTruthy();
 
     fireEvent.click(toggle);
     const hide = screen.getByRole('button', { name: 'Hide details of suggestion #7' });
     expect(hide.getAttribute('aria-expanded')).toBe('true');
+    // votes, author and date are in the detail list, so the meta line is not repeated above it
+    expect(document.querySelector('.v2-sug-meta')).toBeNull();
+    expect(document.querySelectorAll('.v2-sug-author')).toHaveLength(1);
     const detail = document.getElementById(hide.getAttribute('aria-controls'));
     expect(detail).toBeTruthy();
     const full = detail.querySelectorAll('.v2-sug-full');
@@ -148,6 +154,42 @@ describe('reading a whole suggestion', () => {
     const details = document.querySelectorAll('.v2-sug-detail');
     expect(details).toHaveLength(1);
     expect(details[0].textContent).not.toContain('Reason');
+  });
+
+  // jsdom has no layout, so the size of a box is given here (clientHeight: what shows, scrollHeight: all of it).
+  const withBoxSizes = async (client, scroll, run) => {
+    const proto = HTMLElement.prototype;
+    const before = ['clientHeight', 'scrollHeight'].map((n) => [
+      n,
+      Object.getOwnPropertyDescriptor(proto, n),
+    ]);
+    Object.defineProperty(proto, 'clientHeight', { configurable: true, get: () => client });
+    Object.defineProperty(proto, 'scrollHeight', { configurable: true, get: () => scroll });
+    try {
+      await run();
+    } finally {
+      for (const [name, desc] of before) {
+        if (desc) Object.defineProperty(proto, name, desc);
+        else delete proto[name];
+      }
+    }
+  };
+
+  it('a preview that shows all its text offers "Show details", not "Show full text"', async () => {
+    await withBoxSizes(40, 40, async () => {
+      renderAtGuild(<Suggestions />, GUILD);
+      const button = await screen.findByRole('button', { name: 'Show details of suggestion #7' });
+      expect(button.textContent).toBe('Show details');
+      expect(screen.queryByRole('button', { name: /Show full text/ })).toBeNull();
+    });
+  });
+
+  it('a preview that is cut offers "Show full text"', async () => {
+    await withBoxSizes(40, 90, async () => {
+      renderAtGuild(<Suggestions />, GUILD);
+      const button = await screen.findByRole('button', { name: 'Show full text of suggestion #7' });
+      expect(button.textContent).toBe('Show full text');
+    });
   });
 
   it('user text is shown as text, never as markup', async () => {
@@ -198,8 +240,17 @@ describe('who wrote it', () => {
     await screen.findByText(/#7 · Movie night/);
     const name = document.querySelector('.v2-sug-meta .v2-sug-author-name');
     expect(name.textContent).toBe(id);
-    expect(name.getAttribute('title')).toMatch(/could not be found/);
+    expect(name.getAttribute('title')).toMatch(/could not be loaded just now/);
     expect(document.querySelector('.v2-sug-meta .v2-sug-avatar')).toBeNull();
+  });
+
+  it('says no account was found when the server knows the account is gone', async () => {
+    const id = '1178849749181403271';
+    load([item({ authorId: id, author: id, authorAvatar: null, authorLookup: 'missing' })]);
+    renderAtGuild(<Suggestions />, GUILD);
+    await screen.findByText(/#7 · Movie night/);
+    const name = document.querySelector('.v2-sug-meta .v2-sug-author-name');
+    expect(name.getAttribute('title')).toMatch(/No account with this id was found/);
   });
 
   it('says "author removed" when the server sends no author', async () => {

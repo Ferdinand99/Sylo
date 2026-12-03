@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import '../styles/wp4-inbox.css';
 import { useCmd } from '../platformContext.jsx';
@@ -81,6 +81,33 @@ const withList = (d, { suggestions, outside, openCount, counts }) => ({
   counts: counts ?? d.counts,
 });
 
+/** What the id means when the name is missing: the account is gone, or it could not be looked up just now. */
+const unresolvedHint = (lookup) =>
+  lookup === 'missing'
+    ? 'No account with this id was found'
+    : 'The name could not be loaded just now; it is shown as an id for now';
+
+/**
+ * Is the text of a preview cut by its line clamp? Measured, and measured again when the box changes size (a
+ * phone turned around, a window resized). Where nothing can be measured (no layout, an old browser) it says
+ * yes, so the full text is always offered there.
+ */
+function useIsCut(ref, watch) {
+  const [cut, setCut] = useState(true);
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el) return undefined;
+    const measure = () => setCut(el.clientHeight === 0 ? true : el.scrollHeight > el.clientHeight + 1);
+    measure();
+    if (typeof ResizeObserver === 'undefined') return undefined;
+    const observer = new ResizeObserver(measure);
+    observer.observe(el);
+    return () => observer.disconnect();
+    // `watch` is the text the box shows
+  }, [ref, watch]);
+  return cut;
+}
+
 /**
  * Who wrote it: the display name with the avatar. A name equal to the id means the server could not
  * find the account (deleted), so the id is shown as it is, as a last resort.
@@ -105,7 +132,7 @@ export function Author({ item }) {
           {Array.from(item.author)[0]?.toUpperCase()}
         </span>
       ) : null}
-      <span className="v2-sug-author-name" title={named ? undefined : 'This member could not be found'}>
+      <span className="v2-sug-author-name" title={named ? undefined : unresolvedHint(item.authorLookup)}>
         {item.author}
       </span>
       {item.anonymous ? <span> (hidden from members)</span> : null}
@@ -119,6 +146,13 @@ function Item({ item, busy, limits, onDecide, onMoveBack, onDelete }) {
   // The whole suggestion (text, reason, status, votes, author, date) opens in place under the row.
   const [open, setOpen] = useState(false);
   const detailId = `sug-detail-${item.number}`;
+  const textRef = useRef(null);
+  const reasonRef = useRef(null);
+  const textCut = useIsCut(textRef, `${open}|${item.text}`);
+  const reasonCut = useIsCut(reasonRef, `${open}|${item.reason}`);
+  // "Show full text" only when a preview is really cut; otherwise the same button opens the details (status,
+  // votes, author, date), which the preview does not show in full.
+  const cut = textCut || (Boolean(item.reason) && reasonCut);
   const actionsRef = useRef(null);
   // Which control opened the reason form: 'approve', 'deny' or 'menu' (the "Set status" button). The buttons
   // are gone while the form is open, so it is the new one of the same kind that gets the focus back.
@@ -159,27 +193,36 @@ function Item({ item, busy, limits, onDecide, onMoveBack, onDelete }) {
             {STATUS_LABEL[item.status] ?? item.status}
           </Badge>
         </h3>
-        {open ? null : <p className="v2-sug-text is-clamped">{item.text}</p>}
+        {open ? null : (
+          <p className="v2-sug-text is-clamped" ref={textRef}>
+            {item.text}
+          </p>
+        )}
         {open ? null : item.reason ? (
-          <p className="v2-field-hint v2-sug-text is-clamped is-reason">Reason: {item.reason}</p>
+          <p className="v2-field-hint v2-sug-text is-clamped is-reason" ref={reasonRef}>
+            Reason: {item.reason}
+          </p>
         ) : null}
-        <p className="v2-field-hint v2-sug-meta">
-          <span>👍 {item.up}</span>
-          <span>👎 {item.down}</span>
-          <Time value={item.createdAt} />
-          <span>
-            by <Author item={item} />
-          </span>
-        </p>
+        {/* Open: the list below shows votes, author and date, so they are not repeated here. */}
+        {open ? null : (
+          <p className="v2-field-hint v2-sug-meta">
+            <span>👍 {item.up}</span>
+            <span>👎 {item.down}</span>
+            <Time value={item.createdAt} />
+            <span>
+              by <Author item={item} />
+            </span>
+          </p>
+        )}
         <button
           type="button"
           className="v2-btn-ghost v2-sug-toggle"
           aria-expanded={open}
-          aria-controls={detailId}
-          aria-label={`${open ? 'Hide details of' : 'Show full text of'} suggestion #${item.number}`}
+          aria-controls={open ? detailId : undefined}
+          aria-label={`${open ? 'Hide details of' : cut ? 'Show full text of' : 'Show details of'} suggestion #${item.number}`}
           onClick={() => setOpen((v) => !v)}
         >
-          {open ? 'Hide details' : 'Show full text'}
+          {open ? 'Hide details' : cut ? 'Show full text' : 'Show details'}
         </button>
         {open ? (
           <dl className="v2-sug-detail" id={detailId}>

@@ -8,7 +8,7 @@ import { actingUserId, currentUser } from '../middleware/auth.js';
 import { asyncHandler } from '../lib/asyncHandler.js';
 import { assignableRoles } from '../lib/guildContext.js';
 import { guildTextChannels } from '../lib/discord.js';
-import { nameIn, resolveProfiles } from '../lib/memberProfiles.js';
+import { lookupState, nameIn, resolveProfiles } from '../lib/memberProfiles.js';
 import { recordAudit } from '../../db/audit.js';
 import { getGuildModule, setGuildModule } from '../../db/modules.js';
 import { platformActionLimit } from '../middleware/rateLimit.js';
@@ -61,6 +61,8 @@ function view(row, cfg, people, { content = true } = {}) {
     // The display name (the id only when nobody by that id can be found any more) and the avatar.
     author: nameIn(people, shownAuthor),
     authorAvatar: shownAuthor ? (people.get(shownAuthor)?.avatar ?? null) : null,
+    // Why the author shows as an id: 'missing' (no such account any more) or 'unavailable' (not looked up this time).
+    authorLookup: lookupState(people, shownAuthor),
     decidedBy: row.decided_by,
     decidedAt: row.decided_at,
     createdAt: row.created_at,

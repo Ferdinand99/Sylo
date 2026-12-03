@@ -15,7 +15,8 @@ Each row shows a short preview. **Show full text** opens the suggestion in place
 whole text and reason (line breaks kept), the status, the votes, the author with their
 avatar and the date. The author is shown by display name. A member the server does not hold
 in its member cache is looked up on the platform; someone who has left still shows by their
-account name, and the id is shown only when nobody by that id can be found any more.
+account name, and the id is shown only when nothing could be found: the account no longer
+exists, or the platform could not be asked just now (the name then comes on the next load).
 
 ## Needs
 

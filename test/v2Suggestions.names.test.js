@@ -90,6 +90,8 @@ test('a cached member, a member that has to be fetched, one who left and an unkn
   const gone = byBody(rows, 'four');
   assert.equal(gone.author, GONE, 'the id is the last resort');
   assert.equal(gone.authorAvatar, null);
+  assert.equal(gone.authorLookup, 'missing', 'the platform has no such account');
+  assert.equal(cached.authorLookup, null, 'a name was found');
 });
 
 test('an account nobody can find is not asked again on every load', async () => {
@@ -125,4 +127,33 @@ test('the API never cuts the text of a suggestion', async () => {
   });
   const row = (await list()).find((r) => r.title === 'Long');
   assert.equal(row.text, long, 'the API never cuts the text');
+});
+
+test('a temporary platform error shows the id for that load only, and is not remembered as "not found"', async () => {
+  const TEMP = '100000000000000006';
+  await createSuggestion({ guildId: GID, channelId: CH.general, authorId: TEMP, body: 'temp' });
+  const realMembers = app.guild.members.fetch;
+  const realUsers = app.client.users.fetch;
+  let up = false;
+  app.guild.members.fetch = async (id) => {
+    if (id !== TEMP) return realMembers(id);
+    if (!up) throw Object.assign(new Error('Service Unavailable'), { status: 503 });
+    return { id, displayName: 'Back Bea', user: { username: 'bea' } };
+  };
+  app.client.users.fetch = async (id) => {
+    if (id !== TEMP) return realUsers(id);
+    throw Object.assign(new Error('Service Unavailable'), { status: 503 });
+  };
+  try {
+    const during = byBody(await list(), 'temp');
+    assert.equal(during.author, TEMP);
+    assert.equal(during.authorLookup, 'unavailable', 'not "missing": nothing says the account is gone');
+    up = true;
+    const after = byBody(await list(), 'temp');
+    assert.equal(after.author, 'Back Bea', 'asked again on the next load');
+    assert.equal(after.authorLookup, null);
+  } finally {
+    app.guild.members.fetch = realMembers;
+    app.client.users.fetch = realUsers;
+  }
 });

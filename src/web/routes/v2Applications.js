@@ -91,11 +91,11 @@ const nameOf = (people, userId) => (userId ? (people.get(String(userId))?.name ?
  * Display names for everyone the given submissions mention. The member cache only holds members Sylo has
  * seen since it started, so the others are looked up (see lib/memberProfiles.js).
  */
-const peopleOf = (guild, subs, extra = []) =>
-  resolveProfiles(guild, [
-    ...extra,
-    ...subs.flatMap((s) => [s.userId, s.decidedBy, ...(s.history ?? []).map((h) => h.by)]),
-  ]);
+const peopleOf = (guild, subs) =>
+  resolveProfiles(
+    guild,
+    subs.flatMap((s) => [s.userId, s.decidedBy, ...(s.history ?? []).map((h) => h.by)])
+  );
 
 const roleName = (guild, id) => guild.roles?.cache?.get?.(id)?.name ?? null;
 
@@ -481,10 +481,15 @@ router.get(
   asyncHandler(async (req, res) => {
     if (!/^\d{17,20}$/.test(req.params.userId)) return res.status(400).json({ error: 'Not a member id.' });
     const rows = await submissionsOfUser(req.guild.id, req.params.userId, 100);
-    const people = await peopleOf(req.guild, rows, [req.params.userId]);
+    // Only someone with an application in this server is looked up. The id in the URL is typed by the caller, so
+    // for anyone else only a member of this server (the cache) is named, never an arbitrary account.
+    const people = await peopleOf(req.guild, rows);
+    const cached = req.guild.members?.cache?.get?.(req.params.userId);
     return res.json({
       userId: req.params.userId,
-      userName: nameOf(people, req.params.userId),
+      userName: rows.length
+        ? nameOf(people, req.params.userId)
+        : (cached?.displayName ?? cached?.user?.username ?? null),
       submissions: rows.map((s) => submissionView(s, req.guild, people, { content: seesInboxContent(req) })),
       contentHidden: !seesInboxContent(req),
     });
