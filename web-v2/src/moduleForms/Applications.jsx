@@ -51,6 +51,8 @@ const panelDraft = (panel) => ({
 function PanelCard({ guildId, panel, index, data, limits, onChanged, onDeleted }) {
   const [draft, setDraft] = useState(() => panelDraft(panel));
   const [busy, setBusy] = useState(false);
+  // What went wrong last on this panel (Discord refusing a form's icon, a missing channel ...), shown on the card.
+  const [problem, setProblem] = useState('');
   const set = (patch) => setDraft((d) => ({ ...d, ...patch }));
   const label = panel.title || `Panel ${index + 1}`;
   const channelName = (id) => {
@@ -62,6 +64,7 @@ function PanelCard({ guildId, panel, index, data, limits, onChanged, onDeleted }
 
   async function run(fn, done) {
     setBusy(true);
+    setProblem('');
     try {
       const out = await fn();
       if (out.panel) {
@@ -71,6 +74,7 @@ function PanelCard({ guildId, panel, index, data, limits, onChanged, onDeleted }
       if (out.warning) notify(out.warning);
       notify(done, 'info');
     } catch (err) {
+      setProblem(err.message);
       notify(err.message);
     } finally {
       setBusy(false);
@@ -119,6 +123,11 @@ function PanelCard({ guildId, panel, index, data, limits, onChanged, onDeleted }
           </Badge>
         </span>
       </div>
+      {problem ? (
+        <p className="v2-note v2-row-warn" role="alert">
+          {problem}
+        </p>
+      ) : null}
       {panel.published ? (
         <p className="v2-field-hint" data-testid={`panel-${panel.id}-where`}>
           The message is in {channelName(panel.messageChannelId || panel.channelId)}.

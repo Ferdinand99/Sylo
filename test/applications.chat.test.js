@@ -23,6 +23,7 @@ import {
   decideSubmission,
   deleteSubmissionWithPosts,
   forgetApplicationPosts,
+  noteLostChatThreads,
   withdrawSubmission,
 } from '../src/modules/applications.js';
 import { fakeChannel } from './helpers/fakeIntro.js';
@@ -40,7 +41,13 @@ import {
 } from './helpers/fakeApps.js';
 import { enableApplications, makeForm, submitFor } from './helpers/appsSetup.js';
 import { missingAccess } from './helpers/fakeIntro.js';
-import { getSubmissionAny, insertSubmission } from '../src/db/applications.js';
+import {
+  deleteSubmission,
+  getSubmissionAny,
+  insertSubmission,
+  setSubmissionHistory,
+} from '../src/db/applications.js';
+import { forgetUser } from '../src/db/purge.js';
 
 const CHAT = '100000000000000650';
 let env;
@@ -249,6 +256,34 @@ test('an applicant who can see the channel but not answer in threads: staff are 
   assert.match(applicantChatWarning(env.guild, form), /Send Messages in Threads/);
 });
 
+test('with "all required roles", what the roles give together counts; with "any", one role must give it all', async () => {
+  const A = APP_ROLE.member;
+  const B = APP_ROLE.tourist;
+  const gives = { [A]: ['ViewChannel', 'ReadMessageHistory'], [B]: ['SendMessagesInThreads'] };
+  chat.permissionsFor = (who) => ({
+    has: (perm) => who === env.guild.members.me || (gives[who?.id] ?? []).includes(perm),
+  });
+  const form = (mode) =>
+    normaliseForm({
+      applicantThread: true,
+      applicantThreadChannelId: CHAT,
+      requiredRoleIds: [A, B],
+      requiredRolesMode: mode,
+    });
+  assert.equal(applicantChatWarning(env.guild, form('all')), null, 'an applicant holds A and B together');
+  assert.match(
+    applicantChatWarning(env.guild, form('any')),
+    /missing/,
+    'with only A, or only B, it is not enough'
+  );
+  gives[B] = [];
+  assert.match(
+    applicantChatWarning(env.guild, form('all')),
+    /members are missing Send Messages in Threads/,
+    'what none of them gives is named'
+  );
+});
+
 test('a channel where members can read and answer in threads gives no warning', async () => {
   const form = normaliseForm({ applicantThread: true, applicantThreadChannelId: CHAT });
   assert.equal(applicantChatWarning(env.guild, form), null);
@@ -273,6 +308,154 @@ test('the thread is set up after the submission, in the background: the applican
   await settleChatThreads();
   assert.equal(chat.threads.made.length, 1);
   assert.equal((await getSubmission(GID, done.id)).chatThreadId, lastThread().id);
+});
+
+// --- while the thread is being made (it is set up in the background after the submission) ---------------------
+
+/** Hold thread creation until `release()`; the submission is done and the setup waits at `create`. */
+function holdCreation() {
+  let release;
+  const gate = new Promise((resolve) => {
+    release = resolve;
+  });
+  const create = chat.threads.create;
+  let reached;
+  const waiting = new Promise((resolve) => {
+    reached = resolve;
+  });
+  chat.threads.create = async (opts) => {
+    reached();
+    await gate;
+    return create(opts);
+  };
+  return { release, waiting };
+}
+
+/** Whether the applicant was mentioned in any message of the thread. */
+const pinged = (thread) => thread.sent.some((m) => String(m.content ?? '').includes(`<@${U}>`));
+
+for (const [what, act, status] of [
+  [
+    'accepted',
+    (id) =>
+      decideSubmission({ guild: env.guild, id, action: 'accept', by: STAFF, actor: { dashboard: true } }),
+    'accepted',
+  ],
+  ['withdrawn', () => withdrawSubmission({ guild: env.guild, userId: U }), 'withdrawn'],
+]) {
+  test(`${what} while the thread is being made: it is closed at once, and the applicant is never added or pinged`, async () => {
+    const hold = holdCreation();
+    const formId = await chatForm();
+    const done = await submitFor(env, applicant, formId);
+    await hold.waiting;
+    assert.equal((await act(done.id)).ok, true);
+    hold.release();
+    await settleChatThreads();
+    const thread = lastThread();
+    const sub = await getSubmission(GID, done.id);
+    assert.equal(sub.status, status);
+    assert.equal(sub.chatThreadId, thread.id, 'the thread is known, so /forget and the retention find it');
+    assert.equal(thread.locked, true);
+    assert.equal(thread.archived, true);
+    assert.equal(thread.members.ids.has(U), false, 'the applicant was not added');
+    assert.equal(thread.members.ids.size, 0, 'nobody was added');
+    assert.equal(pinged(thread), false, 'the applicant was not mentioned');
+    assert.equal(thread.sent.length, 1, 'only the closing note');
+    assert.match(thread.sent[0].content, new RegExp(status === 'withdrawn' ? 'withdrew' : 'was accepted'));
+  });
+}
+
+test('deleted by staff while the thread is being made: the delete waits, and the thread goes with it', async () => {
+  const hold = holdCreation();
+  const formId = await chatForm();
+  const done = await submitFor(env, applicant, formId);
+  await hold.waiting;
+  const deleting = deleteSubmissionWithPosts(env.guild, done.id);
+  hold.release();
+  assert.deepEqual(await deleting, { ok: true });
+  await settleChatThreads();
+  assert.equal(await getSubmission(GID, done.id), null);
+  assert.equal(lastThread().deleted, true, 'no thread is left behind');
+});
+
+test('/forget while the thread is being made: it waits, and the thread is deleted with the application', async () => {
+  const hold = holdCreation();
+  const formId = await chatForm();
+  const done = await submitFor(env, applicant, formId);
+  await hold.waiting;
+  const forgetting = forgetApplicationPosts(env.guild, U);
+  hold.release();
+  assert.deepEqual(await forgetting, { ok: true, failedIds: [] });
+  await forgetUser(GID, U);
+  await settleChatThreads();
+  assert.equal(await getSubmission(GID, done.id), null);
+  assert.equal(lastThread().deleted, true, 'no thread is left behind');
+});
+
+test('removed some other way while the thread is being made (purge, retention): the new thread is deleted', async () => {
+  const hold = holdCreation();
+  const formId = await chatForm();
+  const done = await submitFor(env, applicant, formId);
+  await hold.waiting;
+  await deleteSubmission(GID, done.id); // the row goes without waiting for the setup
+  hold.release();
+  await settleChatThreads();
+  const thread = lastThread();
+  assert.equal(thread.deleted, true);
+  assert.equal(thread.members.ids.size, 0, 'nobody was added to it');
+  assert.equal(pinged(thread), false);
+});
+
+test('after a restart, a pending application that was getting its thread is noted, once', async () => {
+  const formId = await chatForm();
+  const plain = await makeForm({ name: 'No thread' });
+  const lost = await insertSubmission({
+    guildId: GID,
+    formId,
+    formName: 'Staff',
+    userId: U,
+    source: 'dm',
+    questions: [],
+    answers: {},
+  });
+  const other = await insertSubmission({
+    guildId: GID,
+    formId: plain,
+    formName: 'No thread',
+    userId: U,
+    source: 'dm',
+    questions: [],
+    answers: {},
+  });
+  const told = await insertSubmission({
+    guildId: GID,
+    formId,
+    formName: 'Staff',
+    userId: '700000000000000030',
+    source: 'dm',
+    questions: [],
+    answers: {},
+  });
+  const toldRow = await getSubmission(GID, told);
+  await setSubmissionHistory(GID, told, [
+    ...toldRow.history,
+    { at: 1, by: null, action: 'chat_failed', note: 'x' },
+  ]);
+
+  // A process that started after these were made, within the window.
+  assert.equal(await noteLostChatThreads(Date.now() + 1000), 1);
+  const noted = await getSubmission(GID, lost);
+  assert.equal(noted.history.at(-1).action, 'chat_failed');
+  assert.match(noted.history.at(-1).note, /restarted while it was setting up the thread/);
+  assert.equal(chat.threads.made.length, 0, 'not opened again: a thread may exist without its id');
+  assert.equal(
+    (await getSubmission(GID, other)).history.at(-1).action,
+    'submitted',
+    'its form wants no thread'
+  );
+  assert.equal((await getSubmission(GID, told)).history.length, 2, 'already has a word about its thread');
+  assert.equal(await noteLostChatThreads(Date.now() + 1000), 0, 'once');
+  assert.equal(await noteLostChatThreads(Date.now() + 60 * 60_000), 0, 'older than the window: left alone');
 });
 
 test('only the roles that may decide are added: not the ping roles, and never @everyone', async () => {

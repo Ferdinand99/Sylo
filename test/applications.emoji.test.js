@@ -12,7 +12,7 @@ import {
   normaliseForm,
   parseButtonEmoji,
 } from '../src/modules/lib/applicationsForm.js';
-import { buttonEmojiProblem, panelEmojiOf, panelPayload } from '../src/modules/applications.js';
+import { buttonEmojiProblem, panelEmojiOf, panelPayload, publishError } from '../src/modules/applications.js';
 import { CH, dropFakeClient, fakeAppsGuild, runtime } from './helpers/fakeApps.js';
 import { QUESTIONS } from './helpers/appsSetup.js';
 
@@ -133,6 +133,30 @@ test('only emoji from the Unicode list are taken; a symbol without its variation
   assert.equal(parseButtonEmoji('©'.repeat(2)), null);
   assert.equal(parseButtonEmoji('→'), null);
   assert.match(buttonEmojiProblem(env.guild, String.fromCodePoint(0x1fc00)), /one emoji/);
+});
+
+test('a skin-tone modifier on its own is a colour swatch, not an icon', () => {
+  assert.equal(parseButtonEmoji(String.fromCodePoint(0x1f3fd)), null);
+  assert.deepEqual(parseButtonEmoji('👍🏽'), { kind: 'unicode', value: '👍🏽' }, 'on an emoji it is fine');
+});
+
+test('when Discord refuses an icon at publish (too new for Discord), the form is named', () => {
+  const open = [form(1, '🎮'), form(2, '🫩')];
+  const refusal = (path) =>
+    Object.assign(new Error(`Invalid Form Body\n${path}[BUTTON_COMPONENT_INVALID_EMOJI]: Invalid emoji`), {
+      code: 50035,
+    });
+  assert.match(
+    publishError(refusal('components[0].components[1].emoji.name'), open),
+    /Discord did not accept the icon of the form "Form 2"/
+  );
+  assert.match(
+    publishError(refusal('components[0].components[0].options[0].emoji.name'), open),
+    /icon of the form "Form 1"/,
+    'in the menu, by its option'
+  );
+  assert.match(publishError(new Error('Invalid emoji'), open), /icon of one of the forms on this panel/);
+  assert.equal(publishError(new Error('Missing Access'), open), 'Missing Access', 'other errors as they are');
 });
 
 test('a server emoji is drawn with the name and the animation the server has for it, not what the text says', () => {

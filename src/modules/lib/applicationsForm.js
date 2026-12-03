@@ -84,6 +84,7 @@ export const DEFAULT_BUTTON_EMOJI = '📋';
 // published, so it is refused here, when the form is saved.
 const UNICODE_EMOJI = /^\p{RGI_Emoji}$/v;
 const EMOJI_SELECTOR = String.fromCodePoint(0xfe0f);
+const SKIN_TONE = /^\p{Emoji_Modifier}$/u;
 const CUSTOM_EMOJI = /^<(a?):([A-Za-z0-9_]{1,32}):(\d{17,20})>$/;
 
 /**
@@ -103,6 +104,8 @@ export function parseButtonEmoji(raw) {
   if (custom) {
     return { kind: 'custom', value: text, id: custom[3], name: custom[2], animated: custom[1] === 'a' };
   }
+  // A skin-tone modifier on its own is in the emoji list, but it is a colour swatch, not an icon.
+  if (SKIN_TONE.test(text)) return null;
   if (UNICODE_EMOJI.test(text)) return { kind: 'unicode', value: text };
   // A symbol typed without the emoji variation selector ("⚠" for "⚠️") is kept in its emoji form.
   const withSelector = `${text}${EMOJI_SELECTOR}`;

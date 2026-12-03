@@ -86,7 +86,9 @@ Each form chooses the icon of its button on the panel: the **default** 📋, **a
 the server's own emojis), or **no icon** (a button with only its name). Sylo checks a server emoji when the form is
 saved: it must be one of this server's emojis, be available (an emoji above the server's boost level is not), and not be
 limited to roles Sylo does not have. Only standard emojis from the Unicode emoji list are taken (one typed without its
-emoji variation selector, like ⚠, is stored as ⚠️), so Discord never refuses the panel later. If the emoji is deleted
+emoji variation selector, like ⚠, is stored as ⚠️; a skin-tone swatch on its own is not an icon). The list comes
+with the Node version Sylo runs on, so a brand-new emoji may be one Discord does not know yet: then publishing says
+which form's icon Discord refused, on that panel, so you can pick another. If the emoji is deleted
 later, the form shows a warning and the panel shows the default icon until you pick another. The form still saves
 with that icon (only a new or changed icon is checked), so a client that cannot change it is never stuck. In the menu (more than 5 forms) an option shows only an icon the form chose.
 
@@ -173,7 +175,11 @@ thread with the applicant** (next to the staff thread setting, Discord only):
   Discord's rate limit is never hit in a burst. Members with **Manage Threads** see every private thread anyway. The
   applicant cannot invite anyone else.
 - The thread is set up **after** the application is submitted and the applicant told, in the background, so making
-  it never delays the confirmation or the waiting role.
+  it never delays the confirmation or the waiting role. If the application is decided or withdrawn while the thread
+  is being made, nobody is added or mentioned and the thread is closed at once. If it is deleted meanwhile (staff,
+  `/forget`), the delete waits for the thread and removes it too, so no thread is ever left behind.
+- If Sylo restarts while it is setting up a thread, it does not try again (a half-made thread could be doubled):
+  the application gets a note on its post and in its history, so staff know to reach the applicant another way.
 - The first message has **Remove applicant** and **Add applicant** buttons. Only staff (Manage Server or a role that
   may decide) can use them; staff can take the applicant out and keep talking among themselves, and bring them
   back. Each change is noted in the thread and in the application's history.

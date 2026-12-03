@@ -136,6 +136,11 @@ registerPostgresBootstrap(`
  * JSON, or not an object, is passed over (one row at a time, so a broken row cannot stop the boot); an id
  * counts only as a string of 17 to 20 digits; the text only as a string, with spaces, tabs and line breaks
  * trimmed at both ends and cut to 500 characters.
+ *
+ * One known difference stays (it cannot come from a real save): a config whose JSON holds a \u0000 or a lone
+ * surrogate (\ud800) is valid for JSON.parse, so SQLite moves it, but Postgres' jsonb refuses it, so here the
+ * whole row is passed over (its channel and message ids too) and that server gets no panel 1. Nothing breaks:
+ * the panel can be set up again in the dashboard.
  */
 export const PANELS_FROM_SETTINGS_SQL = `
   DO $move_panels$
@@ -670,3 +675,15 @@ export const setPanelMessage = (guildId, id, channelId, messageId) =>
 export const clearPanelMessage = async (guildId, id, messageId) =>
   (await p.clearMessage.run(Date.now(), guildId, Number(id), String(messageId))).changes;
 export const deletePanel = async (guildId, id) => (await p.remove.run(guildId, Number(id))).changes;
+
+const lostOpenings = prepare(
+  `SELECT * FROM applications_submissions
+   WHERE status = 'pending' AND chat_thread_id IS NULL AND created_at >= ? AND created_at < ?
+   ORDER BY id LIMIT 500`
+);
+/**
+ * Pending submissions made between `from` and `to` that have no discussion thread (the caller checks whether
+ * their form wants one): what a restart may have interrupted (modules/applications.js, noteLostChatThreads).
+ */
+export const pendingWithoutChatThread = async (from, to) =>
+  (await lostOpenings.all(from, to)).map(submissionOf);

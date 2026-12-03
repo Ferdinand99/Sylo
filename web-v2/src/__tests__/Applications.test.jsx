@@ -571,6 +571,47 @@ describe('Applications form', () => {
     ).toBeTruthy();
   });
 
+  it('shows on the panel card why a publish failed, and clears it on the next try', async () => {
+    api.getModuleConfig.mockResolvedValue(
+      answer({
+        panels: [
+          {
+            id: 6,
+            title: '',
+            description: '',
+            channelId: CHANNEL,
+            formIds: [],
+            allForms: true,
+            published: false,
+            messageChannelId: '',
+          },
+        ],
+      })
+    );
+    api.publishApplicationsPanel.mockRejectedValueOnce(
+      new Error('Discord did not accept the icon of the form "Staff" (it may be too new for Discord).')
+    );
+    api.publishApplicationsPanel.mockResolvedValueOnce({
+      panel: {
+        id: 6,
+        title: '',
+        description: '',
+        channelId: CHANNEL,
+        formIds: [],
+        allForms: true,
+        published: true,
+        messageChannelId: CHANNEL,
+      },
+    });
+    renderPage();
+    fireEvent.click(await screen.findByRole('tab', { name: 'Panels and settings' }));
+    const card = await screen.findByTestId('panel-6');
+    fireEvent.click(within(card).getByRole('button', { name: 'Publish panel' }));
+    expect((await within(card).findByRole('alert')).textContent).toMatch(/icon of the form "Staff"/);
+    fireEvent.click(within(card).getByRole('button', { name: 'Publish panel' }));
+    await waitFor(() => expect(within(card).queryByRole('alert')).toBeNull());
+  });
+
   it('a server without a panel gets an empty state that adds the first one', async () => {
     api.saveApplicationsPanel.mockResolvedValue({
       panel: {
