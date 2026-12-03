@@ -9,37 +9,22 @@ import './helpers/isolateSqlite.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { copyFileSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import Database from 'better-sqlite3';
+import { listSqliteTables, tableShape } from '../scripts/lib/sqliteTables.js';
 
 const url = process.env.DATABASE_URL;
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const ROWS = 2; // two rows per table: a sequence reset has to land past the second one
+// More rows in two tables, so the copy has to go through several chunks (1000 rows, and 10 for the image tables).
+const MORE = { tickets: 2500, collectible_images: 25 };
 
-/** Tables in the order their foreign keys need them (parents first). */
-function tablesInOrder(db) {
-  const names = db
-    .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'")
-    .all()
-    .map((r) => r.name)
-    .sort();
-  const out = [];
-  const visit = (t, seen = []) => {
-    if (out.includes(t) || seen.includes(t)) return;
-    for (const fk of db.prepare(`PRAGMA foreign_key_list(${t})`).all()) {
-      if (fk.table !== t && names.includes(fk.table)) visit(fk.table, [...seen, t]);
-    }
-    out.push(t);
-  };
-  names.forEach((t) => visit(t));
-  return out;
-}
-
-/** Insert ROWS rows into every table, from the declared column types. Returns the table names. */
+/** Insert ROWS rows into every table, from the declared column types. Returns the table names, parents first. */
 function seedEveryTable(db) {
-  const tables = tablesInOrder(db);
+  const tables = listSqliteTables(db); // the script's own order, parents first
   for (const table of tables) {
     const cols = db.prepare(`PRAGMA table_info(${table})`).all();
     const fks = db.prepare(`PRAGMA foreign_key_list(${table})`).all();
@@ -48,7 +33,7 @@ function seedEveryTable(db) {
       if (!idx.unique) continue;
       for (const c of db.prepare(`PRAGMA index_info(${idx.name})`).all()) inUnique.add(c.name);
     }
-    for (let i = 0; i < ROWS; i += 1) {
+    for (let i = 0; i < (MORE[table] ?? ROWS); i += 1) {
       const names = [];
       const values = [];
       for (const c of cols) {
@@ -91,13 +76,8 @@ test(
     process.env.DATABASE_PATH = sqliteFile;
     const { db, closeDb } = await import('../src/db/index.js');
     const tables = seedEveryTable(db);
-    const serialTables = tables.filter((tb) => {
-      const pk = db
-        .prepare(`PRAGMA table_info(${tb})`)
-        .all()
-        .filter((c) => c.pk > 0);
-      return pk.length === 1 && pk[0].name === 'id' && /^INT/i.test(pk[0].type);
-    });
+    const shapes = Object.fromEntries(tables.map((tb) => [tb, tableShape(db, tb)]));
+    const serialTables = tables.filter((tb) => shapes[tb].hasSerialId);
     const textIdTables = tables.filter((tb) => {
       const pk = db
         .prepare(`PRAGMA table_info(${tb})`)
@@ -121,65 +101,119 @@ test(
 
     const postgres = (await import('postgres')).default;
     const admin = postgres(url);
-    const dbName = `sylo_migrate_${process.pid}_${Date.now()}`;
-    await admin.unsafe(`CREATE DATABASE "${dbName}"`);
-    const target = new URL(url);
-    target.pathname = `/${dbName}`;
-    const targetUrl = target.toString();
-    const pg = postgres(targetUrl);
+    const made = [];
+    const clients = [];
     t.after(async () => {
-      await pg.end({ timeout: 1 });
-      await admin.unsafe(`DROP DATABASE IF EXISTS "${dbName}" WITH (FORCE)`);
-      await admin.end({ timeout: 1 });
-      rmSync(dir, { recursive: true, force: true });
+      try {
+        for (const c of clients) await c.end({ timeout: 1 });
+        for (const name of made) await admin.unsafe(`DROP DATABASE IF EXISTS "${name}" WITH (FORCE)`);
+      } finally {
+        await admin.end({ timeout: 1 });
+        rmSync(dir, { recursive: true, force: true });
+      }
     });
+    /** A new, empty database on the test server. Returns its URL and a client for it. */
+    const freshDatabase = async (suffix) => {
+      const name = `sylo_migrate_${suffix}_${process.pid}_${Date.now()}`;
+      await admin.unsafe(`CREATE DATABASE "${name}"`);
+      made.push(name);
+      const target = new URL(url);
+      target.pathname = `/${name}`;
+      const client = postgres(target.toString());
+      clients.push(client);
+      return { url: target.toString(), pg: client };
+    };
 
-    const run = (...args) =>
+    const run = (targetUrl, file, ...args) =>
       spawnSync(process.execPath, ['scripts/migrate-sqlite-to-postgres.js', ...args], {
         cwd: ROOT,
         encoding: 'utf8',
         env: {
           ...process.env,
-          DATABASE_PATH: sqliteFile,
+          DATABASE_PATH: file,
           DATABASE_URL: targetUrl,
           DISCORD_TOKEN: process.env.DISCORD_TOKEN || 'test-placeholder',
           DISCORD_CLIENT_ID: process.env.DISCORD_CLIENT_ID || '000000000000000000',
         },
       });
+    const rowsInTarget = async (pg) => {
+      const counts = {};
+      for (const tb of tables) counts[tb] = Number((await pg`SELECT COUNT(*) AS n FROM ${pg(tb)}`)[0].n);
+      return counts;
+    };
 
-    await t.test('a dry run copies nothing and says so', async () => {
-      const r = run('--dry-run');
+    const main = await freshDatabase('ok');
+
+    await t.test('a dry run creates the empty tables and copies no data', async () => {
+      const r = run(main.url, sqliteFile, '--dry-run');
       assert.equal(r.status, 0, r.stdout + r.stderr);
-      const [{ n }] = await pg`SELECT COUNT(*) AS n FROM guild_settings`;
-      assert.equal(Number(n), 0);
+      const counts = await rowsInTarget(main.pg);
+      assert.deepEqual(
+        tables.filter((tb) => counts[tb] !== 0),
+        []
+      );
     });
 
     await t.test('the real run exits clean and every table has the rows of its source', async () => {
-      const r = run();
+      const r = run(main.url, sqliteFile);
       assert.equal(r.status, 0, r.stdout + r.stderr);
-      assert.doesNotMatch(r.stdout, /✖/);
-      const wrong = [];
-      for (const tb of tables) {
-        const [{ n }] = await pg`SELECT COUNT(*) AS n FROM ${pg(tb)}`;
-        if (Number(n) !== sourceCounts[tb]) wrong.push(`${tb}: sqlite ${sourceCounts[tb]} / postgres ${n}`);
-      }
+      assert.doesNotMatch(r.stdout, /\u2716/);
+      const counts = await rowsInTarget(main.pg);
+      const wrong = tables
+        .filter((tb) => counts[tb] !== sourceCounts[tb])
+        .map((tb) => `${tb}: sqlite ${sourceCounts[tb]} / postgres ${counts[tb]}`);
       assert.deepEqual(wrong, []);
     });
 
     await t.test('the id sequences continue after the copied rows', async () => {
       for (const tb of serialTables) {
-        const [{ max }] = await pg`SELECT MAX(id) AS max FROM ${pg(tb)}`;
-        const [{ seq }] = await pg`SELECT pg_get_serial_sequence(${tb}, 'id') AS seq`;
+        const [{ max }] = await main.pg`SELECT MAX(id) AS max FROM ${main.pg(tb)}`;
+        const [{ seq }] = await main.pg`SELECT pg_get_serial_sequence(${tb}, 'id') AS seq`;
         assert.ok(seq, `${tb} has an id sequence`);
-        const [{ last }] = await pg`SELECT last_value AS last FROM ${pg(seq)}`;
+        const [{ last }] = await main.pg`SELECT last_value AS last FROM ${main.pg(seq)}`;
         assert.ok(Number(last) >= Number(max), `${tb}: sequence at ${last}, highest id ${max}`);
       }
     });
 
     await t.test('a second run onto the filled database is refused', () => {
-      const r = run();
+      const r = run(main.url, sqliteFile);
       assert.notEqual(r.status, 0);
       assert.match(r.stderr, /refusing to continue without --force/);
+    });
+
+    await t.test('a run that fails halfway leaves the target empty, and the next run works', async () => {
+      // Postgres text cannot hold a NUL character, SQLite can: put one in the last table the script
+      // copies, so every table before it has already been written when the run fails.
+      const broken = join(dir, 'broken.db');
+      copyFileSync(sqliteFile, broken);
+      const bd = new Database(broken);
+      const plainTextColumn = (tb) => {
+        const refs = bd.prepare(`PRAGMA foreign_key_list(${tb})`).all();
+        return bd
+          .prepare(`PRAGMA table_info(${tb})`)
+          .all()
+          .find((c) => /TEXT|CHAR/i.test(c.type) && c.pk === 0 && !refs.some((f) => f.from === c.name))?.name;
+      };
+      const victim = [...tables].reverse().find((tb) => plainTextColumn(tb));
+      assert.ok(victim, 'a table with a plain TEXT column to break');
+      const textColumn = plainTextColumn(victim);
+      bd.prepare(`UPDATE ${victim} SET ${textColumn} = ${textColumn} || char(0)`).run();
+      bd.close();
+
+      const target = await freshDatabase('rollback');
+      const failed = run(target.url, broken);
+      assert.notEqual(failed.status, 0, 'the run must fail');
+      assert.match(failed.stderr, /rolled back/);
+      const counts = await rowsInTarget(target.pg);
+      assert.deepEqual(
+        tables.filter((tb) => counts[tb] !== 0),
+        [],
+        `these tables kept rows from the failed run (${victim} was the one that broke it)`
+      );
+
+      const again = run(target.url, sqliteFile);
+      assert.equal(again.status, 0, again.stdout + again.stderr);
+      assert.deepEqual(await rowsInTarget(target.pg), sourceCounts);
     });
   }
 );
