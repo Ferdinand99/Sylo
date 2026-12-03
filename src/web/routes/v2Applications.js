@@ -45,6 +45,7 @@ import {
   applicationsConfig,
   buttonEmojiProblem,
   cancelFormSessions,
+  chatThreadProblem,
   decideSubmission,
   decisionGrantIds,
   deleteSubmissionWithPosts,
@@ -115,6 +116,7 @@ function formView(form, guild) {
       setup: formSetupProblem(form),
       roles: roleSetupProblem(guild, form),
       emoji: buttonEmojiProblem(guild, form.buttonEmoji),
+      chat: chatThreadProblem(guild, form),
     },
   };
 }
@@ -209,6 +211,8 @@ router.get(
       pending: await pendingCount(key),
       webAddress: appConfig.dashboardUrl ? `${appConfig.dashboardUrl}/apply/${key}/<form>` : null,
       threads: guildSupports(req.guild, 'threads'),
+      // The discussion thread with the applicant is a private thread: Discord only.
+      privateThreads: guildSupports(req.guild, 'privateThreads'),
       // The panel is drawn as reactions here (Fluxer): only Unicode emojis, and "none" shows the default.
       panelReactions: !guildSupports(req.guild, 'components'),
       defaultButtonEmoji: DEFAULT_BUTTON_EMOJI,
@@ -247,6 +251,12 @@ function readForm(req, res) {
   const form = normaliseForm(req.body);
   if (!form.name) {
     res.status(400).json({ error: 'Give the form a name.' });
+    return null;
+  }
+  // The discussion thread with the applicant needs private threads (Discord) and a channel for them.
+  if (!guildSupports(req.guild, 'privateThreads')) form.applicantThread = false;
+  if (form.applicantThread && !form.applicantThreadChannelId) {
+    res.status(400).json({ error: 'Pick the channel for the discussion threads with the applicant.' });
     return null;
   }
   // The icon is checked as it was sent (the normaliser would quietly turn a wrong one into the default).

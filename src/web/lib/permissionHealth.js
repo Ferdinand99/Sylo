@@ -55,6 +55,8 @@ const LABELS = {
   MoveMembers: 'Move Members',
   Connect: 'Connect',
   CreatePublicThreads: 'Create Public Threads',
+  CreatePrivateThreads: 'Create Private Threads',
+  ManageThreads: 'Manage Threads',
   SendMessagesInThreads: 'Send Messages in Threads',
   MentionEveryone: 'Mention Everyone',
 };
@@ -279,7 +281,7 @@ export const NEEDS = {
     post(cfg.channelId, 'The introductions channel', { extra: ['ReadMessageHistory'], field: 'channelId' }),
     post(cfg.promptChannelId, 'The prompt channel', { optional: true, field: 'promptChannelId' }),
   ],
-  applications: (_cfg, x) => [
+  applications: (_cfg, x, guild) => [
     ...arr(x.panels).map((p, i) =>
       post(p?.channelId, `The channel of ${p?.title ? `the panel "${p.title}"` : `panel ${i + 1}`}`, {
         optional: true,
@@ -294,6 +296,15 @@ export const NEEDS = {
         const more = { extra: ['ReadMessageHistory'] };
         return [
           post(c.pendingChannelId, `The staff channel of "${name}"`, more),
+          // The private discussion thread with the applicant (Discord only; Fluxer has no thread permissions).
+          c.applicantThread && guildSupports(guild, 'privateThreads')
+            ? inChannel(
+                c.applicantThreadChannelId,
+                `The discussion thread channel of "${name}"`,
+                ['ViewChannel', 'SendMessagesInThreads', 'CreatePrivateThreads', 'ManageThreads'],
+                { field: 'applicantThreadChannelId' }
+              )
+            : null,
           post(c.acceptedChannelId, `The accepted channel of "${name}"`, { ...more, optional: true }),
           post(c.deniedChannelId, `The denied channel of "${name}"`, { ...more, optional: true }),
           give(c.pendingRoleId, `The pending role of "${name}"`, 'pendingRoleId'),

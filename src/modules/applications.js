@@ -19,6 +19,7 @@ import {
   ActionRowBuilder,
   ButtonBuilder,
   ButtonStyle,
+  ChannelType,
   EmbedBuilder,
   MessageFlags,
   StringSelectMenuBuilder,
@@ -49,8 +50,10 @@ import {
   clearSubmissionCopy,
   clearSubmissionPost,
   panelByMessage,
+  setSubmissionChatThread,
   setSubmissionCopy,
   setSubmissionDmNote,
+  setSubmissionHistory,
   setSubmissionPost,
   setSubmissionRoles,
   setSubmissionThread,
@@ -76,7 +79,7 @@ import { sweepMap } from '../lib/sweepMap.js';
 import { log } from '../lib/log.js';
 import { botRefusal } from './tempRoles.js';
 import { chatGrantRefusal } from '../web/middleware/roleGrants.js';
-import { cleanAnswer, cut } from './introductions.js';
+import { cleanAnswer, cut, escapeMarkdown } from './introductions.js';
 import {
   DEFAULT_BUTTON_EMOJI,
   DEFAULT_RETENTION_DAYS,
@@ -470,6 +473,15 @@ const rolesWarning = (pending) =>
     ? `Sylo could not change some roles (${pending.map((p) => `${p.op === 'add' ? '+' : '−'}<@&${p.roleId}>`).join(' ')}). Retry from the dashboard.`
     : '';
 
+/**
+ * The warning a post shows when the discussion thread with the applicant could not be opened or set up (the
+ * latest word about the thread in the history is a failure), or ''.
+ */
+export function chatWarning(sub) {
+  const last = [...(sub.history ?? [])].reverse().find((h) => String(h?.action ?? '').startsWith('chat_'));
+  return last?.action === 'chat_failed' ? `Discussion thread: ${last.note || 'Sylo could not open it.'}` : '';
+}
+
 /** The message of a submission: embeds, and Accept / Deny while it is pending. */
 export function postPayload(sub, { ping = [], withButtons = sub.status === 'pending' } = {}) {
   const embeds = buildSubmissionEmbeds({
@@ -480,7 +492,7 @@ export function postPayload(sub, { ping = [], withButtons = sub.status === 'pend
       : sub.status === 'denied' || sub.status === 'accepted'
         ? 'Sylo'
         : '',
-    warning: rolesWarning(sub.rolesPending),
+    warning: [rolesWarning(sub.rolesPending), chatWarning(sub)].filter(Boolean).join(' '),
   }).map((e) => new EmbedBuilder(e));
   const payload = {
     embeds,
@@ -577,6 +589,278 @@ async function settlePost(guild, key, sub, form) {
   }
   await editHere();
   return warnings;
+}
+
+// --- the discussion thread with the applicant ----------------------------------------------------------------------
+//
+// A form can open a PRIVATE thread for each application in a channel staff choose and the applicant can see
+// (Discord only: Fluxer has no threads). Sylo adds the applicant and the reviewers (the members of the form's
+// manager and ping roles, at most CHAT_STAFF_CAP of them, one call each so the rate limit is never hit in a
+// burst; moderators with Manage Threads see every private thread anyway). The internal staff thread on the post
+// is a different thread and is never shared. The thread's first message has "Remove applicant" and "Add
+// applicant" buttons that only staff may use. On a decision or a withdrawal the thread gets a note and is locked
+// and archived (it stays readable). When the applicant leaves the server, a note says so (Discord takes them
+// out of the thread itself). Nothing here fails silently: a thread that cannot be opened or set up is written
+// to the history, shown on the post and logged, and the dashboard warns about missing permissions up front.
+
+/** What Sylo needs in the channel of the discussion threads. */
+export const CHAT_PERMISSIONS = [
+  'ViewChannel',
+  'SendMessagesInThreads',
+  'CreatePrivateThreads',
+  'ManageThreads',
+];
+const CHAT_PERMISSION_LABELS = {
+  ViewChannel: 'View Channel',
+  SendMessagesInThreads: 'Send Messages in Threads',
+  CreatePrivateThreads: 'Create Private Threads',
+  ManageThreads: 'Manage Threads',
+};
+/** The most staff members Sylo adds to one thread by hand. */
+export const CHAT_STAFF_CAP = 25;
+// Discord: the server has reached its limit of active threads.
+const MAX_ACTIVE_THREADS = 160006;
+
+/**
+ * Why Sylo cannot open discussion threads for this form here, or null when it can (or the form does not want
+ * them). Shown on the form in the dashboard and checked again before each thread.
+ * @returns {string | null}
+ */
+export function chatThreadProblem(guild, form) {
+  if (!form?.applicantThread) return null;
+  if (!guildSupports(guild, 'privateThreads')) {
+    return 'Fluxer has no private threads yet, so no discussion thread is opened on this server.';
+  }
+  if (!form.applicantThreadChannelId) return 'Pick the channel for the discussion threads.';
+  const channel = guild.channels?.cache?.get?.(form.applicantThreadChannelId);
+  if (!channel) return 'The channel for the discussion threads is gone. Pick another one.';
+  if (
+    (channel.type !== undefined && channel.type !== ChannelType.GuildText) ||
+    typeof channel.threads?.create !== 'function'
+  ) {
+    return `#${channel.name ?? 'that channel'} cannot have private threads. Pick a text channel.`;
+  }
+  const perms = channel.permissionsFor?.(guild.members?.me);
+  const missing = CHAT_PERMISSIONS.filter((p) => !hasPermission(perms, p));
+  if (missing.length) {
+    return `Sylo is missing ${missing.map((p) => CHAT_PERMISSION_LABELS[p]).join(', ')} in #${channel.name ?? 'the channel'}.`;
+  }
+  return null;
+}
+
+/** Note a problem with the discussion thread: the history, the post, and the log. Never throws. */
+async function chatFailed(guild, key, id, reason) {
+  log.warn('module:applications', `discussion thread of application #${id}: ${reason}`);
+  try {
+    const sub = await getSubmission(key, id);
+    if (!sub) return;
+    await setSubmissionHistory(key, id, [
+      ...sub.history,
+      { at: Date.now(), by: null, action: 'chat_failed', note: cut(reason, 300) },
+    ]);
+    await refreshPost(guild, key, await getSubmission(key, id));
+  } catch (err) {
+    log.warn('module:applications', `could not note a thread problem: ${err.message}`);
+  }
+}
+
+/** Add one history entry about the thread. */
+async function chatHistory(key, id, action, by = null, note = '') {
+  const sub = await getSubmission(key, id);
+  if (sub) await setSubmissionHistory(key, id, [...sub.history, { at: Date.now(), by, action, note }]);
+}
+
+const chatButtons = (id) =>
+  new ActionRowBuilder().addComponents(
+    new ButtonBuilder()
+      .setCustomId(`apps:chatout:${id}`)
+      .setLabel('Remove applicant')
+      .setEmoji('🚪')
+      .setStyle(ButtonStyle.Secondary),
+    new ButtonBuilder()
+      .setCustomId(`apps:chatin:${id}`)
+      .setLabel('Add applicant')
+      .setEmoji('➕')
+      .setStyle(ButtonStyle.Secondary)
+  );
+
+/** The staff members to add to a thread: the members of the form's manager and ping roles, without bots. */
+function reviewersOf(guild, form, applicantId) {
+  const ids = new Set();
+  for (const roleId of [...form.managerRoleIds, ...form.pingRoleIds]) {
+    const role = guild.roles?.cache?.get?.(roleId);
+    for (const member of role?.members?.values?.() ?? []) {
+      if (ids.size >= CHAT_STAFF_CAP) return [...ids];
+      if (member.user?.bot || member.id === applicantId) continue;
+      ids.add(member.id);
+    }
+  }
+  return [...ids];
+}
+
+async function fetchThread(guild, threadId) {
+  if (!threadId) return null;
+  try {
+    return guild.channels.cache.get(threadId) ?? (await guild.channels.fetch(threadId));
+  } catch (err) {
+    if (!isMessageGone(err)) log.warn('module:applications', `could not look up a thread: ${err.message}`);
+    return null;
+  }
+}
+
+/**
+ * Open the private discussion thread of a new application, when its form wants one. A thread that cannot be
+ * opened never undoes the submission: the reason is noted (chatFailed).
+ */
+async function openChatThread(guild, key, form, id, userId) {
+  if (!form.applicantThread || !guildSupports(guild, 'privateThreads')) return;
+  // The history is written under the lock of decisions on this application, as every other writer does.
+  const failed = (reason) => withLock(`decide|${key}|${id}`, () => chatFailed(guild, key, id, reason));
+  const problem = chatThreadProblem(guild, form);
+  if (problem) {
+    await failed(problem);
+    return;
+  }
+  const channel = guild.channels.cache.get(form.applicantThreadChannelId);
+  let thread;
+  try {
+    thread = await channel.threads.create({
+      name: cut(`${form.name} #${id}`, 100),
+      type: ChannelType.PrivateThread,
+      invitable: false, // only staff (Manage Threads) bring people in, not the applicant
+      autoArchiveDuration: 10080,
+      reason: `Application #${id}`,
+    });
+  } catch (err) {
+    await failed(
+      err?.code === MAX_ACTIVE_THREADS
+        ? 'The server has as many active threads as Discord allows. Archive some threads.'
+        : `Sylo could not open it (${err.message}).`
+    );
+    return;
+  }
+  await setSubmissionChatThread(key, id, thread.id);
+
+  const notes = [];
+  const member = await fetchMember(guild, userId);
+  if (
+    member &&
+    channel.permissionsFor?.(member) &&
+    !hasPermission(channel.permissionsFor(member), 'ViewChannel')
+  ) {
+    notes.push(`the applicant cannot see #${channel.name ?? 'the channel'}, so they cannot open the thread`);
+  }
+  try {
+    await thread.members.add(userId);
+  } catch (err) {
+    notes.push(`the applicant could not be added (${err.message})`);
+  }
+  let missed = 0;
+  for (const staffId of reviewersOf(guild, form, userId)) {
+    // One at a time: discord.js waits out the rate limit of this route between them.
+    await thread.members.add(staffId).catch(() => {
+      missed += 1;
+    });
+  }
+  if (missed) notes.push(`${missed} staff member${missed === 1 ? '' : 's'} could not be added`);
+  try {
+    await thread.send({
+      content: [
+        `Discussion about the application **${escapeMarkdown(form.name)}** #${id} with <@${userId}>.`,
+        "Staff and the applicant can talk here. The staff's own discussion stays in the staff thread.",
+        'Staff can remove the applicant from this thread, and add them again, with the buttons below.',
+      ].join('\n'),
+      components: [chatButtons(id)],
+      allowedMentions: { parse: [], users: [userId] },
+    });
+  } catch (err) {
+    notes.push(`its first message could not be sent (${err.message})`);
+  }
+  if (notes.length) await failed(`Opened, but ${notes.join('; ')}.`);
+  // Staff may have decided while the thread was being opened: then it is closed at once, as a decision does.
+  await withLock(`decide|${key}|${id}`, async () => {
+    const now = await getSubmission(key, id);
+    if (now && now.status !== 'pending') await closeChatThread(guild, key, now, now.status);
+  });
+}
+
+const CLOSING_TEXT = {
+  accepted: 'The application was accepted.',
+  denied: 'The application was denied.',
+  withdrawn: 'The applicant withdrew the application.',
+};
+
+/**
+ * Close the discussion thread of an application that was decided or withdrawn: a note, then locked and
+ * archived (one edit), so it stays readable and nobody writes in it any more.
+ * @returns {Promise<string[]>} warnings
+ */
+async function closeChatThread(guild, key, sub, status) {
+  if (!sub?.chatThreadId) return [];
+  const thread = await fetchThread(guild, sub.chatThreadId);
+  if (!thread || thread.locked) return []; // gone, or closed already (a decision while it was being opened)
+  const text = `${CLOSING_TEXT[status] ?? 'The application was closed.'} This thread is now locked and archived; it stays readable.`;
+  try {
+    if (thread.archived && !thread.locked) await thread.setArchived(false, 'Application decided');
+    await thread.send({ content: text, allowedMentions: NO_MENTIONS });
+  } catch (err) {
+    log.warn('module:applications', `could not post in a discussion thread: ${err.message}`);
+  }
+  try {
+    await thread.edit({ locked: true, archived: true, reason: `Application #${sub.id} ${status}` });
+    return [];
+  } catch (err) {
+    log.warn('module:applications', `could not close a discussion thread: ${err.message}`);
+    await chatFailed(guild, key, sub.id, `Sylo could not close it (${err.message}).`);
+    return ['Sylo could not lock the discussion thread with the applicant.'];
+  }
+}
+
+/** "Remove applicant" and "Add applicant" in the discussion thread: staff only. */
+async function handleChatButton(interaction) {
+  const [, action, rawId] = interaction.customId.split(':');
+  const guild = interaction.guild;
+  const eph = (content) =>
+    interaction.reply({ content, flags: MessageFlags.Ephemeral, allowedMentions: NO_MENTIONS });
+  if (!guild) return undefined;
+  const key = guildKey(guild);
+  const sub = await getSubmissionAny(rawId);
+  if (!sub || sub.guildId !== key) return eph('That application no longer exists.');
+  const form = await loadForm(key, sub.formId);
+  if (!canManageApplications(interaction.member, interaction.memberPermissions, form)) {
+    return eph('Only staff with Manage Server or one of this form’s manager roles can do that.');
+  }
+  const thread = await fetchThread(guild, sub.chatThreadId);
+  if (!thread) return eph('This application has no discussion thread any more.');
+  const adding = action === 'chatin';
+  if (adding && sub.status !== 'pending') {
+    return eph(`The application was ${sub.status}, so its thread is closed. Nobody is added to it any more.`);
+  }
+  await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+  const done = (content) => interaction.editReply({ content, allowedMentions: NO_MENTIONS });
+  try {
+    const closed = thread.archived;
+    // A thread that archived itself after a week without messages is opened again for the change.
+    if (closed) await thread.setArchived(false, 'Staff changed who is in the thread');
+    if (adding) await thread.members.add(sub.userId);
+    else await thread.members.remove(sub.userId);
+    await thread.send({
+      content: adding
+        ? `<@${interaction.user.id}> added the applicant to this thread again.`
+        : `<@${interaction.user.id}> removed the applicant from this thread. Staff can keep talking here.`,
+      allowedMentions: NO_MENTIONS,
+    });
+    if (closed && sub.status !== 'pending') await thread.setArchived(true, 'Application decided');
+  } catch (err) {
+    log.warn('module:applications', `could not change a discussion thread: ${err.message}`);
+    return done(`Sylo could not ${adding ? 'add' : 'remove'} the applicant: ${err.message}`);
+  }
+  await withLock(`decide|${key}|${sub.id}`, () =>
+    chatHistory(key, sub.id, adding ? 'chat_added' : 'chat_removed', interaction.user.id)
+  );
+  return done(
+    adding ? 'The applicant was added to the thread.' : 'The applicant was removed from the thread.'
+  );
 }
 
 // --- starting -----------------------------------------------------------------------------------------------------
@@ -942,6 +1226,10 @@ export async function submitApplication({ guild, userId, formId, questions, answ
         .catch((err) => log.debug?.('module:applications', `no thread: ${err.message}`));
       if (thread?.id) await setSubmissionThread(key, id, thread.id);
     }
+    // The private thread with the applicant (Discord only). Never undoes the submission.
+    await openChatThread(guild, key, form, id, userId).catch((err) =>
+      log.warn('module:applications', `discussion thread of application #${id}: ${err.message}`)
+    );
 
     // Roles for the submit step, under the lock of decisions on this application: staff may already have
     // pressed Accept on the post. A decision that is there wins, and then the waiting role is not given.
@@ -1085,6 +1373,7 @@ export async function decideSubmission({
 
     const fresh = await getSubmission(key, id);
     warnings.push(...(await settlePost(guild, key, fresh, form)));
+    warnings.push(...(await closeChatThread(guild, key, fresh, status)));
 
     let dm = false;
     if (!memberGone && form) {
@@ -1171,6 +1460,7 @@ export async function withdrawSubmission({ guild, userId, formId = null, formTex
     );
     await setSubmissionRoles(key, id, result.failed, fresh.history);
     await refreshPost(guild, key, await getSubmission(key, id));
+    await closeChatThread(guild, key, fresh, 'withdrawn');
     return { ok: true, id };
   });
 }
@@ -1223,6 +1513,7 @@ registerComponent('applications', 'apps:', async (interaction) => {
   const action = interaction.customId.split(':')[1];
   if (action === 'accept' || action === 'deny') return handleStaffButton(interaction);
   if (action === 'dm') return handleDmButton(interaction);
+  if (action === 'chatin' || action === 'chatout') return handleChatButton(interaction);
   return undefined;
 });
 
@@ -1441,6 +1732,15 @@ on('applications', 'guildMemberRemove', async (member, _config, key) => {
   });
   for (const sub of await pendingOfUser(key, userId)) {
     const form = await loadForm(key, sub.formId);
+    if (sub.chatThreadId) {
+      // Discord takes them out of the private thread itself; staff are told why they are gone.
+      const thread = await fetchThread(guild, sub.chatThreadId);
+      await thread
+        ?.send({ content: 'The applicant left the server.', allowedMentions: NO_MENTIONS })
+        .catch((err) =>
+          log.warn('module:applications', `could not post in a discussion thread: ${err.message}`)
+        );
+    }
     if (form?.onLeave !== 'deny') continue;
     await decideSubmission({
       guild,
@@ -1474,7 +1774,7 @@ on('applications', 'messageDeleteBulk', async ({ messages }, _config, key) => {
 // --- privacy -----------------------------------------------------------------------------------------------------------------
 
 /**
- * Delete the posts (and staff thread) of a submission. 'ok' when they are deleted or gone, 'failed'
+ * Delete the posts (and the staff thread and discussion thread) of a submission. 'ok' when they are deleted or gone, 'failed'
  * when one could not be deleted (it is still public), so the caller keeps the ids.
  */
 async function deletePosts(guild, sub) {
@@ -1487,9 +1787,11 @@ async function deletePosts(guild, sub) {
     const state = await actOnMessage(guild, channelId, messageId, 'delete');
     if (state !== 'ok' && state !== 'gone') failed = true;
   }
-  if (sub.threadId) {
+  // The staff thread, and the discussion thread with the applicant (which holds what they wrote there).
+  for (const threadId of [sub.threadId, sub.chatThreadId]) {
+    if (!threadId) continue;
     try {
-      const thread = guild.channels.cache.get(sub.threadId) ?? (await guild.channels.fetch(sub.threadId));
+      const thread = guild.channels.cache.get(threadId) ?? (await guild.channels.fetch(threadId));
       if (thread) await thread.delete('Application removed');
     } catch (err) {
       if (!isMessageGone(err)) failed = true;

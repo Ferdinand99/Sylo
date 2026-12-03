@@ -9,7 +9,8 @@
 //                             'web'), questions (JSON snapshot of the questions as they were asked),
 //                             answers (JSON { "<question id>": "<answer>" }), the post (channel_id /
 //                             message_id) and an optional copy of it in the accepted or denied channel
-//                             (copy_channel_id / copy_message_id), the staff thread, decided_by / reason /
+//                             (copy_channel_id / copy_message_id), the staff thread, the private discussion thread
+//                             with the applicant (chat_thread_id, 5.4: SQLite migration 88), decided_by / reason /
 //                             decided_at, roles_pending (JSON list of role changes that failed and wait
 //                             for a retry), dm_note (which messages to the member could not be sent),
 //                             history (JSON list of what happened), cleared (1: the answers were erased
@@ -62,6 +63,7 @@ registerPostgresBootstrap(`
     copy_channel_id TEXT,
     copy_message_id TEXT,
     thread_id       TEXT,
+    chat_thread_id  TEXT,
     decided_by      TEXT,
     reason          TEXT NOT NULL DEFAULT '',
     decided_at      BIGINT,
@@ -83,6 +85,7 @@ registerPostgresBootstrap(`
   ALTER TABLE applications_submissions ADD COLUMN IF NOT EXISTS copy_channel_id TEXT;
   ALTER TABLE applications_submissions ADD COLUMN IF NOT EXISTS copy_message_id TEXT;
   ALTER TABLE applications_submissions ADD COLUMN IF NOT EXISTS thread_id TEXT;
+  ALTER TABLE applications_submissions ADD COLUMN IF NOT EXISTS chat_thread_id TEXT;
   ALTER TABLE applications_submissions ADD COLUMN IF NOT EXISTS decided_by TEXT;
   ALTER TABLE applications_submissions ADD COLUMN IF NOT EXISTS reason TEXT NOT NULL DEFAULT '';
   ALTER TABLE applications_submissions ADD COLUMN IF NOT EXISTS decided_at BIGINT;
@@ -200,6 +203,7 @@ export const submissionOf = (row) =>
     copyChannelId: row.copy_channel_id ?? null,
     copyMessageId: row.copy_message_id ?? null,
     threadId: row.thread_id ?? null,
+    chatThreadId: row.chat_thread_id ?? null,
     decidedBy: row.decided_by ?? null,
     reason: row.reason ?? '',
     decidedAt: row.decided_at == null ? null : Number(row.decided_at),
@@ -269,6 +273,9 @@ const s = {
   ),
   setThread: prepare(
     'UPDATE applications_submissions SET thread_id = ?, updated_at = ? WHERE guild_id = ? AND id = ?'
+  ),
+  setChatThread: prepare(
+    'UPDATE applications_submissions SET chat_thread_id = ?, updated_at = ? WHERE guild_id = ? AND id = ?'
   ),
   setRoles: prepare(
     'UPDATE applications_submissions SET roles_pending = ?, history = ?, updated_at = ? WHERE guild_id = ? AND id = ?'
@@ -512,6 +519,9 @@ export const clearSubmissionCopy = async (guildId, id, messageId) =>
   (await s.clearCopy.run(Date.now(), guildId, Number(id), messageId)).changes;
 export const setSubmissionThread = (guildId, id, threadId) =>
   s.setThread.run(threadId ?? null, Date.now(), guildId, Number(id));
+/** The private discussion thread with the applicant (5.4), or null when there is none. */
+export const setSubmissionChatThread = (guildId, id, threadId) =>
+  s.setChatThread.run(threadId ?? null, Date.now(), guildId, Number(id));
 export const setSubmissionRoles = (guildId, id, rolesPending, history) =>
   s.setRoles.run(
     JSON.stringify(rolesPending),

@@ -63,6 +63,8 @@ export function newDraft(data) {
     pingRoleIds: [],
     managerRoleIds: [],
     staffThread: false,
+    applicantThread: false,
+    applicantThreadChannelId: '',
     pendingRoleId: '',
     removeOnSubmitRoleIds: [],
     acceptAddRoleIds: [],
@@ -71,7 +73,7 @@ export function newDraft(data) {
     denyRemoveRoleIds: [],
     onLeave: 'keep',
     messages: { ...data.defaultMessages },
-    problems: { setup: null, roles: null, emoji: null },
+    problems: { setup: null, roles: null, emoji: null, chat: null },
   });
 }
 
@@ -720,6 +722,40 @@ export default function ApplicationsFormEditor({
           />
           Open a staff thread on each application (Discord only)
         </label>
+        <label className="v2-check">
+          <input
+            type="checkbox"
+            checked={Boolean(draft.applicantThread) && data.privateThreads !== false}
+            disabled={data.privateThreads === false}
+            onChange={(e) => set({ applicantThread: e.target.checked })}
+          />
+          Discussion thread with the applicant (Discord only)
+        </label>
+        {data.privateThreads === false ? (
+          <p className="v2-field-hint">
+            Fluxer has no private threads yet, so this server cannot have discussion threads. Staff can talk
+            with the applicant in DM.
+          </p>
+        ) : (
+          <p className="v2-field-hint">
+            Sylo opens a private thread for each application in a channel the applicant can see, and adds the
+            applicant and the members of the roles that may decide or are pinged. Staff can remove the
+            applicant, and add them again, with buttons in the thread. The staff thread stays staff only.
+          </p>
+        )}
+        {draft.applicantThread && data.privateThreads !== false ? (
+          <ChannelSelect
+            id="af-chat"
+            label="Channel for the discussion threads"
+            value={draft.applicantThreadChannelId ?? ''}
+            onChange={(applicantThreadChannelId) => set({ applicantThreadChannelId })}
+            channels={data.channels}
+            hint="A text channel the applicant can see (members may only read it). Sylo needs View Channel, Send Messages in Threads, Create Private Threads and Manage Threads there."
+          />
+        ) : null}
+        {draft.problems?.chat ? (
+          <p className="v2-note v2-row-warn">Discussion thread: {draft.problems.chat}</p>
+        ) : null}
       </div>
 
       <div className="v2-group v2-section-gap">

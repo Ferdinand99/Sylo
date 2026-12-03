@@ -54,7 +54,7 @@ const limits = {
     retentionDays: { min: 7, max: 3650 },
     panelText: { maxLength: 500 },
     panelTitle: { maxLength: 100 },
-    buttonEmoji: { maxLength: 64 },
+    buttonEmoji: { maxLength: 57 },
   },
   _embed: {},
 };
@@ -154,6 +154,7 @@ const answer = (over = {}) => ({
   webAddress: 'https://sylo.example/apply/123/<form>',
   threads: true,
   panelReactions: false,
+  privateThreads: true,
   defaultButtonEmoji: '📋',
   ...over,
 });
@@ -352,6 +353,44 @@ describe('Applications form', () => {
     expect(
       screen.getByText(/On Fluxer the panel shows reactions, so only standard emojis work/)
     ).toBeTruthy();
+  });
+
+  it('turns on the discussion thread with the applicant, with its channel, and shows a problem with it', async () => {
+    api.getModuleConfig.mockResolvedValue(
+      answer({
+        forms: [
+          form({
+            problems: { setup: null, roles: null, emoji: null, chat: 'Sylo is missing Manage Threads.' },
+          }),
+        ],
+      })
+    );
+    renderPage();
+    fireEvent.click((await screen.findAllByRole('button', { name: 'Edit' }))[0]);
+    await screen.findByTestId('application-form-editor');
+    expect(screen.getByText(/Discussion thread: Sylo is missing Manage Threads/)).toBeTruthy();
+    expect(screen.queryByLabelText('Channel for the discussion threads')).toBeNull();
+    fireEvent.click(screen.getByLabelText('Discussion thread with the applicant (Discord only)'));
+    fireEvent.change(screen.getByLabelText('Channel for the discussion threads'), {
+      target: { value: CHANNEL },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Save form' }));
+    await waitFor(() => expect(api.saveApplicationForm).toHaveBeenCalled());
+    const body = api.saveApplicationForm.mock.calls[0][2];
+    expect([body.applicantThread, body.applicantThreadChannelId, body.staffThread]).toEqual([
+      true,
+      CHANNEL,
+      false,
+    ]);
+  });
+
+  it('on Fluxer the discussion thread cannot be turned on: there are no private threads', async () => {
+    api.getModuleConfig.mockResolvedValue(answer({ privateThreads: false, threads: false }));
+    renderPage();
+    fireEvent.click((await screen.findAllByRole('button', { name: 'Edit' }))[0]);
+    await screen.findByTestId('application-form-editor');
+    expect(screen.getByLabelText('Discussion thread with the applicant (Discord only)').disabled).toBe(true);
+    expect(screen.getByText(/Fluxer has no private threads yet/)).toBeTruthy();
   });
 
   it('the submissions tab lists applications with filters and offers the export of one form', async () => {

@@ -25,6 +25,9 @@ const ACTION_TEXT = {
   withdrawn: 'Withdrawn',
   roles_failed: 'Some roles could not be changed',
   roles_retried: 'Roles retried',
+  chat_failed: 'Problem with the discussion thread',
+  chat_added: 'Applicant added to the discussion thread',
+  chat_removed: 'Applicant removed from the discussion thread',
 };
 
 /** One application: the answers, the history, accept or deny with a reason, retry roles, delete. */

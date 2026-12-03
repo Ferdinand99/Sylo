@@ -182,6 +182,21 @@ test('a form’s panel button icon is checked: a server emoji must exist, anythi
   }
 });
 
+test('the discussion thread with the applicant needs a channel, and the form says what Sylo lacks there', async () => {
+  const none = await api.post('/applications/forms', { ...FORM, name: 'Chat', applicantThread: true });
+  assert.equal(none.status, 400);
+  assert.match((await json(none)).error, /channel for the discussion threads/);
+  const form = await makeForm({ name: 'Chat', applicantThread: true, applicantThreadChannelId: CH.general });
+  assert.equal(form.applicantThread, true);
+  assert.equal(form.applicantThreadChannelId, CH.general);
+  assert.ok(form.problems.chat, 'the test channel cannot hold private threads, and the form says so');
+  const data = await json(await api.get('/modules/applications/config'));
+  assert.equal(data.privateThreads, true);
+  const off = await api.post(`/applications/forms/${form.id}`, { ...form, applicantThread: false });
+  assert.equal((await json(off)).form.problems.chat, null);
+  await api.post(`/applications/forms/${form.id}/delete`, {});
+});
+
 test('a server has at most 10 forms; one can be deleted and another made', async () => {
   const have = (await listForms(GID)).length;
   for (let i = have; i < MAX_FORMS; i += 1) await makeForm({ name: `Form ${i}` });

@@ -56,7 +56,8 @@ export const LIMITS = {
   panelText: { maxLength: 500 },
   panelTitle: { maxLength: 100 },
   panelFormIds: { maxItems: 10 },
-  buttonEmoji: { maxLength: 64 },
+  // the longest icon: an animated server emoji with a 32-character name and a 20-digit id
+  buttonEmoji: { maxLength: 57 },
 };
 
 /** How many panels a server can have. */
@@ -243,6 +244,10 @@ export function normaliseForm(raw = {}) {
     pingRoleIds: ids(raw, 'pingRoleIds'),
     managerRoleIds: ids(raw, 'managerRoleIds'),
     staffThread: raw?.staffThread === true,
+    // A private thread for each application in a channel the applicant can see, with the applicant and the
+    // reviewers in it (Discord only; see modules/applications.js, openChatThread).
+    applicantThread: raw?.applicantThread === true,
+    applicantThreadChannelId: snowflake(raw?.applicantThreadChannelId),
     pendingRoleId: snowflake(raw?.pendingRoleId),
     removeOnSubmitRoleIds: ids(raw, 'removeOnSubmitRoleIds'),
     acceptAddRoleIds: ids(raw, 'acceptAddRoleIds'),

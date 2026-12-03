@@ -12,7 +12,9 @@ rest of Sylo.
 
 - **View Channel**, **Read Message History**, **Send Messages** and **Embed Links** in the channel for
   new applications (and in the accepted and denied channels, when a form has them). A staff thread
-  also needs **Create Public Threads**.
+  also needs **Create Public Threads**. A [discussion thread with the applicant](#discussion-thread-with-the-applicant)
+  needs **View Channel**, **Send Messages in Threads**, **Create Private Threads** and **Manage Threads** in its
+  channel; the dashboard warns when one is missing.
 - **Manage Roles**, and a Sylo role **above** every role a form gives or takes away, when the form
   changes roles. Sylo checks this before a member starts and again when they submit, and refuses
   up front instead of doing half the work.
@@ -143,12 +145,42 @@ nothing an applicant wrote can ping anyone.
   If the old post cannot be deleted, nothing moves: the new post is taken back, the application stays on the old
   post (which shows the decision) and the dashboard says so, so a post with answers is never left behind without
   anything that points to it.
-- **Staff thread.** Optionally a thread on each post (Discord only; Fluxer has no threads yet).
+- **Staff thread.** Optionally a thread on each post (Discord only; Fluxer has no threads yet). It stays staff only:
+  it is in the staff channel, which the applicant cannot see.
+- **Discussion thread with the applicant.** Optionally a private thread for each application where staff and the
+  applicant talk (Discord only; see [below](#discussion-thread-with-the-applicant)).
 - **Withdraw.** The applicant can withdraw a pending application with `/apply withdraw [form]` or on the web
   page, **whatever state the form is in now** (closed, DM only, deleted, or the module off). The post stays, marked
   withdrawn, and the waiting role comes off.
 - **A member who leaves** while pending: per form, keep the application, or deny it automatically with the
   reason "Left the server" (the applicant is not messaged).
+
+## Discussion thread with the applicant
+
+A thread in the staff channel cannot be opened to the applicant: a thread follows the access of its channel, so the
+applicant could never see it, and the staff thread is for staff only. So a form can have a separate **discussion
+thread with the applicant** (next to the staff thread setting, Discord only):
+
+- You choose a **text channel the applicant can see**, for example `#application-chats` where members may only
+  read. For each new application Sylo opens a **private thread** there, named after the form and the number, and
+  adds the **applicant** and the members of the form's **roles that may decide** and **ping roles** (at most 25
+  staff, one at a time, so Discord's rate limit is never hit in a burst). Members with **Manage Threads** see every
+  private thread anyway. The applicant cannot invite anyone else.
+- The first message has **Remove applicant** and **Add applicant** buttons. Only staff (Manage Server or a role that
+  may decide) can use them; staff can take the applicant out and keep talking among themselves, and bring them
+  back. Each change is noted in the thread and in the application's history.
+- **Accepted, denied or withdrawn:** Sylo writes the result in the thread, then **locks and archives** it. It stays
+  readable for everyone in it; nobody writes in it any more and nobody is added. Staff can still remove the
+  applicant.
+- **The applicant leaves the server:** Discord takes them out of the thread, and Sylo notes it there. If the form
+  denies the applications of members who leave, the thread is closed as for a denial.
+- **Deleted with the application:** when staff delete the application, when the applicant uses `/forget`, and when
+  the retention deletes a decided application, the thread is deleted too.
+- **Nothing fails silently.** The dashboard shows a warning on the form (and on the permission check) when Sylo is
+  missing a permission in that channel or the channel is gone. If a thread cannot be opened (no permission, the
+  server has as many active threads as Discord allows, the applicant cannot see the channel or cannot be added), the
+  application still stands, the post shows the reason, the history notes it and it is logged.
+- **On Fluxer** there are no threads, private or public, so the setting cannot be turned on there.
 
 ## Roles
 
@@ -186,7 +218,7 @@ pass. Leave one empty to send nothing. A DM that fails is noted on the applicati
 
 Answers are personal data. They are never written to the logs.
 
-- **`/forget`** deletes the member's applications **and their posts** (and staff threads). If a post cannot
+- **`/forget`** deletes the member's applications **and their posts** (and staff threads and discussion threads). If a post cannot
   be deleted, the answers are erased anyway and only the ids are kept, so the post can be deleted later. Staff
   names on other people's applications are removed. The cooldown after a denial stays until it has run out,
   so `/forget` cannot be used to skip it.
@@ -194,11 +226,14 @@ Answers are personal data. They are never written to the logs.
 - **Retention.** Accepted, denied and withdrawn applications are deleted, with their posts, after a number of
   days you set (default **180**, at least **7**). Pending applications are never deleted by this. A post that cannot be
   deleted costs its application the answers at once (only the ids stay), and Sylo tries again every day.
-- Removing the server's data deletes the forms, applications and cooldowns.
+- Removing the server's data deletes the forms, panels, applications and cooldowns.
+- An application keeps the id of its discussion thread (if it has one), so the thread can be closed on the decision
+  and deleted with the application. What is written in the thread stays on Discord; Sylo does not store it.
 
 ## On Fluxer
 
-There are no slash commands, private replies, modals, buttons or threads. Members use `!apply start <form>`;
+There are no slash commands, private replies, modals, buttons or threads (so no staff thread and no discussion
+thread with the applicant). Members use `!apply start <form>`;
 choices and roles are numbered options of at most 10; the panel, the choice of DM or web, the preview's **Submit** and
 **Start over**, and **Accept** and **Deny** are reactions; staff use `!application accept <id> <reason>` for a reason. See
 [Fluxer](../fluxer.md).

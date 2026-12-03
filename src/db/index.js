@@ -1848,6 +1848,18 @@ export const MIGRATIONS = [
       insert.run(row.guild_id, text, channelId, messageId, messageId ? channelId : '', at, at);
     }
   },
+
+  // 88 (5.4): the private discussion thread an application can have with its applicant (src/db/applications.js:
+  // chat_thread_id; Postgres adds the same column with ADD COLUMN IF NOT EXISTS in its bootstrap). Kept so the
+  // thread can be closed on a decision and deleted with the application (/forget, retention, staff delete).
+  // It looks before it adds, so it can run twice.
+  (database) => {
+    const has = database
+      .prepare('PRAGMA table_info(applications_submissions)')
+      .all()
+      .some((c) => c.name === 'chat_thread_id');
+    if (!has) database.exec('ALTER TABLE applications_submissions ADD COLUMN chat_thread_id TEXT;');
+  },
 ];
 
 /** Highest schema version this build knows how to run. */
