@@ -2,6 +2,7 @@ import { useMemo, useState } from 'react';
 import { deleteApplicationForm, saveApplicationForm } from '../api.js';
 import { notify } from '../notify.js';
 import ChipPicker from './ChipPicker.jsx';
+import EmojiPicker from './EmojiPicker.jsx';
 import PlaceholderHint from './PlaceholderHint.jsx';
 import ApplicationQuestion from './ApplicationQuestion.jsx';
 import { confirmDialog } from './ConfirmDialog.jsx';
@@ -45,6 +46,7 @@ export function newDraft(data) {
     description: '',
     enabled: false,
     fillMode: 'both',
+    buttonEmoji: '',
     timeoutMinutes: 30,
     questions: [],
     requiredRoleIds: [],
@@ -69,7 +71,7 @@ export function newDraft(data) {
     denyRemoveRoleIds: [],
     onLeave: 'keep',
     messages: { ...data.defaultMessages },
-    problems: { setup: null, roles: null },
+    problems: { setup: null, roles: null, emoji: null },
   });
 }
 
@@ -130,6 +132,52 @@ function RolePicker({ label, value, onChange, roles, hint, id }) {
       <label htmlFor={id}>{label}</label>
       <ChipPicker id={id} kind="role" items={roles} value={value} onChange={onChange} />
       {hint ? <p className="v2-field-hint">{hint}</p> : null}
+    </div>
+  );
+}
+
+/** How the icon of a stored value is chosen: the default, no icon, or an emoji. */
+const iconMode = (value) => (!value ? 'default' : value === 'none' ? 'none' : 'emoji');
+
+/**
+ * The icon on the form's panel button: the default, an emoji (one of the server's own, or a standard one),
+ * or none. Where the panel is drawn as reactions (Fluxer) only standard emojis work, and "none" shows the
+ * default, because a reaction needs an emoji.
+ */
+function ButtonIconField({ value, onChange, limit, defaultEmoji, reactions, problem }) {
+  const [mode, setMode] = useState(iconMode(value));
+  const pickMode = (next) => {
+    setMode(next);
+    onChange(next === 'default' ? '' : next === 'none' ? 'none' : value && value !== 'none' ? value : '');
+  };
+  return (
+    <div className="v2-field">
+      <label htmlFor="af-icon-mode">Icon on the panel button</label>
+      <select id="af-icon-mode" value={mode} onChange={(e) => pickMode(e.target.value)}>
+        <option value="default">The default ({defaultEmoji})</option>
+        <option value="emoji">An emoji I choose</option>
+        <option value="none">No icon</option>
+      </select>
+      {mode === 'emoji' ? (
+        <div className="v2-field-row v2-emoji-row">
+          <input
+            id="af-icon"
+            type="text"
+            aria-label="Emoji for the panel button"
+            maxLength={limit.maxLength}
+            placeholder="🎮"
+            value={value === 'none' ? '' : value}
+            onChange={(e) => onChange(e.target.value.trim())}
+          />
+          <EmojiPicker onPick={(emoji) => onChange(emoji)} />
+        </div>
+      ) : null}
+      {problem ? <p className="v2-note v2-row-warn">Icon: {problem}</p> : null}
+      <p className="v2-field-hint">
+        {reactions
+          ? `On Fluxer the panel shows reactions, so only standard emojis work, and "No icon" shows ${defaultEmoji}.`
+          : `One emoji: a standard one or one of this server's own. Sylo checks it can use it. On Fluxer the panel shows reactions, so there "No icon" and a server emoji show ${defaultEmoji}.`}
+      </p>
     </div>
   );
 }
@@ -478,6 +526,14 @@ export default function ApplicationsFormEditor({
           />
           Open for applications
         </label>
+        <ButtonIconField
+          value={draft.buttonEmoji ?? ''}
+          onChange={(buttonEmoji) => set({ buttonEmoji })}
+          limit={limitOf(limits, 'buttonEmoji')}
+          defaultEmoji={data.defaultButtonEmoji ?? '📋'}
+          reactions={Boolean(data.panelReactions)}
+          problem={draft.problems?.emoji}
+        />
         <div className="v2-field">
           <label htmlFor="af-mode">Where members fill it in</label>
           <select id="af-mode" value={draft.fillMode} onChange={(e) => set({ fillMode: e.target.value })}>

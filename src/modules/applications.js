@@ -76,6 +76,7 @@ import { botRefusal } from './tempRoles.js';
 import { chatGrantRefusal } from '../web/middleware/roleGrants.js';
 import { cleanAnswer, cut } from './introductions.js';
 import {
+  DEFAULT_BUTTON_EMOJI,
   DEFAULT_RETENTION_DAYS,
   FILL_MODES,
   LIMITS,
@@ -90,6 +91,7 @@ import {
   idsOfAnswer,
   normaliseApplicationsConfig,
   normaliseForm,
+  parseButtonEmoji,
   rolesOfForm,
   validateAnswers,
 } from './lib/applicationsForm.js';
@@ -1237,19 +1239,65 @@ async function handleDmButton(interaction) {
 
 export const PANEL_DEFAULT_TEXT = 'Apply here! Choose a form below and Sylo guides you through it.';
 
-function panelPayload(forms, text) {
+/**
+ * Why the icon a form chose for its panel button cannot be used in this server, or null when it can. A
+ * Unicode emoji, the default and "none" always can. A custom emoji must be one of this server's own, be
+ * available (an emoji above the server's boost level is not), and not be limited to roles Sylo lacks.
+ * Where the panel is drawn as reactions (Fluxer) only Unicode emojis work, so a custom one is refused there.
+ * @returns {string | null}
+ */
+export function buttonEmojiProblem(guild, raw) {
+  const parsed = parseButtonEmoji(raw);
+  if (!parsed) return 'The button icon must be one emoji, an emoji of this server, or none.';
+  if (parsed.kind !== 'custom') return null;
+  if (!guildSupports(guild, 'components')) {
+    return 'On Fluxer the panel shows reactions, which can only use standard emojis. Pick a standard emoji, the default icon or none.';
+  }
+  const emoji = guild?.emojis?.cache?.get?.(parsed.id);
+  if (!emoji) return "That emoji is not one of this server's emojis (it may have been deleted).";
+  if (emoji.available === false) {
+    return 'That emoji cannot be used right now (the server may have lost the boost level it needs).';
+  }
+  const limitedTo = [...(emoji.roles?.cache?.keys?.() ?? [])];
+  const mine = guild.members?.me?.roles?.cache;
+  if (limitedTo.length && !limitedTo.some((id) => mine?.has?.(id))) {
+    return 'That emoji is limited to roles Sylo does not have.';
+  }
+  return null;
+}
+
+/**
+ * The icon of a form's panel button as a component emoji ({ name } or { id, name, animated }), or null for
+ * none. `reactions`: the panel is drawn as reactions (Fluxer), where every choice needs an emoji and only
+ * a Unicode one can be shown, so "none" and a custom emoji fall back to the default. A custom emoji that
+ * can no longer be used (deleted since the form was saved) falls back to the default too.
+ */
+export function panelEmojiOf(form, guild, { reactions = false } = {}) {
+  const parsed = parseButtonEmoji(form.buttonEmoji);
+  const fallback = { name: DEFAULT_BUTTON_EMOJI };
+  if (!parsed || parsed.kind === 'default') return fallback;
+  if (parsed.kind === 'none') return reactions ? fallback : null;
+  if (parsed.kind === 'unicode') return { name: parsed.value };
+  if (reactions || buttonEmojiProblem(guild, parsed.value)) return fallback;
+  return { id: parsed.id, name: parsed.name, animated: parsed.animated };
+}
+
+/** The message of a panel: one button per open form, or a menu when there are more than 5. */
+export function panelPayload(forms, text, { guild = null } = {}) {
+  const reactions = Boolean(guild) && !guildSupports(guild, 'components');
   const open = forms.filter((f) => f.enabled && !formSetupProblem(f)).slice(0, MAX_FORMS);
   const payload = { content: text || PANEL_DEFAULT_TEXT, allowedMentions: NO_MENTIONS, components: [] };
   if (open.length <= 5) {
     payload.components = [
       new ActionRowBuilder().addComponents(
-        ...open.map((f) =>
-          new ButtonBuilder()
+        ...open.map((f) => {
+          const button = new ButtonBuilder()
             .setCustomId(`appp:f:${f.id}`)
             .setLabel(cut(f.name, 80))
-            .setEmoji('📋')
-            .setStyle(ButtonStyle.Primary)
-        )
+            .setStyle(ButtonStyle.Primary);
+          const emoji = panelEmojiOf(f, guild, { reactions });
+          return emoji ? button.setEmoji(emoji) : button;
+        })
       ),
     ];
   } else {
@@ -1259,11 +1307,23 @@ function panelPayload(forms, text) {
           .setCustomId('appp:select')
           .setPlaceholder('Choose a form')
           .addOptions(
-            open.map((f) => ({
-              label: cut(f.name, 100),
-              value: String(f.id),
-              ...(f.description ? { description: cut(f.description.replace(/\s+/g, ' '), 100) } : {}),
-            }))
+            open.map((f) => {
+              // A menu option shows an icon only when the form chose one (the menu never had the default).
+              // A custom emoji that cannot be shown leaves the option without one.
+              const chosen = parseButtonEmoji(f.buttonEmoji);
+              const emoji =
+                chosen?.kind === 'unicode'
+                  ? { name: chosen.value }
+                  : chosen?.kind === 'custom' && !reactions && !buttonEmojiProblem(guild, chosen.value)
+                    ? { id: chosen.id, name: chosen.name, animated: chosen.animated }
+                    : null;
+              return {
+                label: cut(f.name, 100),
+                value: String(f.id),
+                ...(f.description ? { description: cut(f.description.replace(/\s+/g, ' '), 100) } : {}),
+                ...(emoji ? { emoji } : {}),
+              };
+            })
           )
       ),
     ];
@@ -1279,7 +1339,7 @@ function panelPayload(forms, text) {
 export async function publishPanel(guild, { channelId, text }, previous = {}) {
   const key = guildKey(guild);
   const forms = await loadForms(key);
-  const { open, payload } = panelPayload(forms, text);
+  const { open, payload } = panelPayload(forms, text, { guild });
   if (!open.length) {
     return {
       ok: false,

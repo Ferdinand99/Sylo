@@ -35,6 +35,7 @@ import {
   PLACEHOLDERS,
   PANEL_DEFAULT_TEXT,
   applicationsConfig,
+  buttonEmojiProblem,
   cancelFormSessions,
   decideSubmission,
   decisionGrantIds,
@@ -52,6 +53,7 @@ import {
   withRoleNames,
 } from '../../modules/applications.js';
 import {
+  DEFAULT_BUTTON_EMOJI,
   DEFAULT_MESSAGES,
   SHORT_TEXT_MAX,
   displayAnswer,
@@ -75,7 +77,11 @@ function formView(form, guild) {
   return {
     ...settings,
     version: form.updatedAt,
-    problems: { setup: formSetupProblem(form), roles: roleSetupProblem(guild, form) },
+    problems: {
+      setup: formSetupProblem(form),
+      roles: roleSetupProblem(guild, form),
+      emoji: buttonEmojiProblem(guild, form.buttonEmoji),
+    },
   };
 }
 
@@ -167,6 +173,9 @@ router.get(
       pending: await pendingCount(key),
       webAddress: appConfig.dashboardUrl ? `${appConfig.dashboardUrl}/apply/${key}/<form>` : null,
       threads: guildSupports(req.guild, 'threads'),
+      // The panel is drawn as reactions here (Fluxer): only Unicode emojis, and "none" shows the default.
+      panelReactions: !guildSupports(req.guild, 'components'),
+      defaultButtonEmoji: DEFAULT_BUTTON_EMOJI,
     });
   })
 );
@@ -197,6 +206,12 @@ function readForm(req, res) {
   const form = normaliseForm(req.body);
   if (!form.name) {
     res.status(400).json({ error: 'Give the form a name.' });
+    return null;
+  }
+  // The icon is checked as it was sent (the normaliser would quietly turn a wrong one into the default).
+  const emojiProblem = buttonEmojiProblem(req.guild, req.body?.buttonEmoji);
+  if (emojiProblem) {
+    res.status(400).json({ error: `Panel button icon: ${emojiProblem}` });
     return null;
   }
   // A required choice or role question with no options could never be answered.

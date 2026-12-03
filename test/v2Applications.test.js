@@ -138,6 +138,48 @@ test('editing a form keeps the question ids, moves the version, and a new fill m
   assert.equal((await api.post('/applications/forms/99999', FORM)).status, 404);
 });
 
+test('a form’s panel button icon is checked: a server emoji must exist, anything else must be one emoji', async () => {
+  const emojiId = '300000000000000777';
+  app.guild.emojis.cache.set(emojiId, {
+    id: emojiId,
+    name: 'hedge',
+    available: true,
+    roles: { cache: new Map() },
+  });
+  try {
+    const bad = await api.post('/applications/forms', { ...FORM, name: 'Icons', buttonEmoji: 'hello' });
+    assert.equal(bad.status, 400);
+    assert.match((await json(bad)).error, /one emoji/);
+    const gone = await api.post('/applications/forms', {
+      ...FORM,
+      name: 'Icons',
+      buttonEmoji: '<:gone:300000000000000778>',
+    });
+    assert.equal(gone.status, 400);
+    assert.match((await json(gone)).error, /not one of this server's emojis/);
+
+    const form = await makeForm({ name: 'Icons', buttonEmoji: `<:hedge:${emojiId}>` });
+    assert.equal(form.buttonEmoji, `<:hedge:${emojiId}>`);
+    assert.equal(form.problems.emoji, null);
+    const none = await api.post(`/applications/forms/${form.id}`, { ...form, buttonEmoji: 'none' });
+    assert.equal((await json(none)).form.buttonEmoji, 'none');
+    const back = await api.post(`/applications/forms/${form.id}`, {
+      ...form,
+      buttonEmoji: `<:hedge:${emojiId}>`,
+    });
+    assert.equal(back.status, 200);
+
+    // The emoji is deleted from the server later: the form says so, and the panel falls back to the default.
+    app.guild.emojis.cache.delete(emojiId);
+    const data = await json(await api.get('/modules/applications/config'));
+    assert.match(data.forms.find((f) => f.id === form.id).problems.emoji, /not one of this server's emojis/);
+    assert.equal(data.panelReactions, false, 'a Discord server has real buttons');
+    await api.post(`/applications/forms/${form.id}/delete`, {});
+  } finally {
+    app.guild.emojis.cache.delete(emojiId);
+  }
+});
+
 test('a server has at most 10 forms; one can be deleted and another made', async () => {
   const have = (await listForms(GID)).length;
   for (let i = have; i < MAX_FORMS; i += 1) await makeForm({ name: `Form ${i}` });

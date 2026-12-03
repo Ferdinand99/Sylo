@@ -30,6 +30,7 @@ Each form has:
 - a **fill mode**: **in DM or on the web** (the member chooses, the default for a new form), **DM only**,
   or **web only**. A DM-only form has no web form, and a web-only form is never asked in DM;
 - a time to answer in DM (default 30 minutes);
+- the **icon on its panel button**: the default (📋), an emoji you choose, or none (see [the panel](#the-panel-button-icon));
 - the [requirements](#requirements), the channels, the [roles](#roles), four [messages](#messages-to-the-applicant)
   and what happens when a member leaves.
 
@@ -59,6 +60,18 @@ cannot be opened before it has a question and a channel for new applications.
 What happens next depends on the fill mode. In DM: **Check your DMs** (private on Discord, a short notice
 that Sylo deletes on Fluxer) and the questions in DM. On the web: a link. On both: two choices, **Answer in
 DMs** and **Open on the web** (on Fluxer, two reactions).
+
+### The panel button icon
+
+Each form chooses the icon of its button on the panel: the **default** 📋, **an emoji** (a standard emoji, or one of
+the server's own emojis), or **no icon** (a button with only its name). Sylo checks a server emoji when the form is
+saved: it must be one of this server's emojis, be available (an emoji above the server's boost level is not), and not be
+limited to roles Sylo does not have. If the emoji is deleted later, the form shows a warning and the panel shows the
+default icon until you pick another. In the menu (more than 5 forms) an option shows only an icon the form chose.
+
+**On Fluxer** the panel shows reactions, and a reaction always needs an emoji: there **no icon** shows the default 📋,
+and a server emoji cannot be chosen (only standard emojis). Two choices with the same emoji get a number reaction for
+the second, as before.
 
 ### In DM
 

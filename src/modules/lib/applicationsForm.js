@@ -54,6 +54,7 @@ export const LIMITS = {
   'messages.denied': { maxLength: 1000 },
   retentionDays: { min: 7, max: 3650 },
   panelText: { maxLength: 500 },
+  buttonEmoji: { maxLength: 64 },
 };
 
 export const PLACEHOLDERS = ['{user}', '{server}', '{form}', '{reason}'];
@@ -65,6 +66,43 @@ export const DEFAULT_MESSAGES = Object.freeze({
   accepted: 'Good news {user}: your application for **{form}** in **{server}** was accepted. {reason}',
   denied: 'Your application for **{form}** in **{server}** was not accepted this time. {reason}',
 });
+
+// --- the panel button's icon -------------------------------------------------------------------------
+
+/** The icon a panel button gets when the form does not choose one. */
+export const DEFAULT_BUTTON_EMOJI = '📋';
+
+// One emoji as Discord and Fluxer draw it: a sequence from the Unicode emoji list (flags, skin tones, ZWJ
+// families, keycaps), or a single pictograph with or without the emoji variation selector.
+const UNICODE_EMOJI = /^(?:\p{RGI_Emoji}|\p{Extended_Pictographic}️?)$/v;
+const CUSTOM_EMOJI = /^<(a?):([A-Za-z0-9_]{1,32}):(\d{17,20})>$/;
+
+/**
+ * Read the icon a form chose for its panel button: '' (the default 📋), 'none', one Unicode emoji, or a
+ * custom emoji of the server written as Discord writes it (`<:name:id>`, `<a:name:id>` when animated).
+ * Anything else is null (not an icon). Whether a custom emoji exists and can be used is the caller's
+ * check (buttonEmojiProblem in modules/applications.js): this only reads the text.
+ * @returns {{ kind: 'default' } | { kind: 'none' } | { kind: 'unicode', value: string }
+ *   | { kind: 'custom', value: string, id: string, name: string, animated: boolean } | null}
+ */
+export function parseButtonEmoji(raw) {
+  const text = String(raw ?? '').trim();
+  if (!text) return { kind: 'default' };
+  if (text.toLowerCase() === 'none') return { kind: 'none' };
+  if (text.length > LIMITS.buttonEmoji.maxLength) return null;
+  const custom = CUSTOM_EMOJI.exec(text);
+  if (custom) {
+    return { kind: 'custom', value: text, id: custom[3], name: custom[2], animated: custom[1] === 'a' };
+  }
+  return UNICODE_EMOJI.test(text) ? { kind: 'unicode', value: text } : null;
+}
+
+/** The stored form of a button icon: '', 'none', the emoji, or `<:name:id>`. Not an icon: ''. */
+export function normaliseButtonEmoji(raw) {
+  const parsed = parseButtonEmoji(raw);
+  if (!parsed || parsed.kind === 'default') return '';
+  return parsed.kind === 'none' ? 'none' : parsed.value;
+}
 
 // --- normalising settings ---------------------------------------------------------------------------
 
@@ -183,6 +221,7 @@ export function normaliseForm(raw = {}) {
     description: clip(String(raw?.description ?? '').trim(), LIMITS.description.maxLength),
     enabled: raw?.enabled === true || raw?.enabled === 1,
     fillMode: oneOf(raw?.fillMode, FILL_MODES, 'both'),
+    buttonEmoji: normaliseButtonEmoji(raw?.buttonEmoji),
     timeoutMinutes: clampInt(raw?.timeoutMinutes, LIMITS.timeoutMinutes, DEFAULT_TIMEOUT_MINUTES),
     questions: normaliseQuestions(raw?.questions),
     requiredRoleIds: ids(raw, 'requiredRoleIds'),

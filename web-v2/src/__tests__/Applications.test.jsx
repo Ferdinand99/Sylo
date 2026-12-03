@@ -14,6 +14,7 @@ vi.mock('../api.js', () => ({
   publishApplicationsPanel: vi.fn(),
   unpublishApplicationsPanel: vi.fn(),
   getApplicationSubmissions: vi.fn(),
+  getGuildEmojis: vi.fn(),
   applicationsExportUrl: (guild, { formId, status, format }) =>
     `/api/v2/guilds/${guild}/applications/export?formId=${formId}&status=${status}&format=${format}`,
 }));
@@ -50,6 +51,7 @@ const limits = {
     'messages.denied': { maxLength: 1000 },
     retentionDays: { min: 7, max: 3650 },
     panelText: { maxLength: 500 },
+    buttonEmoji: { maxLength: 64 },
   },
   _embed: {},
 };
@@ -146,6 +148,8 @@ const answer = (over = {}) => ({
   pending: 0,
   webAddress: 'https://sylo.example/apply/123/<form>',
   threads: true,
+  panelReactions: false,
+  defaultButtonEmoji: '📋',
   ...over,
 });
 
@@ -310,6 +314,39 @@ describe('Applications form', () => {
     await waitFor(() => expect(api.deleteApplicationForm).toHaveBeenCalledWith(GUILD, 9));
     expect(confirmDialog).toHaveBeenCalled();
     expect(await screen.findByRole('button', { name: 'New form' })).toBeTruthy();
+  });
+
+  it('chooses the icon on the panel button: the default, an emoji, or none, and shows a problem with it', async () => {
+    api.getModuleConfig.mockResolvedValue(
+      answer({ forms: [form({ problems: { setup: null, roles: null, emoji: 'That emoji is gone.' } })] })
+    );
+    renderPage();
+    fireEvent.click((await screen.findAllByRole('button', { name: 'Edit' }))[0]);
+    await screen.findByTestId('application-form-editor');
+    expect(screen.getByText(/Icon: That emoji is gone/)).toBeTruthy();
+    const mode = screen.getByLabelText('Icon on the panel button');
+    expect(mode.value).toBe('default');
+    expect(screen.queryByLabelText('Emoji for the panel button')).toBeNull();
+    fireEvent.change(mode, { target: { value: 'emoji' } });
+    fireEvent.change(screen.getByLabelText('Emoji for the panel button'), { target: { value: '🎮' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save form' }));
+    await waitFor(() => expect(api.saveApplicationForm).toHaveBeenCalledTimes(1));
+    expect(api.saveApplicationForm.mock.calls[0][2].buttonEmoji).toBe('🎮');
+
+    fireEvent.change(screen.getByLabelText('Icon on the panel button'), { target: { value: 'none' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save form' }));
+    await waitFor(() => expect(api.saveApplicationForm).toHaveBeenCalledTimes(2));
+    expect(api.saveApplicationForm.mock.calls[1][2].buttonEmoji).toBe('none');
+  });
+
+  it('on Fluxer the icon hint says the panel is reactions and that no icon shows the default', async () => {
+    api.getModuleConfig.mockResolvedValue(answer({ panelReactions: true }));
+    renderPage();
+    fireEvent.click((await screen.findAllByRole('button', { name: 'Edit' }))[0]);
+    await screen.findByTestId('application-form-editor');
+    expect(
+      screen.getByText(/On Fluxer the panel shows reactions, so only standard emojis work/)
+    ).toBeTruthy();
   });
 
   it('the submissions tab lists applications with filters and offers the export of one form', async () => {
