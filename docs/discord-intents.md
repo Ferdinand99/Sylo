@@ -51,7 +51,8 @@ Sylo uses presence updates for two features, added in Sylo 5.4:
   Sylo gives them a role it created for this purpose and removes it when the
   stream ends. The role sits at the bottom of the role list and has no
   permissions. Admins can limit it to members with a chosen role and can have
-  Sylo post when someone goes live. Members can opt out with `/live optout`. See [live role](modules/live-role.md).
+  Sylo post when someone goes live. Members can opt out with `/live optout`.
+  See [live role](modules/live-role.md).
 - **Online members counter:** a server stats channel that shows how many
   members are online. See [server stats](modules/server-stats.md).
 

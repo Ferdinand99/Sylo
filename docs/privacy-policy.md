@@ -42,16 +42,20 @@ policy have it enabled). With it, Discord tells Sylo whether a member is online,
 and what they are doing (for example streaming, with a link to the stream). Two
 optional features use it:
 
-- **Live role** — while a member streams, Sylo gives them a role the server chose,
-  and takes it off when they stop. If the server wants, Sylo also posts in a channel
-  that the member is live, with the stream title and link.
+- **Live role** — while a member streams, Sylo gives them a role it created for this
+  purpose (at the bottom of the role list, with no permissions), and takes it off when
+  they stop. If the server wants, Sylo also posts in a channel that the member is live,
+  with the stream title and link.
 - **Server statistics: Online members** — a channel name shows how many members are
   not offline.
 
 Presence is processed in real time, as Discord sends it, and is **never stored**:
 Sylo does not write anyone's status, activities or stream links to its database or
-logs. The role is the only record of who is live. The only data kept is the list of
-members who opted out of the live role (server ID and user ID). To opt out, run
+logs. The role is the only record of who is live (Discord's own audit log shows the
+role change, with the reason "Live role: streaming" or "Live role: not streaming").
+To keep one member from being announced twice within 30 minutes, Sylo remembers in
+memory only, until it restarts, that the member was announced. The only data kept is
+the list of members who opted out of the live role (server ID and user ID). To opt out, run
 `/live optout` in the server: Sylo takes the role off you and never gives it to you
 there again. `/live optin` removes the opt-out, and so does `/forget`.
 
