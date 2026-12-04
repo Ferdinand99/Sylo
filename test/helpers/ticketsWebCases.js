@@ -788,7 +788,7 @@ export function webCases(prefix) {
       t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
       assert.deepEqual(await m.web.memberTyping({ ticket: own, member: w.m1 }), { ok: true, sent: true });
       assert.deepEqual(staff.events(), [
-        { event: 'typing', data: { ticketId: ticket.id, side: 'member', name: 'Ada#0001' } },
+        { event: 'typing', data: { ticketId: ticket.id, side: 'member', name: 'Ada#0001', staffId: '' } },
       ]);
       assert.equal(
         view.events().filter((e) => e.event === 'typing').length,
@@ -1473,7 +1473,7 @@ export function webCases(prefix) {
       });
       assert.deepEqual(member.events(), [{ event: 'typing', data: { ticketId: ticket.id, name: 'Nova' } }]);
       assert.deepEqual(staff.events(), [
-        { event: 'typing', data: { ticketId: ticket.id, side: 'staff', name: 'Nova' } },
+        { event: 'typing', data: { ticketId: ticket.id, side: 'staff', name: 'Nova', staffId: NOVA } },
       ]);
       assert.equal(
         (await m.web.staffTyping({ guild: w.guild, ticket, staffId: NOVA })).sent,
@@ -1647,7 +1647,18 @@ export function webCases(prefix) {
     for (const e of [...member.events(), ...staff.events()]) {
       assert.deepEqual(
         Object.keys(e.data).filter(
-          (k) => !['ticketId', 'id', 'change', 'status', 'waitingOn', 'name', 'side', 'reason'].includes(k)
+          (k) =>
+            ![
+              'ticketId',
+              'id',
+              'change',
+              'status',
+              'waitingOn',
+              'name',
+              'side',
+              'reason',
+              'staffId',
+            ].includes(k)
         ),
         [],
         `${e.event} carries only ids and states`

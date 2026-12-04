@@ -271,7 +271,8 @@ function shapeRow(t, { tags, guild, content }) {
 function inboxQuery(req) {
   const one = (v) => (typeof v === 'string' ? v : undefined);
   // A repeated or nested value (?view=mine&view=all) is not a view: refused, not guessed.
-  if ([req.query.view, req.query.status].some((v) => v !== undefined && typeof v !== 'string')) return null;
+  const given = [req.query.view, req.query.status, req.query.category, req.query.q];
+  if (given.some((v) => v !== undefined && typeof v !== 'string')) return null;
   const view = one(req.query.view) ?? 'all';
   const status = one(req.query.status) || undefined;
   if (!VIEWS.has(view) || (status !== undefined && !STATUSES.has(status))) return null;
@@ -746,22 +747,21 @@ ticketsRouter.post(
       .trim()
       .slice(0, DM_REPLY_MAX);
     if (!content) return fail(res, 'Write a reply first.');
-    if (seenUpTo !== undefined && !force) {
-      // Best effort for DM tickets (no lock here): another staff reply after what the writer saw is a collision too.
-      const newer = (await ticketMessages(ticket.id, afterCursor(seenUpTo))).filter(
-        (m) => m.author_kind === 'staff'
+    // The collision check is made when the reply is written, in the ticket's lock (not before it), so two staff answering
+    // together cannot both pass; the DM is sent after that.
+    const out = await relayStaffReply(ticket, staffId, content, {
+      seenUpTo: seenUpTo !== undefined && !force ? seenUpTo : null,
+    });
+    if (out.gone) return fail(res, 'Ticket not found', 404);
+    if (out.conflict) {
+      const view = await conversationView(req, ticket, { after: afterCursor(seenUpTo) });
+      return refusal(
+        res,
+        { status: 409, reason: 'conflict', error: 'Someone from staff replied while you were writing.' },
+        { messages: view.messages }
       );
-      if (newer.length) {
-        const view = await conversationView(req, ticket, { after: afterCursor(seenUpTo) });
-        return refusal(
-          res,
-          { status: 409, reason: 'conflict', error: 'Someone from staff replied while you were writing.' },
-          { messages: view.messages }
-        );
-      }
     }
-    const { delivered } = await relayStaffReply(ticket, staffId, content);
-    return res.json({ ok: true, delivered });
+    return res.json({ ok: true, delivered: out.delivered });
   })
 );
 

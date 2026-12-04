@@ -105,6 +105,9 @@ export function openSupportStream(url, handlers = {}, options = {}) {
   let pollTimer = null;
   let liveRetryTimer = null;
   let liveBackoff = o.liveRetryMs;
+  // Once another tab of this person took this one's place, a quick retry would take the place back from it, and the
+  // tabs would push each other out in turn. From then on the wait only grows; it never goes back to the short one.
+  let wasReplaced = false;
   let mode = null;
 
   const setMode = (next) => {
@@ -173,7 +176,10 @@ export function openSupportStream(url, handlers = {}, options = {}) {
     if (reason === 'timeout' || reason === 'error') return fail();
     stopTimers();
     controller?.abort();
-    if (reason === 'replaced') return startPolling();
+    if (reason === 'replaced') {
+      wasReplaced = true;
+      return startPolling();
+    }
     // Access is gone (or the feature was switched off): no more streaming; one check shows what the server says, and
     // live is tried again later.
     setMode('over');
@@ -208,7 +214,7 @@ export function openSupportStream(url, handlers = {}, options = {}) {
         return;
       }
       failures = 0;
-      liveBackoff = o.liveRetryMs;
+      if (!wasReplaced) liveBackoff = o.liveRetryMs;
       clearTimeout(liveRetryTimer);
       clearInterval(pollTimer);
       pollTimer = null;

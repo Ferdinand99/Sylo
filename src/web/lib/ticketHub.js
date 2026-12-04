@@ -75,6 +75,9 @@ const name = (v) => {
   const cut = [...clean].slice(0, 80).join('');
   return cut || undefined;
 };
+// The id of the staff member who is typing, for the other staff's pages (so a page can tell its own typing from a
+// colleague's with the same name). '' when there is none (a member typing); never anything but digits.
+const userId = (v) => (typeof v === 'string' && /^\d{1,25}$/.test(v) ? v : '');
 const reason = (v) => (typeof v === 'string' && /^[a-z_]{1,40}$/.test(v) ? v : undefined);
 
 /** For each kind and event: the fields it carries (each one cleaned by its function), and the level it needs. */
@@ -93,7 +96,10 @@ const EVENTS = Object.freeze({
     },
     message: { fields: { ticketId: int, id: int } },
     note: { fields: { ticketId: int, id: int }, minLevel: 'inbox' },
-    typing: { fields: { ticketId: int, side: oneOf('member', 'staff'), name }, minLevel: 'inbox' },
+    typing: {
+      fields: { ticketId: int, side: oneOf('member', 'staff'), name, staffId: userId },
+      minLevel: 'inbox',
+    },
     bye: { fields: { reason } },
   },
 });

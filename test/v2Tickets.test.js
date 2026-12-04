@@ -1295,7 +1295,8 @@ test('staff streams and member streams do not push each other out, and a person 
   );
   assert.ok(!member.events.some((e) => e.event === 'bye'), 'the member stream stayed');
   const open = hub._hubStats().streams;
-  assert.ok(open >= 2 && open <= 5, `${open} streams for one person, never more than five`);
+  // 1 member stream + 3 inbox streams: the caps are 2 and 3, so the six tabs left three open.
+  assert.equal(open, 4, `${open} streams: the member's one and the three newest inbox tabs`);
   for (const s of [member, ...tabs]) s.close();
 });
 
@@ -1384,4 +1385,137 @@ test('huge or odd cursors in the address are read as "everything" or "from the s
     200
   );
   assert.equal((await me.post(g(`/${w.id}/reply`), { content: 'ok', seenUpTo: 'junk' })).status, 409);
+});
+
+// --- review fixes ------------------------------------------------------------------------------------------------
+
+test('a closing message is checked before anything is closed: 2000 for a DM ticket, 4000 for a web ticket', async () => {
+  const me = await asInbox();
+  const sent = [];
+  const original = runtime.clients.discord.users.fetch;
+  runtime.clients.discord.users.fetch = async (id) => ({ id, tag: 'x', send: async (m) => sent.push(m) });
+  try {
+    const dm = await dmTicket();
+    const tooLongDm = await me.post(g(`/${dm.id}/status`), { status: 'solved', content: 'x'.repeat(2001) });
+    assert.equal(tooLongDm.status, 400);
+    const body = await tooLongDm.json();
+    assert.equal(body.reason, 'too_long');
+    assert.match(body.error, /at most 2000 characters/);
+    assert.equal((await tk.getTicket(dm.id)).status, 'open', 'not closed');
+    assert.equal(sent.length, 0);
+    assert.ok(!(await tk.ticketMessages(dm.id)).some((m) => m.author_kind === 'staff'), 'nothing was stored');
+    // 5000 characters used to close the ticket and then fail with a 500
+    assert.equal(
+      (await me.post(g(`/${dm.id}/status`), { status: 'solved', content: 'x'.repeat(5000) })).status,
+      400
+    );
+    assert.equal((await tk.getTicket(dm.id)).status, 'open');
+    // exactly the limit works, and the member gets it
+    const ok = await me.post(g(`/${dm.id}/status`), { status: 'solved', content: 'y'.repeat(2000) });
+    assert.equal(ok.status, 200);
+    assert.equal((await tk.getTicket(dm.id)).status, 'closed');
+    assert.ok(sent.length >= 1);
+
+    const w = await webTicket('810000000000000051');
+    assert.equal(
+      (await me.post(g(`/${w.id}/status`), { status: 'solved', content: 'x'.repeat(4001) })).status,
+      400
+    );
+    assert.equal((await tk.getTicket(w.id)).status, 'open');
+    assert.equal(
+      (await me.post(g(`/${w.id}/status`), { status: 'solved', content: 'x'.repeat(4000) })).status,
+      200
+    );
+    const closing = (await tk.ticketMessages(w.id)).find((m) => m.author_kind === 'staff');
+    assert.equal(closing.content.length, 4000, 'the whole text, not a silent cut');
+  } finally {
+    runtime.clients.discord.users.fetch = original;
+  }
+});
+
+test('DM replies at the same moment from the same view: one is written and sent, the others get the 409', async () => {
+  const dm = await dmTicket();
+  const sent = [];
+  const original = runtime.clients.discord.users.fetch;
+  // A slow DM, like Discord's: the old check ran before it and let every request through.
+  runtime.clients.discord.users.fetch = async (id) => ({
+    id,
+    tag: 'x',
+    send: async (m) => {
+      await new Promise((r) => setTimeout(r, 120));
+      sent.push(m);
+    },
+  });
+  try {
+    const people = [await asInbox(), await asInbox(), await asInbox(), await asInbox(), await asInbox()];
+    const seen = (await (await people[0].get(g(`/${dm.id}`))).json()).lastId;
+    const results = await Promise.all(
+      people.map((p, i) => p.post(g(`/${dm.id}/reply`), { content: `Reply ${i}`, seenUpTo: seen }))
+    );
+    assert.deepEqual(results.map((r) => r.status).sort(), [200, 409, 409, 409, 409]);
+    const staffRows = (await tk.ticketMessages(dm.id)).filter((m) => m.author_kind === 'staff');
+    assert.equal(staffRows.length, 1);
+    assert.equal(sent.length, 1, 'one DM, for the one reply that was written');
+    const loser = results.find((r) => r.status === 409);
+    assert.ok(Array.isArray((await loser.json()).messages));
+    assert.equal((await tk.getTicket(dm.id)).waiting_on, 'member');
+  } finally {
+    runtime.clients.discord.users.fetch = original;
+  }
+});
+
+test('a DM that fails after the reply is written marks the reply as not delivered, as before', async () => {
+  const dm = await dmTicket();
+  const original = runtime.clients.discord.users.fetch;
+  runtime.clients.discord.users.fetch = async (id) => ({
+    id,
+    tag: 'x',
+    send: async () => {
+      throw new Error('Cannot send messages to this user');
+    },
+  });
+  try {
+    const me = await asInbox();
+    const res = await me.post(g(`/${dm.id}/reply`), { content: 'Hello?' });
+    assert.equal(res.status, 200);
+    assert.equal((await res.json()).delivered, false);
+    const row = (await tk.ticketMessages(dm.id)).find((m) => m.author_kind === 'staff');
+    assert.equal(row.content, 'Hello?');
+    assert.equal(Number(row.delivered), 0, 'the staff see that the member did not get it');
+  } finally {
+    runtime.clients.discord.users.fetch = original;
+  }
+});
+
+test('a repeated q or category in the list is refused like a repeated view or status', async () => {
+  const me = await asEdit();
+  for (const query of [
+    '?q=a&q=b',
+    '?category=a&category=b',
+    '?view=all&view=mine',
+    '?status=open&status=open',
+  ]) {
+    const res = await me.get(g(query));
+    assert.equal(res.status, 400, query);
+  }
+  assert.equal((await me.get(g('?q=a&category=b'))).status, 200);
+});
+
+test('an assignment that was made is not reported as failed when the "joined" line is busy', async () => {
+  const w = await webTicket();
+  const nova = await asInbox({ name: 'Nova' });
+  const original = web._hooks.addJoinedLine;
+  let calls = 0;
+  web._hooks.addJoinedLine = async () => {
+    calls += 1;
+    throw new tk.TicketBusyError();
+  };
+  try {
+    const res = await nova.post(g(`/${w.id}/assign`), { assigneeId: nova.id, expected: null });
+    assert.equal(res.status, 200, 'the assignment won, so the answer is a success');
+    assert.equal(calls, 3, 'the line was tried again before it was left out');
+    assert.equal((await tk.getTicket(w.id)).assignee_id, nova.id);
+  } finally {
+    web._hooks.addJoinedLine = original;
+  }
 });

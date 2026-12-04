@@ -279,6 +279,33 @@ describe('openSupportStream', () => {
     close();
   });
 
+  it('a tab that keeps being replaced waits longer each time, so visible tabs do not push each other out in turn', async () => {
+    const [first, second, third, fourth] = [fakeResponse(), fakeResponse(), fakeResponse(), fakeResponse()];
+    const { fetchFn, close } = make([first, second, third, fourth]);
+    await settle();
+    first.push('event: bye\ndata: {"reason":"replaced"}\n\n');
+    await settle();
+    await vi.advanceTimersByTimeAsync(60_000); // the first retry: after a minute
+    await settle();
+    expect(fetchFn).toHaveBeenCalledTimes(2);
+    // it connected, and was replaced again at once: the next wait is not a minute again, but two
+    second.push('event: bye\ndata: {"reason":"replaced"}\n\n');
+    await settle();
+    await vi.advanceTimersByTimeAsync(119_000);
+    expect(fetchFn).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(1000);
+    await settle();
+    expect(fetchFn).toHaveBeenCalledTimes(3);
+    third.push('event: bye\ndata: {"reason":"replaced"}\n\n');
+    await settle();
+    await vi.advanceTimersByTimeAsync(239_000); // and then four
+    expect(fetchFn).toHaveBeenCalledTimes(3);
+    await vi.advanceTimersByTimeAsync(1000);
+    await settle();
+    expect(fetchFn).toHaveBeenCalledTimes(4);
+    close();
+  });
+
   it('after "over" it looks again after a minute: access that came back opens the stream', async () => {
     const gone = fakeResponse({ status: 404, type: 'application/json' });
     const back = fakeResponse();

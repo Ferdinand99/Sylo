@@ -85,6 +85,7 @@ const createStmt = prepare(
 `,
   { returningId: true }
 );
+const undeliveredStmt = prepare('UPDATE ticket_messages SET delivered = 0 WHERE id = ?');
 const touchStmt = prepare('UPDATE tickets SET last_at = ? WHERE id = ?');
 const touchStaffStmt = prepare('UPDATE tickets SET last_at = ?, last_staff_at = ? WHERE id = ?');
 const seenStmt = prepare('UPDATE tickets SET staff_seen_at = ? WHERE id = ?');
@@ -286,12 +287,15 @@ export async function addTicketMessage(ticketId, m) {
  * waits on the member. Two staff answering at the same moment: one wins, the other gets `{ conflict: true }` and
  * nothing is written for it (no reply, no "joined" line).
  * @param {number} ticketId
- * @param {{ authorId: string, content?: string, seenUpTo?: number | null, announceJoin?: boolean }} m
+ * `requireOpen: false` is for a DM ticket, whose reply was never refused for a closed ticket (the same lock and the same
+ * collision check, no status check).
+ * @param {number} ticketId
+ * @param {{ authorId: string, content?: string, seenUpTo?: number | null, announceJoin?: boolean, requireOpen?: boolean }} m
  * @returns {Promise<{ id: number, joinedId: number | null } | { conflict: true } | { closed: true } | { gone: true }>}
  */
 export async function postStaffReply(
   ticketId,
-  { authorId, content = '', seenUpTo = null, announceJoin = false }
+  { authorId, content = '', seenUpTo = null, announceJoin = false, requireOpen = true }
 ) {
   if (!isRowId(ticketId)) return { gone: true };
   const now = Date.now();
@@ -300,7 +304,7 @@ export async function postStaffReply(
     yield* lockTicket(tx, ticketId);
     const ticket = yield tx.get('SELECT status FROM tickets WHERE id = ?', ticketId);
     if (!ticket) return { gone: true };
-    if (ticket.status !== 'open') return { closed: true };
+    if (requireOpen && ticket.status !== 'open') return { closed: true };
     if (seenUpTo != null && (yield tx.get(NEWER_STAFF_SQL, ticketId, afterCursor(seenUpTo)))) {
       return { conflict: true };
     }
@@ -317,6 +321,11 @@ export async function postStaffReply(
     );
     return { id, joinedId };
   });
+}
+
+/** A staff message whose DM did not reach the member: shown as not delivered (a row is written before the DM is sent). */
+export async function markMessageUndelivered(messageId) {
+  await undeliveredStmt.run(messageId);
 }
 
 /**

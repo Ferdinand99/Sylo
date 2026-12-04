@@ -251,7 +251,7 @@ export default function TicketConversation() {
     return onLive((e) => {
       if (e.type === 'typing') {
         if (e.ticketId !== id) return;
-        if (e.side === 'staff' && me?.name && e.name === me.name) return; // that is you
+        if (e.side === 'staff' && me?.id && e.staffId === me.id) return; // that is you (by id: a colleague may share your name)
         setTyping(e.name);
         clearTimeout(typingTimer.current);
         typingTimer.current = setTimeout(() => setTyping(''), TYPING_SHOWN_MS);
@@ -456,6 +456,11 @@ export default function TicketConversation() {
 
   async function solve() {
     const text = reply.trim();
+    // The same limit as a reply on this kind of ticket, checked before anything is asked or closed.
+    if (overReply) {
+      setProblem(`A closing message can be at most ${replyMax} characters. This one has ${replyLength}.`);
+      return;
+    }
     const ok = await confirmDialog({
       title: `Mark ticket #${ticket.id} as solved?`,
       body: text

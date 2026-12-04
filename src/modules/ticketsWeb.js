@@ -96,6 +96,9 @@ function refuse(reason, extra = {}) {
 
 // --- text ------------------------------------------------------------------------------------------------------
 
+/** The most a closing message to a DM ticket may hold: the same as a staff reply on a DM ticket. */
+export const DM_CLOSING_MAX = 2000;
+
 /** The text of a message as stored: no NUL bytes (Postgres refuses them), line ends as \n, trimmed. */
 const cleanText = (value) =>
   String(value ?? '')
@@ -515,6 +518,19 @@ async function announceJoin(ticket, staffId) {
   return id;
 }
 
+/**
+ * The "joined" line for a change that has already happened (an assignment, a close): a line that is still locked after a
+ * few tries is left out, because the change must not be reported as failed for a line. Any other error is raised.
+ */
+async function announceJoinAfterChange(ticket, staffId) {
+  try {
+    await retryBusy(() => announceJoin(ticket, staffId));
+  } catch (err) {
+    if (!(err instanceof TicketBusyError)) throw err;
+    log.warn('tickets', `the joined line of ticket #${ticket.id} was left out (busy)`);
+  }
+}
+
 /** The state of a web ticket as the member's streams hear it. */
 const publishState = (ticket) => {
   if (ticket.source !== 'web') return;
@@ -626,7 +642,12 @@ export async function staffTyping({ guild, ticket, staffId }) {
       name: web.showStaffNames ? profile.name : 'Staff',
     });
   }
-  publishStaff(key, 'typing', { ticketId: row.id, side: 'staff', name: profile.name });
+  publishStaff(key, 'typing', {
+    ticketId: row.id,
+    side: 'staff',
+    name: profile.name,
+    staffId: String(staffId),
+  });
   return { ok: true, sent: true };
 }
 
@@ -646,7 +667,7 @@ export async function assignTicket({ guild, ticket, actorId, assigneeId, expecte
   }
   const done = await setAssignee(row.id, next, expected == null || expected === '' ? null : String(expected));
   if (!done) return refuse('assignee', { current: (await getTicket(row.id))?.assignee_id ?? null });
-  if (next !== null) await announceJoin(row, next);
+  if (next !== null) await announceJoinAfterChange(row, next);
   publishStaff(row.guild_id, 'ticket', { ticketId: row.id, change: 'assigned' });
   return { ok: true, ticket: await getTicket(row.id) };
 }
@@ -672,6 +693,12 @@ export async function setTicketStatus({ guildId, ticket, staffId, status, conten
   if (!['open', 'waiting', 'solved'].includes(status)) return refuse('bad_status');
   const key = row.guild_id;
   if (status === 'solved') {
+    // The closing text is checked first, against the limit of a reply on this kind of ticket: a text that is too long
+    // is refused before anything is closed, never after.
+    const max = row.source === 'web' ? CHAT_LIMITS.messageMaxLength : DM_CLOSING_MAX;
+    if (lengthOf(cleanText(content)) > max) {
+      return refuse('too_long', { error: `A closing message can be at most ${max} characters.` });
+    }
     if (row.status === 'open') await closeTicketWithNotice(row, staffId, content);
     return { ok: true, ticket: await getTicket(row.id) };
   }
@@ -726,10 +753,7 @@ export async function closeWebTicket(ticket, staffId, closingMessage) {
   if (text) {
     // The ticket is closed now, and the closing message must not be lost: a "joined" line that is still locked after a
     // few tries is left out, the message is not.
-    await retryBusy(() => announceJoin(ticket, staffId)).catch((err) => {
-      if (!(err instanceof TicketBusyError)) throw err;
-      log.warn('tickets', `the joined line of closed ticket #${ticket.id} was left out (busy)`);
-    });
+    await announceJoinAfterChange(ticket, staffId);
     const message = await addTicketMessage(ticket.id, {
       authorId: staffId,
       authorKind: 'staff',

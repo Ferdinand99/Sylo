@@ -103,7 +103,8 @@ test('the redirect works before sign-in, then the login brings the person to the
 
 test('every target in the mapping table is a real route of the new dashboard', () => {
   const app = readFileSync(new URL('../web-v2/src/App.jsx', import.meta.url), 'utf8');
-  const routes = [...app.matchAll(/<Route[^>]*\bpath="([^"]+)"/g)].map((m) => m[1]);
+  // A child written with a leading slash is absolute: the same address without it.
+  const routes = [...app.matchAll(/<Route[^>]*\bpath="([^"]+)"/g)].map((m) => m[1].replace(/^\//, ''));
   assert.ok(routes.length > 20, 'found the routes in App.jsx');
   const matches = (path) =>
     routes.some((route) =>

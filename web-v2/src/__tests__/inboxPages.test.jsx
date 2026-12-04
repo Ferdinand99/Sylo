@@ -1,8 +1,15 @@
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { MemoryRouter, Route, Routes } from 'react-router-dom';
+import { Suspense } from 'react';
+import {
+  MemoryRouter,
+  Route,
+  RouterProvider,
+  Routes,
+  createMemoryRouter,
+  createRoutesFromElements,
+} from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import TicketsInbox, { InboxEmpty } from '../pages/TicketsInbox.jsx';
-import TicketView from '../pages/TicketView.jsx';
+import { appRoutes } from '../App.jsx';
 import AppealsReview from '../pages/AppealsReview.jsx';
 import { AccessProvider } from '../access.jsx';
 
@@ -48,17 +55,24 @@ const GUILD = '123456789012345678';
 const USER_ID = '800000000000000006';
 const AT = Date.UTC(2030, 0, 5, 14, 2);
 
+/** The route of the inbox exactly as App.jsx declares it (not one this test makes up: the child path once did not match). */
+const findRoute = (list, id) => {
+  for (const r of list) {
+    if (r.id === id) return r;
+    const inner = r.children ? findRoute(r.children, id) : null;
+    if (inner) return inner;
+  }
+  return null;
+};
+const inboxRoute = findRoute(createRoutesFromElements(appRoutes), 'inbox');
+
 /** The inbox as the app mounts it: the list is the layout, the conversation (or the empty pane) is beside it. */
 function renderInbox(path = `/guilds/${GUILD}/tickets`, { level = null } = {}) {
+  const router = createMemoryRouter([inboxRoute], { initialEntries: [path] });
   const tree = (
-    <MemoryRouter initialEntries={[path]}>
-      <Routes>
-        <Route path="guilds/:guildId/tickets" element={<TicketsInbox />}>
-          <Route index element={<InboxEmpty />} />
-          <Route path=":ticketId" element={<TicketView />} />
-        </Route>
-      </Routes>
-    </MemoryRouter>
+    <Suspense fallback={<p>Loading page…</p>}>
+      <RouterProvider router={router} />
+    </Suspense>
   );
   return render(
     level ? (
@@ -584,6 +598,41 @@ describe('TicketConversation', () => {
     api.setTicketStatus.mockResolvedValue({ ok: true, ticket: ticket().ticket });
     fireEvent.click(screen.getByRole('button', { name: 'Open it again' }));
     await waitFor(() => expect(api.setTicketStatus).toHaveBeenLastCalledWith(GUILD, 42, 'open'));
+  });
+
+  it('does not send a closing message that is over the limit of this kind of ticket, and asks nothing first', async () => {
+    open();
+    const box = await screen.findByLabelText('Reply to Mira');
+    fireEvent.change(box, { target: { value: 'x'.repeat(4001) } });
+    fireEvent.click(screen.getByRole('button', { name: 'Mark solved' }));
+    expect(
+      await screen.findByText(/A closing message can be at most 4000 characters. This one has 4001./)
+    ).toBeTruthy();
+    expect(confirmDialog).not.toHaveBeenCalled();
+    expect(api.setTicketStatus).not.toHaveBeenCalled();
+  });
+
+  it('applies the shorter limit of a DM ticket to the closing message too', async () => {
+    api.getTicket.mockResolvedValue(ticket({ source: 'dm', category: null }));
+    open();
+    const box = await screen.findByLabelText('Reply to Mira');
+    fireEvent.change(box, { target: { value: 'x'.repeat(2001) } });
+    fireEvent.click(screen.getByRole('button', { name: 'Mark solved' }));
+    expect(await screen.findByText(/A closing message can be at most 2000 characters/)).toBeTruthy();
+    expect(api.setTicketStatus).not.toHaveBeenCalled();
+  });
+
+  it('hides your own typing by your id, and shows a colleague who has the same name', async () => {
+    open();
+    await screen.findByLabelText('Reply to Mira');
+    await waitFor(() => expect(openSupportStream).toHaveBeenCalled());
+    const { onEvent } = openSupportStream.mock.calls[0][1];
+    // you are Nova (900000000000000001)
+    onEvent('typing', { ticketId: 42, side: 'staff', name: 'Nova', staffId: '900000000000000001' });
+    await new Promise((r) => setTimeout(r, 30));
+    expect(screen.queryByText('Nova is typing…')).toBeNull();
+    onEvent('typing', { ticketId: 42, side: 'staff', name: 'Nova', staffId: '900000000000000077' });
+    expect(await screen.findByText('Nova is typing…')).toBeTruthy();
   });
 
   it('says that reading needs Inbox access when the server refuses a View person', async () => {

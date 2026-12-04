@@ -15,6 +15,8 @@ import {
   getTicket,
   addTicketMessage,
   closeTicket,
+  markMessageUndelivered,
+  postStaffReply,
   setWaitingOn,
   ticketMessages,
 } from '../db/tickets.js';
@@ -582,10 +584,17 @@ export async function ingestUserDM(guild, user, payload) {
 }
 
 /**
- * DM an anonymous staff reply to the ticket user and record it.
- * @returns {Promise<{ delivered: boolean }>}
+ * DM an anonymous staff reply to the ticket user and record it. The reply is written first, in the ticket's lock and
+ * with the check that no other staff reply came in after `seenUpTo` (the last message the writer saw; null skips it), so
+ * two staff answering at once cannot both pass; the DM is sent after that, and a DM that fails marks the row as not
+ * delivered.
+ * @param {object} ticket
+ * @param {string} staffUserId
+ * @param {string} content
+ * @param {{ seenUpTo?: number | string | null }} [opts]
+ * @returns {Promise<{ delivered: boolean, conflict?: true, gone?: true }>}
  */
-export async function relayStaffReply(ticket, staffUserId, content) {
+export async function relayStaffReply(ticket, staffUserId, content, { seenUpTo = null } = {}) {
   // A web ticket has no DM with the text in it: the reply is on the member's page (modules/ticketsWeb.js).
   if (ticket.source === 'web') {
     const { addStaffWebReply } = await import('./ticketsWeb.js');
@@ -593,6 +602,15 @@ export async function relayStaffReply(ticket, staffUserId, content) {
     return { delivered: reply.ok };
   }
   const guild = guildByKey(ticket.guild_id);
+  const written = await postStaffReply(ticket.id, {
+    authorId: staffUserId,
+    content,
+    seenUpTo,
+    requireOpen: false,
+  });
+  if (written.conflict) return { delivered: false, conflict: true };
+  if (written.gone) return { delivered: false, gone: true };
+  const { id } = written;
   const user = await clientOfGuild(guild)
     .users.fetch(ticket.user_id)
     .catch(() => null);
@@ -611,13 +629,7 @@ export async function relayStaffReply(ticket, staffUserId, content) {
       delivered = false;
     }
   }
-  const { id } = await addTicketMessage(ticket.id, {
-    authorId: staffUserId,
-    authorKind: 'staff',
-    content,
-    delivered,
-  });
-  await setWaitingOn(ticket.id, 'member');
+  if (!delivered) await markMessageUndelivered(id);
   publishStaff(ticket.guild_id, 'message', { ticketId: ticket.id, id });
   publishStaff(ticket.guild_id, 'ticket', { ticketId: ticket.id, change: 'message' });
   return { delivered };
