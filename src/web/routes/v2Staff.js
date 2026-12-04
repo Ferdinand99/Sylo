@@ -55,12 +55,17 @@ import {
   addStaffNote,
   addStaffWebReply,
   assignTicket,
+  publishPanel,
+  rotateLink,
   setTicketCategory,
   setTicketStatus,
   staffTyping,
   systemMessageText,
+  unpublishPanel,
+  webInfo,
   webSettings,
 } from '../../modules/ticketsWeb.js';
+import { normaliseWebConfig } from '../../modules/lib/ticketsWebConfig.js';
 import { staffTopic, subscribe } from '../lib/ticketHub.js';
 import { listAppeals, getAppeal } from '../../db/appeals.js';
 import { normaliseAppealsConfig, decideAndNotify } from '../../modules/appeals.js';
@@ -963,6 +968,70 @@ staffRouter.post(
       dmDelivered: Boolean(result.dmDelivered),
       unbanned: Boolean(result.unbanned),
     });
+  })
+);
+
+// Web tickets: the panels and the link -----------------------------------------------
+//
+// Panels are made, changed and removed here (never through the settings form, which cannot name a message). Each does
+// what it says on the platform and answers with the new state of the web ticket settings, so the page needs no second
+// request. All three post to a channel or edit messages, so they share the limit of the other publish routes.
+
+const panelAnswer = async (req, extra = {}) => ({
+  ...extra,
+  web: normaliseWebConfig((await getGuildModule(req.guild.id, 'tickets')).config.web, req.guild),
+  webInfo: await webInfo(req.guild, { editor: true }),
+});
+
+staffRouter.post(
+  '/tickets-web/panels/publish',
+  platformActionLimit,
+  asyncHandler(async (req, res) => {
+    const body = req.body && typeof req.body === 'object' ? req.body : {};
+    const result = await publishPanel(req.guild, {
+      panelId: body.panelId,
+      channelId: body.channelId,
+      text: body.text,
+      buttonLabel: body.buttonLabel,
+    });
+    if (!result.ok) return fail(res, result.error, result.status);
+    await recordAudit(req.guild.id, {
+      actor: moderatorDisplayName(req),
+      action: 'tickets:panel',
+      detail: `${body.panelId ? 'updated' : 'published'} a web ticket panel`,
+    });
+    return res.json(
+      await panelAnswer(req, { panel: result.panel, ...(result.warning && { warning: result.warning }) })
+    );
+  })
+);
+
+staffRouter.post(
+  '/tickets-web/panels/:panelId/unpublish',
+  platformActionLimit,
+  asyncHandler(async (req, res) => {
+    const result = await unpublishPanel(req.guild, req.params.panelId);
+    if (!result.ok) return fail(res, result.error, result.status);
+    await recordAudit(req.guild.id, {
+      actor: moderatorDisplayName(req),
+      action: 'tickets:panel',
+      detail: 'removed a web ticket panel',
+    });
+    return res.json(await panelAnswer(req));
+  })
+);
+
+staffRouter.post(
+  '/tickets-web/link/rotate',
+  platformActionLimit,
+  asyncHandler(async (req, res) => {
+    const result = await rotateLink(req.guild);
+    await recordAudit(req.guild.id, {
+      actor: moderatorDisplayName(req),
+      action: 'tickets:link',
+      detail: `replaced the web ticket link (${result.panels.length} panel(s) checked)`,
+    });
+    return res.json(await panelAnswer(req, { rotated: { closed: result.closed, panels: result.panels } }));
   })
 );
 

@@ -124,6 +124,87 @@ the public-leaderboard vanity slug.
 - **Modmail ticket transcripts** — the text and attachment URLs of ticket
   messages, from both the member and staff (see section 1).
 
+### Web tickets
+
+A server can let its members open a ticket on a web page instead of by direct
+message (Tickets module, "Web tickets"). A conversation there is stored in the
+same place as a modmail ticket, next to the modmail tickets of that server, and
+staff answer from the same inbox. Everything that is said about modmail
+tickets above and in section 7 holds for web tickets too; this section adds
+what is different.
+
+- **What is stored.** The ticket (the member's ID, the server, the category the
+  member chose, as the name it had then, its status, which side it waits for,
+  who it is assigned to, when it was made and last changed, and when the member
+  last opened it); every message in it, with its author (the member, a staff
+  member or the system), its time and its text (up to 4000 characters); the **pictures** a member or
+  staff member sent (see below); and the **internal notes** staff wrote about
+  the ticket (up to 2000 characters each, with the author's ID and the time).
+  Staff's saved replies (a title and a text the server's staff wrote, and who
+  made it) are server settings, not part of a conversation. Each server also
+  has one random 128-bit code that is the secret part of the address of its
+  ticket page; it stands for nothing else, and an admin can replace it at any
+  time, which makes the old address stop working at once.
+- **Where.** The text, the notes and the picture records (the ticket, the
+  message, who sent it, its type, size and dimensions, and when) are in the
+  database. The pictures themselves are files in Sylo's data folder
+  (`ticket-files`), named by a random code and kept in a folder per server. The
+  files are **not** in the database snapshots (section 7): after a restore a
+  picture can be gone, and its place on the page then says that it is no longer
+  available.
+- **Pictures.** PNG, JPEG and WebP pictures are decoded and stored again as a
+  new WebP picture (at most 2560 pixels on the long side, at most 8 MB when
+  sent), so the camera and location data (EXIF) and anything hidden behind a
+  picture is not kept. A GIF is checked and rebuilt from its pictures, without
+  comments or extra data. Nothing else is accepted.
+- **Who sees it.** The member sees their own conversations on the ticket page,
+  with the staff member's name and picture if the server shows them, and
+  otherwise only "Staff". Staff of the server with access to tickets (Manage
+  Server, the server's Inbox access, or a ticket staff role) see every
+  conversation, the member's name, how long they have been on the server and
+  how many earlier tickets they had, and the pictures. A person with only View
+  access to the dashboard sees that a ticket exists, who it is with and when it
+  moved, but not what was written. **Internal notes can be read only by staff
+  with access to tickets**: they are never shown to the member, never put in a
+  transcript or a DM, and never sent to the Sylo app. A picture can be opened
+  only by the member who owns the ticket and by staff with access to tickets,
+  never by anyone else with its address.
+- **Sign-in.** To open the page a member signs in with the platform their server
+  is on (Discord or Fluxer), as in section 3: Sylo receives their name, picture
+  and the list of servers they are in, and checks on every request that they are
+  a member of the server. The address of the page, before anyone signs in, shows
+  only the server's name, icon and look (the accent colour and background the
+  server chose for its public pages) and a sign-in button; it shows nothing
+  about any ticket. The ticket pages are not cached or indexed, they load no
+  visit-count or error-report script, and the secret part of their address is
+  removed from Sylo's own request logs and error reports.
+- **Live updates and notifications.** While a ticket page is open, Sylo tells it
+  in memory that something changed (ticket and message numbers, a status, who is
+  typing), never the text of a message or a note. When staff reply and the
+  member has no ticket page open, and the server has this switched on, Sylo may
+  send the member a direct message with the server's name, the ticket number and
+  a link, without the text of the reply (at most one every 15 minutes for a
+  ticket). Staff are notified as for modmail tickets: in the server's
+  notification channel (the text of the first message only if the server chose
+  that) and in the Sylo app (section 3); a picture without text is shown as
+  "Sent an image".
+- **Keeping and deleting.** Like modmail tickets: until the member is erased
+  with `/forget` or by an admin, until the server's "delete closed tickets after
+  N days" limit removes a closed ticket (the ticket, its messages, its notes,
+  its picture records and its picture files go together), or until Sylo is
+  removed from the server (the server's rows and its picture folder are
+  deleted). A daily clean-up also removes picture files that no record knows
+  about (older than an hour). `/forget` deletes the member's web tickets and
+  everything in them, including the internal notes about those tickets and the
+  pictures. For a staff member `/forget` removes their ID from the notes they
+  wrote, from the "assigned to" of tickets, from saved replies they made and
+  from pictures they sent in other people's tickets; the text stays, because it
+  belongs to the member's conversation or to the server.
+- **`/mydata`.** The member's tickets and messages are listed as modmail tickets
+  are, with the type (DM or web); their pictures are listed with their records
+  but without the picture; and the internal notes staff wrote about their
+  tickets are listed by **number and dates only, never their text**.
+
 ### Notifier bookkeeping *(no personal data)*
 
 "Have we already announced this" markers for free-game offers, Twitch / Kick
@@ -376,6 +457,8 @@ For any request the above does not cover, contact the Operator (section 9).
 | Poll creator record | Until the poll ends | Poll ends (row deleted automatically) |
 | Temporary voice channel owner + ban list | Until the channel empties | Channel empties (row deleted automatically); Bot removed |
 | Modmail ticket transcripts | Until erased, or the server's "delete closed tickets after N days" limit (off by default) | `/forget`; admin-assisted erasure; Bot removed; a closed ticket ageing past the server's limit |
+| Web tickets (messages, internal staff notes, picture records and the picture files) | Until erased, or the server's "delete closed tickets after N days" limit (off by default) | `/forget` (the member's tickets with everything in them; for staff, their ID is removed from notes, assignments, saved replies and pictures, and the text stays); admin-assisted erasure; Bot removed (the rows and the server's picture folder); a closed ticket ageing past the server's limit (its notes, picture records and files go with it); picture files that no record knows about, after an hour. The files are not in database snapshots |
+| The secret code in the address of a server's ticket page | Until an admin replaces it, or the Bot is removed | "New link" in the Tickets settings (the old address stops working at once); Bot removed |
 | Notifier bookkeeping *(no personal data)* | Rolling | Automatic pruning; Bot removed |
 | Game-stat cache | 5 minutes (configurable) for answers; lookups are deleted after 30 days | TTL expiry; daily sweep |
 | Dashboard account (per platform: user ID, username, avatar, servers you administer) | Until removed | Disconnecting that platform, or **Delete account**, on the account page or in the Sylo app; on request to the Operator |

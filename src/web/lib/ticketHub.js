@@ -435,6 +435,22 @@ export function closeUserStreams(userId, guildKey, why = 'forgotten') {
   return n;
 }
 
+/**
+ * Close the open member streams of a server with `bye`, and leave the staff inbox streams alone (the link to the
+ * member page was replaced, or web tickets were switched off: staff still work from the inbox).
+ * @returns {number} how many were closed
+ */
+export function closeMemberStreams(guildKey, why = 'closed') {
+  let n = 0;
+  const prefix = `member:${guildKey}:`;
+  for (const sub of [...subs]) {
+    if (sub.kind !== 'member' || !sub.topic.startsWith(prefix)) continue;
+    bye(sub, why);
+    n++;
+  }
+  return n;
+}
+
 /** Close every stream of a server, members' and staff's, with `bye` (web tickets were switched off). */
 export function closeGuild(guildKey, why = 'closed') {
   let n = 0;

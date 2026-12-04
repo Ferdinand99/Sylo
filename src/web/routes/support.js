@@ -24,7 +24,8 @@ import { loadImage } from '../../modules/lib/eventImage.js';
 import { webSettings } from '../../modules/ticketsWeb.js';
 import { identityFor } from '../lib/accountAuth.js';
 import { enabledProviders } from '../lib/oauthProviders.js';
-import { lookFor } from '../lib/publicLook.js';
+import { cssFor, lookFor } from '../lib/publicLook.js';
+import { readLookImage } from '../../db/publicLook.js';
 
 /** Where "How we handle your data" goes: the privacy policy of the instances run by the Sylo project. */
 export const PRIVACY_URL = 'https://github.com/Ferdinand99/Sylo/blob/main/docs/privacy-policy.md';
@@ -109,7 +110,8 @@ async function page(req, res, next, ticketId = null) {
       href: `/auth/${open.platform}/login?next=/support/${token}`,
       dmOnReply: open.settings.web.dmOnReply,
       privacyUrl: PRIVACY_URL,
-      look: await lookFor(open.key),
+      // The look is fetched at an address with the token in it, not the server id (which the link does not reveal).
+      look: await lookFor(open.key, { token }),
     });
   } catch (err) {
     return next(err);
@@ -151,6 +153,48 @@ router.get('/:token/icon', async (req, res, next) => {
     return next(err);
   }
 });
+
+// The look of the server (style sheet and background picture) for the sign-in page, at addresses keyed by the link's token:
+// the dashboard's own look addresses (/look/<server id>.<hash>.css) would tell anyone with the link which server this is.
+// The same rules as the page: only while the token means something, the same one not-found answer otherwise.
+const LOOK_FILE_RE = /^look\.([0-9a-f]{16})\.(css|webp)$/;
+router.get('/:token/:file', async (req, res, next) => {
+  try {
+    const m = LOOK_FILE_RE.exec(String(req.params.file));
+    if (!m) return next();
+    const open = await openToken(req.params.token);
+    if (!open) return notFound(res);
+    const [, hash, kind] = m;
+    const headers = {
+      'X-Content-Type-Options': 'nosniff',
+      'Content-Security-Policy': "default-src 'none'; sandbox",
+      'Cross-Origin-Resource-Policy': 'same-origin',
+      'Referrer-Policy': 'no-referrer',
+      'X-Robots-Tag': 'noindex, nofollow, noarchive',
+      // The address holds the hash of what it serves, and only the visitor's own browser may keep it.
+      'Cache-Control': 'private, max-age=3600',
+    };
+    if (kind === 'css') {
+      const css = await cssFor(open.key, hash, { token: req.params.token });
+      if (css == null) return notFound(res);
+      res.set({ ...headers, 'Content-Type': 'text/css; charset=utf-8' });
+      res.vary('Cookie');
+      return res.send(css);
+    }
+    const image = await readLookImage(open.key, hash);
+    if (!image) return notFound(res);
+    // Sylo only ever stores WebP here; the stored column is not trusted as a type.
+    res.set({ ...headers, 'Content-Type': 'image/webp', 'Content-Length': String(image.data.length) });
+    res.vary('Cookie');
+    return res.end(image.data);
+  } catch (err) {
+    return next(err);
+  }
+});
+
+// Anything else under /support is the one not-found page too (not the sign-in redirect of the dashboard, which would
+// say that this address exists).
+router.use((_req, res) => notFound(res));
 
 /**
  * In front of the dashboard's /v2/support/<token>... pages, which would send a signed-out visitor to the general sign-in:

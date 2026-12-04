@@ -328,6 +328,10 @@ export const ROUTE_ACCESS = Object.freeze({
   'POST /guilds/:guildId/tickets/:ticketId/category': 'inbox',
   'POST /guilds/:guildId/tickets/:ticketId/typing': 'inbox',
   'POST /guilds/:guildId/tickets/:ticketId/close': 'inbox',
+  // Web tickets: the panels in the channels and the link (the settings form is the tickets module's own config route).
+  'POST /guilds/:guildId/tickets-web/panels/publish': 'edit',
+  'POST /guilds/:guildId/tickets-web/panels/:panelId/unpublish': 'edit',
+  'POST /guilds/:guildId/tickets-web/link/rotate': 'edit',
   'GET /guilds/:guildId/appeals': 'view',
   'POST /guilds/:guildId/appeals/:id/decide': 'inbox',
   'GET /guilds/:guildId/commands': 'view',

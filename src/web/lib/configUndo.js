@@ -52,7 +52,8 @@ import { normaliseServerStats } from '../../modules/serverStats.js';
 import { normaliseStickyConfig } from '../../modules/sticky.js';
 import { normaliseSuggestionsConfig } from '../../modules/suggestions.js';
 import { normaliseTempRolesConfig } from '../../modules/tempRoles.js';
-import { normaliseTicketsConfig } from '../../modules/tickets.js';
+import { normaliseTicketsConfigKeeping } from '../../modules/tickets.js';
+import { webBlockReason } from '../../modules/lib/ticketsWebStatus.js';
 import { normaliseTwitchConfig } from '../../modules/twitchAlerts.js';
 import { normaliseVerificationConfig, ensureVerifyMessage } from '../../modules/verification.js';
 import { normaliseWelcomeChannelConfig } from '../../modules/welcomeChannel.js';
@@ -237,8 +238,14 @@ export const UNDOABLE = {
   },
   'temp-roles': { normalise: (cfg) => normaliseTempRolesConfig(cfg) },
   tickets: {
-    normalise: (cfg, { guild }) => {
-      const out = normaliseTicketsConfig(cfg);
+    // The panels stay as they are saved now: each is a message Sylo posted, which Sylo keeps track of (publishing
+    // changes them, an undo of a settings change must not point them at messages that are gone). A setting the earlier
+    // config never had goes back to its default.
+    normalise: (cfg, { guild, prev }) => {
+      const out = normaliseTicketsConfigKeeping(cfg, prev ?? {}, guild, {
+        absent: 'default',
+        enableWeb: !webBlockReason(guild),
+      });
       out.staffRoles = withoutEveryone(guild.id, out.staffRoles);
       return out;
     },

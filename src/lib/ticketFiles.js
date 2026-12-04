@@ -16,6 +16,7 @@
 // removes files that have no row, but never a row because its file is missing: a volume that is not mounted for a
 // moment must not wipe the metadata.
 import { randomBytes } from 'node:crypto';
+import { existsSync, statSync } from 'node:fs';
 import { mkdir, readFile as fsRead, rename, rm, writeFile, readdir, lstat, unlink } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { config } from '../config.js';
@@ -187,4 +188,30 @@ export async function sweepOrphans(knownIds, { minAgeMs = DEFAULT_MIN_AGE_MS } =
     }
   }
   return { removed };
+}
+
+/**
+ * Is the folder the images go in a place that survives replacing the container? Inside a container, a data folder on
+ * the same device as its parent is part of the container's own disk, not a mounted volume: the images (which are not
+ * in the database backup either) would be gone with the container. Outside a container nothing is said, since a
+ * plain folder is how such an install works. Only a hint for the settings page; nothing depends on it.
+ * @param {{ dataDir?: string, inContainer?: boolean, stat?: (p: string) => { dev: number } }} [opts]
+ * @returns {string | null} a sentence for the person who runs Sylo, or null
+ */
+export function dataVolumeProblem({
+  dataDir = dirname(fileRoot()),
+  inContainer = existsSync('/.dockerenv') || existsSync('/run/.containerenv'),
+  stat = statSync,
+} = {}) {
+  if (!inContainer) return null;
+  const advice =
+    'Mount the data folder as a volume (see the self-hosting guide), or the images are lost when the container is replaced.';
+  try {
+    if (stat(dataDir).dev === stat(dirname(dataDir)).dev) {
+      return `Ticket images are stored in the data folder, which is not a mounted volume here. ${advice}`;
+    }
+  } catch {
+    return `Ticket images are stored in the data folder, which Sylo cannot read right now. ${advice}`;
+  }
+  return null;
 }

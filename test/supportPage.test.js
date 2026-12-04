@@ -269,10 +269,95 @@ test("the server's own look (accent) is on the sign-in page, and the not-found p
   const token = await tokenFor(D_GUILD);
   await setPublicLook(D_GUILD, { accent: '#ff6600', background: 'none' });
   const html = await (await ownBrowser().get(`/support/${token}`)).text();
-  assert.match(html, /<link rel="stylesheet" href="\/look\/[a-z0-9-]+\.[0-9a-f]{16}\.css" \/>/);
+  assert.match(
+    html,
+    new RegExp(`<link rel="stylesheet" href="/support/${token}/look\\.[0-9a-f]{16}\\.css" />`)
+  );
   assert.match(html, /<body class="has-look">/);
   const missing = await (await ownBrowser().get(`/support/${'a'.repeat(32)}`)).text();
-  assert.doesNotMatch(missing, /\/look\//);
+  assert.doesNotMatch(missing, /\/look[/.]/);
   assert.doesNotMatch(missing, /has-look/);
   await setPublicLook(D_GUILD, { accent: '', background: 'none' });
+});
+
+// --- the look of the sign-in page does not reveal the server (N4) ---------------------------------------------------------
+
+const LOOK_LINK = (token) => new RegExp(`href="(/support/${token}/look\\.[0-9a-f]{16}\\.css)"`);
+const WEBP = Buffer.concat([Buffer.from('RIFF'), Buffer.from([4, 0, 0, 0]), Buffer.from('WEBPVP8 data')]);
+
+test('the look of the sign-in page is fetched at an address with the token in it, never the server id', async () => {
+  const { putLookImage } = await import('../src/db/publicLook.js');
+  const { imageHashOf } = await import('../src/lib/publicLook.js');
+  const token = await tokenFor(D_GUILD);
+  const hash = imageHashOf(WEBP);
+  await putLookImage(D_GUILD, 'upload', { hash, mime: 'image/webp', data: WEBP });
+  await setPublicLook(D_GUILD, { accent: '#ff6600', background: 'upload' });
+  try {
+    const b = ownBrowser();
+    const html = await (await b.get(`/support/${token}`)).text();
+    assert.ok(!html.includes(D_GUILD), 'the page does not hold the server id');
+    assert.ok(!html.includes('/look/'), 'nor the dashboard look address, which does');
+    const href = LOOK_LINK(token).exec(html)?.[1];
+    assert.ok(href, 'the style sheet is linked under the token');
+
+    // without a session, as the browser fetches it from the page
+    const css = await ownBrowser().get(href);
+    assert.equal(css.status, 200);
+    assert.match(css.headers.get('content-type'), /text\/css/);
+    const body = await css.text();
+    assert.match(body, /--accent: #ff6600/);
+    assert.ok(!body.includes(D_GUILD), 'the style sheet does not hold the server id');
+    const image = new RegExp(`url\\('(/support/${token}/look\\.[0-9a-f]{16}\\.webp)'\\)`).exec(body)?.[1];
+    assert.ok(image, 'the background is at an address under the token as well');
+    const pic = await ownBrowser().get(image);
+    assert.equal(pic.status, 200);
+    assert.equal(pic.headers.get('content-type'), 'image/webp');
+    assert.equal(pic.headers.get('x-content-type-options'), 'nosniff');
+    assert.match(pic.headers.get('content-security-policy'), /sandbox/);
+    assert.ok(Buffer.from(await pic.arrayBuffer()).equals(WEBP));
+    // the dashboard's own addresses are unchanged for the pages that are for signed-in people
+    const { lookFor } = await import('../src/web/lib/publicLook.js');
+    assert.match((await lookFor(D_GUILD)).css, new RegExp(`^/look/${D_GUILD}\\.`));
+  } finally {
+    await setPublicLook(D_GUILD, { accent: '', background: 'none' });
+  }
+});
+
+test('the look addresses of the sign-in page answer only while the link works, with the same not-found as the page', async () => {
+  const token = await tokenFor(D_GUILD);
+  await setPublicLook(D_GUILD, { accent: '#ff6600', background: 'none' });
+  try {
+    const html = await (await ownBrowser().get(`/support/${token}`)).text();
+    const href = LOOK_LINK(token).exec(html)[1];
+    assert.equal((await ownBrowser().get(href)).status, 200);
+    // another hash: the style sheet of an old look is not served
+    const stale = href.replace(/look\.[0-9a-f]{16}/, 'look.0000000000000000');
+    assert.equal((await ownBrowser().get(stale)).status, 404);
+    // not hex, wrong length, another file name
+    for (const bad of [
+      `/support/${token}/look.zz.css`,
+      `/support/${token}/look.${'a'.repeat(15)}.css`,
+      `/support/${token}/look.0000000000000000.svg`,
+      `/support/${token}/styles.css`,
+    ]) {
+      assert.equal((await ownBrowser().get(bad)).status, 404, bad);
+    }
+    // an unknown token gives the not-found page (and no look)
+    const [status, body] = await text(await ownBrowser().get(href.replace(token, 'a'.repeat(32))));
+    assert.equal(status, 404);
+    assert.doesNotMatch(body, /--accent/);
+    // web tickets off: the page and its look are gone together
+    await enable(D_GUILD, {}, false);
+    assert.equal((await ownBrowser().get(href)).status, 404);
+    await enable(D_GUILD);
+    assert.equal((await ownBrowser().get(href)).status, 200);
+    // a new link: the old look address is dead with it, the new one works
+    await rotateToken(D_GUILD);
+    assert.equal((await ownBrowser().get(href)).status, 404);
+    const fresh = await tokenFor(D_GUILD);
+    const html2 = await (await ownBrowser().get(`/support/${fresh}`)).text();
+    assert.equal((await ownBrowser().get(LOOK_LINK(fresh).exec(html2)[1])).status, 200);
+  } finally {
+    await setPublicLook(D_GUILD, { accent: '', background: 'none' });
+  }
 });

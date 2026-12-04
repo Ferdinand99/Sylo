@@ -511,6 +511,13 @@ function ticketBody({ file = null, ...fields }) {
   form.append('file', file, file.name || 'image');
   return { body: form };
 }
+// Web tickets: the panels in the channels and the link to the member page (Edit access). Each answers with the new
+// state of the settings page: { web, webInfo, ... }.
+export const publishTicketPanel = (guildId, body) =>
+  postJson(`${g(guildId)}/tickets-web/panels/publish`, body);
+export const unpublishTicketPanel = (guildId, panelId) =>
+  postJson(`${g(guildId)}/tickets-web/panels/${encodeURIComponent(panelId)}/unpublish`, {});
+export const rotateTicketLink = (guildId) => postJson(`${g(guildId)}/tickets-web/link/rotate`, {});
 /** The inbox: DM and web tickets in one list. `filters`: view (mine|unassigned|all), status (open|waiting|solved), category, q. */
 export const getTickets = async (guildId, filters = {}) => {
   const query = new URLSearchParams();

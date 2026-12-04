@@ -14,7 +14,7 @@ import { withRowIds } from '../../web/lib/rowIds.js';
 
 /**
  * The limits of the settings, in the dotted form modules/limits.js serves to the dashboard. They are relative to the
- * tickets module's config, so a field of the web part starts with `web`. (Task 5 adds them to the tickets limits.)
+ * tickets module's config, so a field of the web part starts with `web`. (modules/tickets.js adds them to its `LIMITS`).
  */
 export const WEB_LIMITS = Object.freeze({
   'web.categories': { maxItems: 10 },

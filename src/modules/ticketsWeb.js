@@ -22,9 +22,9 @@ import { config } from '../config.js';
 import { log } from '../lib/log.js';
 import { notifyTicketActivity } from '../lib/push.js';
 import { sweepMap } from '../lib/sweepMap.js';
-import { putFile, deleteFiles } from '../lib/ticketFiles.js';
+import { putFile, deleteFiles, dataVolumeProblem } from '../lib/ticketFiles.js';
 import { clientOfGuild, guildByKey, guildKey } from '../platform/platformOf.js';
-import { getGuildModule } from '../db/modules.js';
+import { getGuildModule, setGuildModule } from '../db/modules.js';
 import {
   TicketBusyError,
   addJoinedLine,
@@ -43,8 +43,8 @@ import {
   setWaitingOn,
   ticketMessages,
 } from '../db/tickets.js';
-import { addFileRow, addNote, afterCursor, tokenFor } from '../db/ticketWeb.js';
-import { hasMemberStream, publishMember, publishStaff } from '../web/lib/ticketHub.js';
+import { addFileRow, addNote, afterCursor, rotateToken, tokenFor } from '../db/ticketWeb.js';
+import { closeMemberStreams, hasMemberStream, publishMember, publishStaff } from '../web/lib/ticketHub.js';
 import {
   CHAT_LIMITS,
   WEB_LIMITS,
@@ -53,6 +53,14 @@ import {
   normaliseWebConfig,
   systemMessageText,
 } from './lib/ticketsWebConfig.js';
+import {
+  actOnMessage,
+  channelProblem,
+  lookupTextChannel,
+  panelPayload,
+  permissionProblem,
+} from './lib/ticketsPanel.js';
+import { webBlockReason, webBlockers } from './lib/ticketsWebStatus.js';
 import { closeTicketWithNotice, notifyStaff } from './tickets.js';
 
 /** What this file calls out to, replaceable by a test (the push relay and the image row). */
@@ -835,4 +843,243 @@ export async function notifyMemberOfReply(ticket, kind) {
 export async function supportLink(key) {
   if (!config.dashboardUrl) return null;
   return `${config.dashboardUrl}/support/${await tokenFor(key)}`;
+}
+
+// --- panels, the link and what the settings page says ------------------------------------------------------------
+
+// The settings of web tickets are one JSON document (the tickets module's config). Everything that changes the panels or
+// the link, and the settings form's own save, runs one at a time per server, each reading the stored settings when its
+// turn comes: a save of the form can then never write back an older list of panels over a message that was just
+// published.
+const tails = new Map();
+/**
+ * Run `fn` after the earlier work of this server's web ticket settings has finished.
+ * @template T
+ * @param {string} key  the server key
+ * @param {() => Promise<T>} fn
+ * @returns {Promise<T>}
+ */
+export function withTicketsLock(key, fn) {
+  const run = (tails.get(key) ?? Promise.resolve()).catch(() => {}).then(fn);
+  const tail = run
+    .catch(() => {})
+    .finally(() => {
+      if (tails.get(key) === tail) tails.delete(key);
+    });
+  tails.set(key, tail);
+  return run;
+}
+
+const panelFail = (status, error) => ({ ok: false, status, error });
+const SNOWFLAKE = /^\d{17,20}$/;
+const cut = (value, max) => [...String(value ?? '').trim()].slice(0, max).join('').trimEnd();
+
+/** Store `panels` as the server's panel list, leaving every other setting as stored now. */
+async function savePanels(key, guild, panels) {
+  const { config: cfg } = await getGuildModule(key, 'tickets');
+  const web = normaliseWebConfig(cfg.web, guild);
+  const next = normaliseWebConfig({ ...web, panels }, guild);
+  await setGuildModule(key, 'tickets', { config: { ...cfg, web: next } });
+  return next.panels;
+}
+
+/** The refusal for "web tickets cannot be used here", or null. */
+function notUsable(guild, settings) {
+  if (!settings.moduleOn || !settings.web.enabled) {
+    return 'Switch on the Tickets module and web tickets, and save, before you publish a panel.';
+  }
+  return webBlockReason(guild);
+}
+
+/**
+ * Publish a panel in a channel: a new one, or (with `panelId`) change one that exists. An existing panel in the same
+ * channel is edited in place; in another channel (or when its message was deleted) the new message is sent first and
+ * the old one deleted after. The panel's text, button label, channel and message are stored only once the message
+ * is there.
+ * @param {object} guild
+ * @param {{ panelId?: string, channelId: string, text?: string, buttonLabel?: string }} input
+ * @returns {Promise<{ ok: true, panel: object, warning?: string } | { ok: false, status: number, error: string }>}
+ */
+export async function publishPanel(guild, { panelId, channelId, text, buttonLabel } = {}) {
+  const key = guildKey(guild);
+  return withTicketsLock(key, async () => {
+    const settings = await webSettings(key);
+    const blocked = notUsable(guild, settings);
+    if (blocked) return panelFail(409, blocked);
+    const { web } = settings;
+    if (!web.categories.length)
+      return panelFail(400, 'Add at least one category before you publish a panel.');
+    const existing =
+      panelId === undefined || panelId === null ? null : web.panels.find((p) => p.id === String(panelId));
+    if (panelId !== undefined && panelId !== null && !existing) {
+      return panelFail(404, 'That panel does not exist (it may have been removed).');
+    }
+    const max = WEB_LIMITS['web.panels'].maxItems;
+    if (!existing && web.panels.length >= max)
+      return panelFail(400, `A server can have at most ${max} panels.`);
+    if (!SNOWFLAKE.test(String(channelId ?? '')))
+      return panelFail(400, 'Pick the channel for the panel first.');
+    const channel = await lookupTextChannel(guild, String(channelId));
+    if (!channel) return panelFail(400, 'Sylo cannot find that channel. Pick another one.');
+    const problem = permissionProblem(guild, channel);
+    if (problem) return panelFail(400, problem);
+
+    const row = {
+      id: existing?.id ?? '',
+      channelId: channel.id,
+      messageId: '',
+      text: cut(text, WEB_LIMITS['web.panels[].text'].maxLength),
+      buttonLabel: cut(buttonLabel, WEB_LIMITS['web.panels[].buttonLabel'].maxLength),
+    };
+    const link = await supportLink(key);
+    const payload = panelPayload({ link, text: row.text, buttonLabel: row.buttonLabel });
+
+    let warning;
+    if (existing?.messageId && existing.channelId === channel.id) {
+      const state = await actOnMessage(guild, channel.id, existing.messageId, 'edit', payload);
+      if (state === 'ok') row.messageId = existing.messageId;
+      else if (state !== 'gone') {
+        return panelFail(
+          502,
+          'Sylo could not update the panel message. Check that it can see the channel, then try again.'
+        );
+      }
+    }
+    if (!row.messageId) {
+      let sent;
+      try {
+        sent = await channel.send(payload);
+      } catch (err) {
+        return panelFail(502, String(err?.message || 'Publishing failed.'));
+      }
+      row.messageId = sent.id;
+      if (existing?.messageId) {
+        const state = await actOnMessage(guild, existing.channelId, existing.messageId, 'delete');
+        if (state !== 'ok' && state !== 'gone') {
+          warning = 'The new panel is published, but the old message could not be deleted.';
+        }
+      }
+    }
+
+    const stored = (await getGuildModule(key, 'tickets')).config;
+    const current = normaliseWebConfig(stored.web, guild).panels;
+    const panels = existing ? current.map((p) => (p.id === existing.id ? row : p)) : [...current, row];
+    const saved = await savePanels(key, guild, panels);
+    const panel = existing ? saved.find((p) => p.id === existing.id) : saved.at(-1);
+    return { ok: true, panel, ...(warning && { warning }) };
+  });
+}
+
+/**
+ * Take a panel down: delete its message and forget the panel. When the message cannot be deleted (Sylo lacks Manage
+ * Messages) the panel stays, so its message is still known and can be removed later.
+ * @returns {Promise<{ ok: true } | { ok: false, status: number, error: string }>}
+ */
+export async function unpublishPanel(guild, panelId) {
+  const key = guildKey(guild);
+  return withTicketsLock(key, async () => {
+    const { web } = await webSettings(key);
+    const panel = web.panels.find((p) => p.id === String(panelId));
+    if (!panel) return panelFail(404, 'That panel does not exist (it may have been removed).');
+    if (panel.messageId) {
+      const state = await actOnMessage(guild, panel.channelId, panel.messageId, 'delete');
+      if (state !== 'ok' && state !== 'gone') {
+        return panelFail(
+          502,
+          'Sylo could not delete the panel message: it needs Manage Messages in that channel. Delete the message yourself, or give Sylo the permission and try again.'
+        );
+      }
+    }
+    await savePanels(
+      key,
+      guild,
+      web.panels.filter((p) => p.id !== panel.id)
+    );
+    return { ok: true };
+  });
+}
+
+/**
+ * Make a new link. The old one stops working at once (one statement replaces the token), the member pages that are open
+ * on it are closed, and every panel is edited to carry the new link. A panel that cannot be edited is reported (its
+ * message may have been deleted, or Sylo lost access); the link is replaced anyway, since the point is to kill the old
+ * one. A panel whose message is gone is marked as not published.
+ * @returns {Promise<{ ok: true, link: string | null, closed: number, panels: Array<{ id: string, ok: boolean, error?: string }> }>}
+ */
+export async function rotateLink(guild) {
+  const key = guildKey(guild);
+  return withTicketsLock(key, async () => {
+    await rotateToken(key);
+    const closed = closeMemberStreams(key, 'link_changed');
+    const link = await supportLink(key);
+    const { web } = await webSettings(key);
+    const results = [];
+    const lost = new Set();
+    for (const panel of web.panels) {
+      if (!panel.messageId) {
+        results.push({ id: panel.id, ok: true });
+        continue;
+      }
+      if (!link) {
+        results.push({
+          id: panel.id,
+          ok: false,
+          error: 'The panel still has the old link: this instance has no public dashboard address.',
+        });
+        continue;
+      }
+      const payload = panelPayload({ link, text: panel.text, buttonLabel: panel.buttonLabel });
+      const state = await actOnMessage(guild, panel.channelId, panel.messageId, 'edit', payload);
+      if (state === 'ok') results.push({ id: panel.id, ok: true });
+      else if (state === 'gone') {
+        lost.add(panel.id);
+        results.push({
+          id: panel.id,
+          ok: false,
+          error: 'The panel message was deleted. Publish the panel again.',
+        });
+      } else {
+        results.push({
+          id: panel.id,
+          ok: false,
+          error:
+            'Sylo could not edit the panel message, so it still has the old link. Check its permissions and publish the panel again.',
+        });
+      }
+    }
+    if (lost.size) {
+      // Read again: the list is the stored one now, whatever it was before the edits above.
+      const current = normaliseWebConfig((await getGuildModule(key, 'tickets')).config.web, guild).panels;
+      await savePanels(
+        key,
+        guild,
+        current.map((p) => (lost.has(p.id) ? { ...p, messageId: '' } : p))
+      );
+    }
+    return { ok: true, link, closed, panels: results };
+  });
+}
+
+/**
+ * What the settings page shows next to the web ticket settings: the link (only for those who may change settings),
+ * what stands in the way, and what is wrong with each panel's channel. Never throws.
+ * @param {object} guild
+ * @param {{ editor?: boolean }} [opts]  `editor`: may see the link
+ * @returns {Promise<{ link: string | null, canEnable: boolean, warnings: Array<{ code: string, message: string, panelId?: string }> }>}
+ */
+export async function webInfo(guild, { editor = false } = {}) {
+  const key = guildKey(guild);
+  const settings = await webSettings(key);
+  const warnings = webBlockers(guild).map((b) => ({ ...b }));
+  const volume = dataVolumeProblem();
+  if (volume) warnings.push({ code: 'data_volume', message: volume });
+  for (const panel of settings.web.panels) {
+    if (!panel.messageId) continue;
+    const problem = await channelProblem(guild, panel.channelId).catch(() => null);
+    if (problem) warnings.push({ code: 'panel_channel', panelId: panel.id, message: problem });
+  }
+  const blocked = warnings.some((w) => ['no_dashboard_url', 'open_mode', 'no_login'].includes(w.code));
+  // The link is made on first use, so a server that never switched web tickets on gets none made by a page view.
+  const link = editor && !blocked && settings.web.enabled ? await supportLink(key).catch(() => null) : null;
+  return { link, canEnable: !blocked, warnings };
 }

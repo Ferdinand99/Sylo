@@ -21,13 +21,15 @@ import {
   ticketMessages,
 } from '../db/tickets.js';
 import { publishStaff } from '../web/lib/ticketHub.js';
-import { normaliseWebConfig, systemMessageText } from './lib/ticketsWebConfig.js';
+import { WEB_LIMITS, normaliseWebConfig, systemMessageText } from './lib/ticketsWebConfig.js';
 
 /** Setting limits, served to the dashboard (modules/limits.js). */
 export const LIMITS = {
   greeting: { maxLength: 1500 },
   closeMessage: { maxLength: 1500 },
   transcriptRetentionDays: { min: 0, max: 3650 },
+  // The web tickets settings (categories, panels, open tickets per member), in the same dotted form.
+  ...WEB_LIMITS,
 };
 
 /**
@@ -55,6 +57,42 @@ export function normaliseTicketsConfig(raw = {}, guild) {
     ),
     showMessageInAlert: Boolean(raw.showMessageInAlert),
   };
+}
+
+/**
+ * Like normaliseTicketsConfig, for a save that does not come from this server's own settings form (the older route, a
+ * file import, an undo, a copy from another server): what is stored for web tickets is kept, not reset, and the
+ * message ids of the panels never come from `raw`.
+ *
+ *   - `web.panels` is always the stored list. Panels are made, updated and removed by publishing (ticketsWeb.js),
+ *     which is what knows which message each one is; a client, a file from another server or a snapshot cannot say.
+ *   - Fields of `web` that `raw` leaves out keep their stored value. A `raw` with no `web` at all keeps all of it
+ *     (an older client, an older file); `absent: 'default'` reads it as "back to the defaults" instead (the undo of
+ *     the change that first set it).
+ *   - `dmEnabled` follows the same rule.
+ *   - `enableWeb: false` keeps this save from switching web tickets on (this instance cannot run them).
+ * @param {object} raw
+ * @param {object} stored  the config stored now
+ * @param {object} [guild]
+ * @param {{ enableWeb?: boolean, absent?: 'stored' | 'default' }} [opts]
+ */
+export function normaliseTicketsConfigKeeping(
+  raw = {},
+  stored = {},
+  guild,
+  { enableWeb = true, absent = 'stored' } = {}
+) {
+  const out = normaliseTicketsConfig(raw, guild);
+  const kept = normaliseWebConfig(stored?.web, guild);
+  const given =
+    raw.web && typeof raw.web === 'object' && !Array.isArray(raw.web)
+      ? Object.fromEntries(Object.entries(raw.web).filter(([, v]) => v !== undefined))
+      : {};
+  const base = absent === 'stored' ? kept : normaliseWebConfig({}, guild);
+  out.web = normaliseWebConfig({ ...base, ...given, panels: kept.panels }, guild);
+  if (raw.dmEnabled === undefined) out.dmEnabled = absent === 'stored' ? stored?.dmEnabled !== false : true;
+  if (!enableWeb && out.web.enabled && !kept.enabled) out.web.enabled = false;
+  return out;
 }
 
 const TICKET_COLOR = 0x4aa3df;

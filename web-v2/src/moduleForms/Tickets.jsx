@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import { Link } from 'react-router-dom';
 import PickerHealth from '../components/PickerHealth.jsx';
 import ChipPicker from '../components/ChipPicker.jsx';
@@ -10,6 +11,7 @@ import SaveBar from '../components/SaveBar.jsx';
 import { useModuleForm } from '../components/useModuleForm.js';
 import { limitOf, useModuleLimits } from '../components/useModuleLimits.js';
 import UnitInput from '../components/UnitInput.jsx';
+import WebTicketsSettings from '../components/WebTicketsSettings.jsx';
 import { tokensFor } from '../placeholders.js';
 
 // What the bot sends when a message is left empty (DEFAULT_GREETING and DEFAULT_CLOSE in
@@ -18,13 +20,40 @@ const DEFAULT_GREETING =
   'Thanks for contacting the staff of {server}. Your message has been received — a moderator will reply here shortly.';
 const DEFAULT_CLOSE = 'This ticket has been closed. Send another message any time to open a new one.';
 
+// The panels are not part of the form: each is a message Sylo posted, which only publishing (and removing, and a new link)
+// can change, and the server keeps the panels as stored whatever a save says. So the form holds the rest of the web
+// settings, and the panels and the link's state live beside it and follow the answers of those routes.
+const toForm = (config) => {
+  const web = { ...config.web };
+  delete web.panels;
+  return { ...config, dmEnabled: config.dmEnabled !== false, web };
+};
+
 export default function Tickets() {
   const limits = useModuleLimits('tickets');
-  const { guildId, data, form, setForm, status, error, dirty, saving, save, reset } =
-    useModuleForm('tickets');
+  // The newest panels and info the server sent: after a save, a publish, a removal or a new link. It is for the data it
+  // came with; a reload (another server) brings fresh ones.
+  const [live, setLive] = useState(null);
+  const { guildId, data, form, setForm, status, error, dirty, saving, save, reset } = useModuleForm(
+    'tickets',
+    {
+      toForm,
+      onSaved: (result) => setLive({ for: data, panels: result.config?.web?.panels, info: result.webInfo }),
+    }
+  );
 
   if (status === 'error') return <LoadError error={error} what="Tickets settings" />;
   if (status === 'loading') return <p className="v2-state">Loading…</p>;
+
+  const fresh = live?.for === data ? live : null;
+  const panels = fresh?.panels ?? data.config.web?.panels ?? [];
+  const info = fresh?.info ?? data.webInfo ?? { link: null, canEnable: true, warnings: [] };
+  const onWebState = (out) =>
+    setLive({
+      for: data,
+      panels: out.web?.panels ?? panels,
+      info: out.webInfo ?? info,
+    });
 
   const set = (patch) => setForm((f) => ({ ...f, ...patch }));
   const tokens = tokensFor('tickets');
@@ -49,12 +78,23 @@ export default function Tickets() {
       <>
         <h1 className="v2-section-title">Tickets</h1>
         <p className="v2-field-hint">
-          Members open a ticket (modmail) by sending the bot a direct message. Staff read and reply from the{' '}
-          <Link to={`/guilds/${guildId}/tickets`}>Tickets</Link> page — replies reach the member as an
-          anonymous "Staff" DM.
+          Members open a ticket by sending the bot a direct message, or (with web tickets) from a link on a
+          page. Staff read and reply from the <Link to={`/guilds/${guildId}/tickets`}>Tickets</Link> page. A
+          reply to a DM ticket reaches the member as an anonymous "Staff" DM; a reply to a web ticket appears
+          on the member's page.
         </p>
 
         <form onSubmit={save} data-savebar>
+          <WebTicketsSettings
+            guildId={guildId}
+            form={form}
+            set={set}
+            info={info}
+            panels={panels}
+            channels={data.channels}
+            limits={limits}
+            onState={onWebState}
+          />
           <PlaceholderBar
             fields={[
               { id: 'greeting', label: 'Greeting', tokens },
