@@ -43,7 +43,19 @@ export const TICKET_IMAGE = Object.freeze({
 });
 
 /** How many uploads are read and decoded at the same time (in the process, and for one person), and how long one may take. */
-export const UPLOAD_LIMITS = Object.freeze({ maxConcurrent: 2, perUser: 1, timeoutMs: 60_000 });
+// (A plain object: a test shortens the timers.)
+export const UPLOAD_LIMITS = {
+  maxConcurrent: 2,
+  perUser: 1,
+  /** The whole upload has to be in by then. */
+  timeoutMs: 60_000,
+  /** No data for this long: the sender has stalled, and the place is given back. */
+  idleMs: 10_000,
+  /** After this long the upload has to be on its way to finish within timeoutMs, or it is cut off (a slow-loris). */
+  rateCheckMs: 5000,
+  /** After a cut, the connection is closed this long later (the answer needs a moment to leave). */
+  dropAfterMs: 1000,
+};
 
 const NOT_AN_IMAGE = 'Use a PNG, JPEG, WebP or GIF image.';
 const NOT_A_GIF = 'That file is not a valid GIF.';
@@ -75,6 +87,10 @@ function sanitiseGif(buf) {
   let i = 13 + (flags & 0x80 ? 3 * 2 ** ((flags & 7) + 1) : 0);
   const parts = [buf.subarray(0, i)];
   let pixels = 0;
+  // A graphic control block belongs to the picture block that follows it: it is kept only when an image comes next (one
+  // in front of a dropped plain-text block goes with it, and two in a row leave the last), so the output never has a
+  // control block with nothing to control.
+  let pendingControl = null;
   const skipSubBlocks = () => {
     while (i < buf.length && buf[i] !== 0) i += 1 + buf[i];
     i += 1;
@@ -97,7 +113,9 @@ function sanitiseGif(buf) {
         buf.toString('latin1', start + 3, start + 14) === NETSCAPE_LOOP &&
         buf[start + 14] === 3 &&
         buf[start + 15] === 1;
-      if (graphicControl || loop) parts.push(buf.subarray(start, i));
+      if (graphicControl) pendingControl = buf.subarray(start, i);
+      else if (loop) parts.push(buf.subarray(start, i));
+      else if (label === 0x01) pendingControl = null; // plain text is dropped, and so is its control block
     } else {
       pixels += buf.readUInt16LE(i + 5) * buf.readUInt16LE(i + 7);
       if (pixels > TICKET_IMAGE.maxGifPixels) {
@@ -106,6 +124,8 @@ function sanitiseGif(buf) {
       const local = buf[i + 9];
       i += 10 + (local & 0x80 ? 3 * 2 ** ((local & 7) + 1) : 0) + 1;
       skipSubBlocks();
+      if (pendingControl) parts.push(pendingControl);
+      pendingControl = null;
       parts.push(buf.subarray(start, i));
     }
   }
@@ -187,33 +207,72 @@ export const _uploadsInFlight = () => ({ running: uploading, users: [...uploader
  * come back as `fields` (the message text, and for staff `seenUpTo` and `force`); the caller checks them.
  *
  * At most 2 uploads at once in the process and 1 for one `user`: a third (or a second from the same person) is refused
- * before anything of its body is read, with 503 ("busy, try again") or 429. A body that takes longer than a minute is
- * cut off (408), so a slow sender cannot hold a place.
+ * before anything of its body is read, with 503 ("busy, try again") or 429. A place cannot be held by a slow sender:
+ * a body that sends nothing for 10 seconds, one that after 5 seconds is not going fast enough to finish within a
+ * minute (by its declared length), and one that takes more than a minute are cut off with 408 and give the place
+ * back. The 408 is answered first and the connection closed a second later, so the sender gets the answer; the
+ * route answers with the error's `status`.
  * @param {import('express').Request} req
- * @param {{ owner?: string, user: string }} o  `owner`: the server key; `user`: the person uploading (their account or member id)
+ * @param {{ owner?: string, user: string, beforeRead?: () => void }} o  `owner`: the server key; `user`: the person
+ *   uploading (their account or member id); `beforeRead`: called once the upload has a place, before its body is read
  * @returns {Promise<TicketImage & { fields: Record<string, string> }>}
  * @throws {ImageError}
  */
-export async function acceptTicketImage(req, { owner = null, user } = {}) {
+export async function acceptTicketImage(req, { owner = null, user, beforeRead } = {}) {
   if (typeof user !== 'string' || !user) throw new TypeError('acceptTicketImage needs the uploader (user)');
   const release = takeUploadSlot(user);
-  let timer;
+  const timers = new Set();
+  let onData;
   try {
+    // The caller's last chance to refuse (it counts the upload against the member's allowance), once the upload has a
+    // place and before any of its body is read. It may throw an ImageError.
+    beforeRead?.();
     const work = (async () => {
       const { buf, fields } = await readUploadForm(req, { maxBytes: TICKET_IMAGE.maxBytes });
       return { ...(await processTicketImage(buf, { owner })), fields };
     })();
     work.catch(() => {});
     const tooSlow = new Promise((_, reject) => {
-      timer = setTimeout(() => {
-        req.destroy?.();
-        reject(new ImageError('The upload took too long. Try again.', 408));
-      }, UPLOAD_LIMITS.timeoutMs);
-      timer.unref?.();
+      const timer = (ms, fn) => {
+        const t = setTimeout(fn, ms);
+        t.unref?.();
+        timers.add(t);
+        return t;
+      };
+      let cut = false;
+      const cutOff = (message) => {
+        if (cut) return;
+        cut = true;
+        // Stop reading, answer, and close the connection a moment later (destroying it now would eat the answer).
+        req.pause?.();
+        timer(UPLOAD_LIMITS.dropAfterMs, () => req.destroy?.()).keepAfter = true;
+        reject(new ImageError(message, 408));
+      };
+      const declared = Number(req.headers?.['content-length']);
+      const expected =
+        Number.isFinite(declared) && declared > 0 ? declared : TICKET_IMAGE.maxBytes + 64 * 1024;
+      let received = 0;
+      let idle = timer(UPLOAD_LIMITS.idleMs, () => cutOff('The upload stalled. Try again.'));
+      onData = (chunk) => {
+        received += chunk.length;
+        clearTimeout(idle);
+        timers.delete(idle);
+        idle = timer(UPLOAD_LIMITS.idleMs, () => cutOff('The upload stalled. Try again.'));
+      };
+      req.on('data', onData);
+      timer(UPLOAD_LIMITS.rateCheckMs, () => {
+        // At the speed so far, would the rest be in before the limit?
+        if (received * (UPLOAD_LIMITS.timeoutMs / UPLOAD_LIMITS.rateCheckMs) < expected) {
+          cutOff('The upload is too slow. Try again with a smaller image or a better connection.');
+        }
+      });
+      timer(UPLOAD_LIMITS.timeoutMs, () => cutOff('The upload took too long. Try again.'));
     });
     return await Promise.race([work, tooSlow]);
   } finally {
-    clearTimeout(timer);
+    // The drop timer of a cut-off upload must outlive this call; every other timer ends here.
+    for (const t of timers) if (!t.keepAfter) clearTimeout(t);
+    if (onData) req.off?.('data', onData);
     release();
   }
 }

@@ -151,6 +151,11 @@ export function centralErrorHandler(err, req, res, _next) {
     }
     return res.status(status).render('error', { title: heading, heading, message: err.message });
   }
+  // A write to a web ticket that gave up waiting for the ticket's lock: "busy, try again", not a server fault.
+  if (err?.name === 'TicketBusyError') {
+    res.set('Retry-After', '2');
+    return res.status(503).json({ error: err.message, reason: 'busy' });
+  }
   // A request the client got wrong, not a server fault: a body over the cap (413) or one that
   // does not parse (400), from the body parsers. Anyone can send these, so they must not reach
   // log.error (dev-log channel, operators' phones, /health): answer and move on.

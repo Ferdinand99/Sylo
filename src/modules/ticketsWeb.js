@@ -26,6 +26,7 @@ import { putFile, deleteFiles } from '../lib/ticketFiles.js';
 import { clientOfGuild, guildByKey, guildKey } from '../platform/platformOf.js';
 import { getGuildModule } from '../db/modules.js';
 import {
+  TicketBusyError,
   addJoinedLine,
   addTicketMessage,
   closeTicket,
@@ -72,6 +73,7 @@ const REFUSALS = {
   ],
   rate: [429, 'You are sending too fast. Wait a moment and try again.'],
   gone: [404, 'Not found.'],
+  busy: [503, 'This conversation is busy right now. Try again in a moment.'],
   storage: [503, 'The image could not be saved right now. Try again later.'],
   not_web: [409, 'This is a message in a DM ticket, which works differently.'],
   conflict: [409, 'Someone from staff replied while you were writing.'],
@@ -178,6 +180,17 @@ export function memberMayUploadImage(key, userId) {
   return peek(imageKey(key, userId), CHAT_LIMITS.memberImagesPerTenMinutes, IMAGE_WINDOW_MS);
 }
 
+/**
+ * Count one image of this member against the limit now, when an upload STARTS (before its body is read): a body that
+ * is cut off, refused or never finishes has used its turn, so trying again is not free and a sender cannot keep
+ * decode places busy for nothing. Returns false (and counts nothing) when the member is at the limit. The image the
+ * upload then gives is passed on with `counted: true` so the message functions do not count it a second time.
+ * @returns {{ ok: true } | { ok: false, retryAfterSec: number }}
+ */
+export function reserveMemberImage(key, userId) {
+  return take(imageKey(key, userId), CHAT_LIMITS.memberImagesPerTenMinutes, IMAGE_WINDOW_MS);
+}
+
 // --- settings --------------------------------------------------------------------------------------------------
 
 /**
@@ -218,7 +231,16 @@ const ticketUrl = (key, id) =>
  * @param {{ buf: Buffer, ext: 'webp' | 'gif' } | undefined} image
  * @param {(fileId: string | null) => Promise<{ ok: boolean }>} work
  */
-async function withImage(key, image, work) {
+async function withImage(key, image, rawWork) {
+  // A write that gave up waiting for the ticket's lock (db/tickets.js) is "busy, try again", with nothing written.
+  const work = async (fileId) => {
+    try {
+      return await rawWork(fileId);
+    } catch (err) {
+      if (err instanceof TicketBusyError) return refuse('busy');
+      throw err;
+    }
+  };
   if (!image) return work(null);
   const fileId = randomBytes(16).toString('hex');
   try {
@@ -306,7 +328,8 @@ function checkMessage(content, hasImage) {
 /**
  * A member opens a conversation: a new web ticket in a category, with its first message (and perhaps an image).
  * @param {{ guild: object, member: object, categoryId: string, content: string, image?: object }} o
- *   `member` is the server member (id, and a name or tag); `image` is what ticketImages.js returned.
+ *   `member` is the server member (id, and a name or tag); `image` is what ticketImages.js returned (with
+ *   `counted: true` when the route already counted it with reserveMemberImage).
  * @returns {Promise<{ ok: true, ticket: object, message: { id: number }, fileId: string | null } | object>}
  */
 export async function startWebTicket({ guild, member, categoryId, content, image }) {
@@ -324,7 +347,7 @@ export async function startWebTicket({ guild, member, categoryId, content, image
   if (!newTicket.ok) return refuse('rate', { retryAfterSec: newTicket.retryAfterSec });
   const sent = take(`msg:${who}`, CHAT_LIMITS.memberMessagesPerMinute, 60_000);
   if (!sent.ok) return refuse('rate', { retryAfterSec: sent.retryAfterSec });
-  if (image) {
+  if (image && !image.counted) {
     const imageSlot = take(imageKey(key, member.id), CHAT_LIMITS.memberImagesPerTenMinutes, IMAGE_WINDOW_MS);
     if (!imageSlot.ok) return refuse('rate', { retryAfterSec: imageSlot.retryAfterSec });
   }
@@ -379,7 +402,7 @@ export async function addMemberMessage({ ticket, member, content, image }) {
 
   const sent = take(`msg:${key}:${member.id}`, CHAT_LIMITS.memberMessagesPerMinute, 60_000);
   if (!sent.ok) return refuse('rate', { retryAfterSec: sent.retryAfterSec });
-  if (image) {
+  if (image && !image.counted) {
     const slot = take(imageKey(key, member.id), CHAT_LIMITS.memberImagesPerTenMinutes, IMAGE_WINDOW_MS);
     if (!slot.ok) return refuse('rate', { retryAfterSec: slot.retryAfterSec });
   }

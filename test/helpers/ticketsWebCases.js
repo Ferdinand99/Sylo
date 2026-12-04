@@ -1944,5 +1944,66 @@ export function webCases(prefix) {
     assert.equal((await m.tk.memberTickets(G, M1)).length, 0, 'and the tickets are gone');
   });
 
+  add(
+    'a write that waits too long for a lock is answered "busy", with nothing written (Postgres)',
+    async (m, G) => {
+      // SQLite has one connection and no lock to wait for: this is the Postgres behaviour.
+      if (!process.env.DATABASE_URL) return;
+      const { transaction } = await import('../../src/db/driver.js');
+      const w = await env(m, G);
+      const ticket = (await open(m, w)).ticket;
+      const own = await m.tk.getMemberTicket(G, M1, ticket.id);
+      const before = (await m.tk.ticketMessages(ticket.id)).length;
+      const old = m.tk.lockSettings.timeoutMs;
+      m.tk.lockSettings.timeoutMs = 150;
+      /** Hold a lock for 600 ms in a transaction of its own while `write` runs. */
+      const whileHeld = async (key, write) => {
+        let acquired;
+        const got = new Promise((resolve) => (acquired = resolve));
+        const holder = transaction(function* (tx) {
+          yield tx.get('SELECT pg_advisory_xact_lock(hashtextextended(?, 0))', key);
+          acquired();
+          yield tx.get('SELECT pg_sleep(?)', 0.6);
+        });
+        await got;
+        const started = Date.now();
+        const result = await write();
+        const waited = Date.now() - started;
+        await holder;
+        return { result, waited };
+      };
+      try {
+        const msg = await whileHeld(m.tk.ticketLockKey(ticket.id), () =>
+          m.web.addMemberMessage({ ticket: own, member: w.m1, content: 'while it is locked' })
+        );
+        assert.equal(msg.result.ok, false);
+        assert.deepEqual([msg.result.reason, msg.result.status], ['busy', 503]);
+        assert.ok(msg.waited < 450, `gave up after ${msg.waited} ms, not after the hold`);
+        const reply = await whileHeld(m.tk.ticketLockKey(ticket.id), () =>
+          m.web.addStaffWebReply({ guildId: G, ticket: own, staffId: NOVA, content: 'also locked' })
+        );
+        assert.deepEqual([reply.result.reason, reply.result.status], ['busy', 503]);
+        // The member's own limit lock (a new conversation) is bounded the same way, and the image of a refused write is gone.
+        const start = await whileHeld(`web-ticket:${G}:${M2}`, async () =>
+          m.web.startWebTicket({
+            guild: w.guild,
+            member: w.m2,
+            categoryId: w.report,
+            content: 'a first message',
+            image: await picture(m),
+          })
+        );
+        assert.deepEqual([start.result.reason, start.result.status], ['busy', 503]);
+        assert.deepEqual(filesOf(m, G), [], 'no file is left behind');
+        assert.equal((await m.tk.memberTickets(G, M2)).length, 0);
+        assert.equal((await m.tk.ticketMessages(ticket.id)).length, before, 'nothing was written');
+        // And when the lock is free again, the same writes go through.
+        assert.equal((await m.web.addMemberMessage({ ticket: own, member: w.m1, content: 'now' })).ok, true);
+      } finally {
+        m.tk.lockSettings.timeoutMs = old;
+      }
+    }
+  );
+
   return cases;
 }

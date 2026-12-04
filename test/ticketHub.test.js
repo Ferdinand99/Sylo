@@ -235,6 +235,51 @@ test('four streams per account: a fifth closes the oldest one instead of being r
   assert.equal(lone.writableEnded, true);
 });
 
+test('member streams and staff streams of one account have a cap each and do not push each other out', () => {
+  const members = [];
+  const inboxes = [];
+  for (let i = 0; i < 4; i++) {
+    const m = fakeRes();
+    subscribe(memberTopic(G, '444'), m, { owner: 'acc-5' });
+    members.push(m);
+    const st = fakeRes();
+    subscribe(staffTopic(G), st, { owner: 'acc-5', level: 'inbox' });
+    inboxes.push(st);
+  }
+  for (const res of [...members, ...inboxes]) assert.equal(res.writableEnded, false, 'four of each fit');
+  assert.equal(_hubStats().streams, 8);
+  // a fifth inbox tab replaces the oldest inbox tab only
+  subscribe(staffTopic(G), fakeRes(), { owner: 'acc-5', level: 'inbox' });
+  assert.deepEqual(inboxes[0].events(), [{ event: 'bye', data: { reason: 'replaced' } }]);
+  for (const res of [...members, ...inboxes.slice(1)]) assert.equal(res.writableEnded, false);
+  // and a fifth member tab replaces the oldest member tab only
+  subscribe(memberTopic(G, '444'), fakeRes(), { owner: 'acc-5' });
+  assert.deepEqual(members[0].events(), [{ event: 'bye', data: { reason: 'replaced' } }]);
+  for (const res of [...members.slice(1), ...inboxes.slice(1)]) assert.equal(res.writableEnded, false);
+  assert.equal(_hubStats().streams, 8);
+});
+
+test('maxPerOwner must be a whole number of at least 1: NaN does not switch the cap off', () => {
+  for (const bad of [Number.NaN, 0, -1, 1.5, Infinity, '2', null, {}]) {
+    const res = fakeRes();
+    assert.throws(
+      () => subscribe(memberTopic(G, '555'), res, { owner: 'acc-6', maxPerOwner: bad }),
+      TypeError,
+      String(bad)
+    );
+    assert.equal(res.headersSent, false, 'nothing was written');
+  }
+  assert.equal(_hubStats().streams, 0);
+  assert.equal(
+    typeof subscribe(memberTopic(G, '555'), fakeRes(), { owner: 'acc-6', maxPerOwner: 2 }),
+    'function'
+  );
+  assert.equal(
+    typeof subscribe(memberTopic(G, '555'), fakeRes(), { owner: 'acc-6', maxPerOwner: undefined }),
+    'function'
+  );
+});
+
 test('the owner is required: without one the share would be everybody on the topic', () => {
   for (const owner of [undefined, null, '', 5, {}]) {
     const res = fakeRes();

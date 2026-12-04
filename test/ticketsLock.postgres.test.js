@@ -126,5 +126,56 @@ test(
         assert.equal(results.filter((r) => r.conflict).length, 1);
       }
     );
+
+    await t.test(
+      'a write that waits longer than the lock timeout gives up with TicketBusyError, and frees its connection',
+      async () => {
+        const ticket = await fresh('u-timeout');
+        const old = tk.lockSettings.timeoutMs;
+        tk.lockSettings.timeoutMs = 200;
+        try {
+          // Many writers queue on one held lock: each gives up after the timeout instead of holding a pool connection
+          // until the holder is done, so a plain read of anything else is not starved.
+          let acquired;
+          const got = new Promise((resolve) => (acquired = resolve));
+          const holder = transaction(function* (tx) {
+            yield tx.get('SELECT pg_advisory_xact_lock(hashtextextended(?, 0))', tk.ticketLockKey(ticket.id));
+            acquired();
+            yield tx.get('SELECT pg_sleep(?)', 1.2);
+          });
+          await got;
+          const started = Date.now();
+          const writers = Array.from({ length: 15 }, () =>
+            tk.postMemberMessage(G, 'u-timeout', ticket.id, { content: 'queued' }).then(
+              () => 'wrote',
+              (err) => err
+            )
+          );
+          await new Promise((r) => setTimeout(r, 450));
+          const read = Date.now();
+          await tk.getTicket(ticket.id);
+          assert.ok(Date.now() - read < 400, 'a plain read is not starved by the queue');
+          const results = await Promise.all(writers);
+          assert.ok(Date.now() - started < 1000, 'every waiter gave up well before the holder finished');
+          for (const r of results) {
+            assert.ok(r instanceof tk.TicketBusyError, String(r));
+            assert.equal(r.status, 503);
+          }
+          await holder;
+          assert.ok(
+            (await tk.postMemberMessage(G, 'u-timeout', ticket.id, { content: 'later' })).id,
+            'free again'
+          );
+          const created = tk.createWebTicket(G, 'u-timeout-2', {
+            categoryId: 'c',
+            categoryLabel: 'C',
+            maxOpen: 3,
+          });
+          assert.ok((await created).id);
+        } finally {
+          tk.lockSettings.timeoutMs = old;
+        }
+      }
+    );
   }
 );

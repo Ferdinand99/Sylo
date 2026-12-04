@@ -117,8 +117,45 @@ const NEWER_STAFF_SQL =
 /** The advisory lock key of one ticket (Postgres). A test can hold it to show that a write waits for it. */
 export const ticketLockKey = (ticketId) => `ticket:${ticketId}`;
 
+/** How long a write waits for the lock of a ticket (or of a member's tickets) before it gives up. A test may shorten it. */
+export const lockSettings = { timeoutMs: 5000 };
+
+/** A write gave up waiting for a lock: the answer is "busy, try again" (503), not an error in the server. */
+export class TicketBusyError extends Error {
+  constructor() {
+    super('This conversation is busy right now. Try again in a moment.');
+    this.name = 'TicketBusyError';
+    this.status = 503;
+  }
+}
+
+/**
+ * The start of a locked transaction on Postgres: a bound on how long it may wait for the lock (SET LOCAL, so it ends
+ * with the transaction). Every waiter holds a pool connection while it waits, so an unbounded wait for a slow holder
+ * could starve the rest of the bot of connections.
+ */
+function* boundLockWait(tx) {
+  if (config.databaseUrl) {
+    yield tx.get(
+      "SELECT set_config('lock_timeout', ?, true)",
+      `${Math.max(1, Math.floor(lockSettings.timeoutMs))}ms`
+    );
+  }
+}
+
+/** transaction() with a lock timeout (55P03, lock_not_available) turned into a TicketBusyError. */
+async function locked(body) {
+  try {
+    return await transaction(body);
+  } catch (err) {
+    if (err?.code === '55P03') throw new TicketBusyError();
+    throw err;
+  }
+}
+
 function* lockTicket(tx, ticketId) {
   if (config.databaseUrl) {
+    yield* boundLockWait(tx);
     yield tx.get('SELECT pg_advisory_xact_lock(hashtextextended(?, 0))', ticketLockKey(ticketId));
   }
 }
@@ -239,7 +276,7 @@ export async function postStaffReply(
   if (!isRowId(ticketId)) return { gone: true };
   const now = Date.now();
   const who = String(authorId);
-  return transaction(function* (tx) {
+  return locked(function* (tx) {
     yield* lockTicket(tx, ticketId);
     const ticket = yield tx.get('SELECT status FROM tickets WHERE id = ?', ticketId);
     if (!ticket) return { gone: true };
@@ -271,7 +308,7 @@ export async function postStaffReply(
 export async function postMemberMessage(guildId, userId, ticketId, { content = '' } = {}) {
   if (!isRowId(ticketId)) return { gone: true };
   const now = Date.now();
-  return transaction(function* (tx) {
+  return locked(function* (tx) {
     yield* lockTicket(tx, ticketId);
     const ticket = yield tx.get(
       "SELECT status FROM tickets WHERE id = ? AND guild_id = ? AND user_id = ? AND source = 'web'",
@@ -295,7 +332,7 @@ export async function addJoinedLine(ticketId, staffId) {
   if (!isRowId(ticketId)) return null;
   const now = Date.now();
   const who = String(staffId);
-  return transaction(function* (tx) {
+  return locked(function* (tx) {
     yield* lockTicket(tx, ticketId);
     if (!(yield tx.get('SELECT 1 AS one FROM tickets WHERE id = ?', ticketId))) return null;
     if (yield tx.get(JOINED_SQL, ticketId, who)) return null;
@@ -311,7 +348,7 @@ export async function addJoinedLine(ticketId, staffId) {
  */
 export async function closeTicket(ticketId, staffUserId) {
   const now = Date.now();
-  return transaction(function* (tx) {
+  return locked(function* (tx) {
     yield* lockTicket(tx, ticketId);
     const res = yield tx.run(
       "UPDATE tickets SET status = 'closed', closed_at = ?, closed_by = ? WHERE id = ? AND status = 'open'",
@@ -415,10 +452,11 @@ const memberSeenStmt = prepare(
  */
 export async function createWebTicket(guildId, userId, { categoryId, categoryLabel, maxOpen } = {}) {
   const now = Date.now();
-  const row = await transaction(function* (tx) {
+  const row = await locked(function* (tx) {
     // Postgres runs READ COMMITTED: two transactions would both count 2 of 3 and both insert. The lock makes the
     // second one count only after the first has committed. (SQLite has one connection and runs the body whole.)
     if (config.databaseUrl) {
+      yield* boundLockWait(tx);
       yield tx.get('SELECT pg_advisory_xact_lock(hashtextextended(?, 0))', `web-ticket:${guildId}:${userId}`);
     }
     if (maxOpen != null) {

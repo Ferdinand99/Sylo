@@ -102,8 +102,11 @@ async function handleDM(message) {
   if (!payload.content && payload.attachments.length === 0) return;
 
   // Only the servers on the platform this DM arrived on: a user id means nothing on the other one.
-  const { guilds, webGuilds, openGuilds, openComplete, openRemembered, rememberedGuilds, incomplete } =
-    await lookupTicketGuilds(message.author, message.client);
+  const found = await lookupTicketGuilds(message.author, message.client);
+  const { guilds, openGuilds, openComplete, openRemembered, rememberedGuilds, incomplete } = found;
+  // A server that takes web tickets and no DM tickets can only be pointed to with its link, and the link needs
+  // DASHBOARD_URL: without one such a server does not count (it would only be a picker entry that leads nowhere).
+  const webGuilds = config.dashboardUrl ? found.webGuilds : [];
 
   // The open tickets come from the database, so they are certain. A follow-up goes to the one
   // server where the member has an open ticket, however much of the rest could be checked.

@@ -377,6 +377,27 @@ test('a graphic control or loop block of the wrong shape is dropped, since it co
   assert.equal(out.buf.includes(Buffer.from('SECRET')), false);
 });
 
+test('a graphic control block with no picture to control is dropped: before plain text, and all but the last of a row', async () => {
+  const plainText = gifExt(0x01, Buffer.alloc(12, 1), Buffer.from('SECRET-PLAIN-TEXT'));
+  const other = Buffer.from([0x21, 0xf9, 0x04, 0x00, 0x32, 0x00, 0x00, 0x00]);
+  // control, plain text, image: the control block went with the plain text
+  const orphan = await processTicketImage(gifOf(gifHead(), graphicControl, plainText, gifFrame()));
+  assert.ok(orphan.buf.equals(gifOf(gifHead(), gifFrame())));
+  // a control block with nothing after it but the trailer
+  assert.ok(
+    (await processTicketImage(gifOf(gifHead(), gifFrame(), graphicControl))).buf.equals(
+      gifOf(gifHead(), gifFrame())
+    )
+  );
+  // two in a row: the last one is the one the picture gets, and there is never more than one in front of a picture
+  const twice = await processTicketImage(gifOf(gifHead(), graphicControl, other, gifFrame()));
+  assert.ok(twice.buf.equals(gifOf(gifHead(), other, gifFrame())));
+  // a comment between the control block and the picture does not take it away
+  const comment = gifExt(0xfe, Buffer.from('c'));
+  const kept = await processTicketImage(gifOf(gifHead(), graphicControl, comment, gifFrame()));
+  assert.ok(kept.buf.equals(gifOf(gifHead(), graphicControl, gifFrame())));
+});
+
 test('a GIF has at most 500 frames and 100 million pixels in all its frames', async () => {
   const frames = (n, w = 1, h = 1) =>
     gifOf(gifHead(Math.max(1, w), Math.max(1, h)), ...Array.from({ length: n }, () => gifFrame(w, h)));
@@ -514,8 +535,104 @@ test('an upload whose body never arrives is cut off after a minute and gives its
   const outcome = assert.rejects(pending, (err) => err instanceof ImageError && err.status === 408);
   await new Promise((r) => setImmediate(r));
   assert.equal(_uploadsInFlight().running, 1);
-  t.mock.timers.tick(UPLOAD_LIMITS.timeoutMs);
+  t.mock.timers.tick(UPLOAD_LIMITS.timeoutMs); // the rate check (5 s) is the first to cut a body that sends nothing
   await outcome;
+  t.mock.timers.tick(UPLOAD_LIMITS.dropAfterMs);
   assert.equal(stuck.req.destroyed, true, 'the connection is dropped');
   assert.deepEqual(_uploadsInFlight(), { running: 0, users: [] });
+});
+
+test('a sender that stalls loses its place after 10 seconds, and is answered before the connection is closed', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const picture = await makePicture(8, 8);
+  const stuck = await slowRequest(picture);
+  stuck.req.headers['content-length'] = '10'; // a tiny body: on pace as long as the first bytes came
+  const pending = acceptTicketImage(stuck.req, { owner: 'g', user: 'slow' });
+  const outcome = assert.rejects(
+    pending,
+    (err) => err instanceof ImageError && err.status === 408 && /stalled/.test(err.message)
+  );
+  await new Promise((r) => setImmediate(r));
+  stuck.req.write(Buffer.from('--')); // a first bit of the body, then nothing
+  t.mock.timers.tick(UPLOAD_LIMITS.idleMs - 1);
+  assert.equal(_uploadsInFlight().running, 1, 'not yet');
+  t.mock.timers.tick(1);
+  await outcome;
+  assert.deepEqual(_uploadsInFlight(), { running: 0, users: [] }, 'the place is free long before a minute');
+  assert.equal(stuck.req.destroyed, false, 'the answer has not left yet');
+  assert.equal(stuck.req.isPaused(), true, 'and nothing more is read');
+  t.mock.timers.tick(UPLOAD_LIMITS.dropAfterMs);
+  assert.equal(stuck.req.destroyed, true, 'the connection is closed a moment after the answer');
+});
+
+test('data that keeps coming does not reset the idle timer forever: a trickle is cut off at 5 seconds', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const trickle = await slowRequest(await makePicture(8, 8));
+  trickle.req.headers['content-length'] = String(8 * 1024 * 1024); // claims a full-size picture
+  const pending = acceptTicketImage(trickle.req, { owner: 'g', user: 'trickle' });
+  const outcome = assert.rejects(
+    pending,
+    (err) => err instanceof ImageError && err.status === 408 && /too slow/.test(err.message)
+  );
+  await new Promise((r) => setImmediate(r));
+  for (let second = 1; second < UPLOAD_LIMITS.rateCheckMs / 1000; second += 1) {
+    trickle.req.write(Buffer.alloc(100)); // 100 bytes a second never stalls, and never gets there
+    t.mock.timers.tick(1000);
+    assert.equal(_uploadsInFlight().running, 1);
+  }
+  t.mock.timers.tick(1000);
+  await outcome;
+  assert.deepEqual(_uploadsInFlight(), { running: 0, users: [] });
+});
+
+test('a sender that is fast enough is not cut off at the rate check, and a small file needs little speed', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const picture = await makePicture(16, 16);
+  const quick = await slowRequest(picture); // a few hundred bytes, declared as such
+  const pending = acceptTicketImage(quick.req, { owner: 'g', user: 'quick' });
+  await new Promise((r) => setImmediate(r));
+  t.mock.timers.tick(UPLOAD_LIMITS.rateCheckMs - 1);
+  quick.send();
+  assert.equal((await pending).mime, 'image/webp');
+  assert.deepEqual(_uploadsInFlight(), { running: 0, users: [] });
+  // a big one on pace: 8 MB declared, 700 KB in the first 5 seconds is enough (8 MB / 60 s is 140 KB/s)
+  const big = await slowRequest(picture);
+  big.req.headers['content-length'] = String(8 * 1024 * 1024);
+  const pendingBig = acceptTicketImage(big.req, { owner: 'g', user: 'big' });
+  const rejected = assert.rejects(pendingBig, (err) => err instanceof ImageError);
+  await new Promise((r) => setImmediate(r));
+  big.req.write(Buffer.alloc(700 * 1024));
+  t.mock.timers.tick(UPLOAD_LIMITS.rateCheckMs);
+  assert.equal(_uploadsInFlight().running, 1, 'still running: it is on pace');
+  big.req.destroy();
+  await rejected;
+});
+
+test('beforeRead can refuse an upload once it has a place and before its body is read', async () => {
+  const refusedUp = await slowRequest(await makePicture(8, 8));
+  await assert.rejects(
+    () =>
+      acceptTicketImage(refusedUp.req, {
+        owner: 'g',
+        user: 'ada',
+        beforeRead: () => {
+          throw new ImageError('no more today', 429);
+        },
+      }),
+    (err) => err instanceof ImageError && err.status === 429 && err.message === 'no more today'
+  );
+  assert.equal(refusedUp.req.listenerCount('data'), 0, 'no byte of the body was read');
+  assert.deepEqual(_uploadsInFlight(), { running: 0, users: [] }, 'and the place was given back');
+  // it is called exactly once per upload that has a place, and not for one refused at the gate
+  let called = 0;
+  const first = await slowRequest(await makePicture(8, 8));
+  const second = await slowRequest(await makePicture(8, 8));
+  const a = acceptTicketImage(first.req, { owner: 'g', user: 'bea', beforeRead: () => (called += 1) });
+  await assert.rejects(
+    () => acceptTicketImage(second.req, { owner: 'g', user: 'bea', beforeRead: () => (called += 1) }),
+    (err) => err.status === 429
+  );
+  first.send();
+  await a;
+  assert.equal(called, 1);
 });

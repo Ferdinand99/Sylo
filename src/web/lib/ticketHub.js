@@ -273,7 +273,7 @@ export function openSse(res) {
 /**
  * Subscribe a response to a topic. Returns the function that unsubscribes, or null when the process is full
  * (MAX_STREAMS): the caller answers 429 and has not sent anything. When the account (`owner`) already has
- * MAX_STREAMS_PER_OWNER streams, its oldest one is closed (`bye { reason: 'replaced' }`) and this one takes its place.
+ * MAX_STREAMS_PER_OWNER streams of that kind (member or staff), its oldest one of that kind is closed (`bye { reason: 'replaced' }`) and this one takes its place.
  * On success the response is already an event stream (openSse has run), so nothing can be written to it before its
  * headers.
  *
@@ -303,10 +303,15 @@ export function subscribe(
   if (typeof owner !== 'string' || !owner)
     throw new TypeError('ticketHub: subscribe needs the owner (the account id)');
   const who = owner;
-  // The oldest streams of the account make room first; a full process is the only refusal.
-  const limit = Math.max(1, maxPerOwner ?? MAX_STREAMS_PER_OWNER);
-  const mine = ownerSubs.get(who);
-  const toClose = mine ? [...mine].slice(0, Math.max(0, mine.size - limit + 1)) : [];
+  // The cap is per account and per kind of stream: a person's member tabs and their inbox tabs do not push each other
+  // out. A bad value is a bug in the caller, not "no cap" (NaN would turn the cap off).
+  if (maxPerOwner !== undefined && !(Number.isInteger(maxPerOwner) && maxPerOwner >= 1)) {
+    throw new TypeError('ticketHub: maxPerOwner must be a whole number of at least 1');
+  }
+  const limit = maxPerOwner ?? MAX_STREAMS_PER_OWNER;
+  // The oldest streams of that kind make room first; a full process is the only refusal.
+  const mine = [...(ownerSubs.get(who) ?? [])].filter((x) => x.kind === kind);
+  const toClose = mine.slice(0, Math.max(0, mine.length - limit + 1));
   if (subs.size - toClose.length >= MAX_STREAMS) return null;
   for (const old of toClose) bye(old, 'replaced');
 
