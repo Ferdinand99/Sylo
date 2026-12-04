@@ -12,6 +12,8 @@
 // none, so only Sylo's in-process scanner enforces automod there.
 // `threads`: thread channels and the thread permissions (SendMessagesInThreads,
 // CreatePublicThreads, CreatePrivateThreads). Fluxer lists threads for 2026.
+// `privateThreads`: private threads (only the members added and moderators see them), which the Applications
+// discussion thread with the applicant needs. Fluxer has no threads at all yet, so none of these either.
 // `slashCommands`: registered application commands (/name). Fluxer has none yet, so a
 // custom command is run from its `!name` chat form instead and nothing is synced.
 // `moveMembers`: moving a member between voice channels from the bot. Fluxer has
@@ -29,6 +31,7 @@ export const CAPABILITIES = {
     components: true,
     nativeAutomod: true,
     threads: true,
+    privateThreads: true,
     moveMembers: true,
     slashCommands: true,
     presences: true,
@@ -37,6 +40,7 @@ export const CAPABILITIES = {
     components: false,
     nativeAutomod: false,
     threads: false,
+    privateThreads: false,
     moveMembers: false,
     slashCommands: false,
     presences: false,

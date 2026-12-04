@@ -257,9 +257,15 @@ export const saveApplicationForm = (guildId, id, body) =>
 export const deleteApplicationForm = (guildId, id) => postJson(`${appsBase(guildId)}/forms/${id}/delete`, {});
 export const reorderApplicationForms = (guildId, ids) =>
   postJson(`${appsBase(guildId)}/forms/reorder`, { ids });
-export const publishApplicationsPanel = (guildId, body) =>
-  postJson(`${appsBase(guildId)}/panel/publish`, body);
-export const unpublishApplicationsPanel = (guildId) => postJson(`${appsBase(guildId)}/panel/unpublish`, {});
+// The panels (5.4: several per server). Publishing with a body saves those settings first.
+export const saveApplicationsPanel = (guildId, id, body) =>
+  postJson(id ? `${appsBase(guildId)}/panels/${id}` : `${appsBase(guildId)}/panels`, body);
+export const publishApplicationsPanel = (guildId, id, body) =>
+  postJson(`${appsBase(guildId)}/panels/${id}/publish`, body);
+export const unpublishApplicationsPanel = (guildId, id) =>
+  postJson(`${appsBase(guildId)}/panels/${id}/unpublish`, {});
+export const deleteApplicationsPanel = (guildId, id) =>
+  postJson(`${appsBase(guildId)}/panels/${id}/delete`, {});
 export const getApplicationSubmissions = (
   guildId,
   { formId = '', status = '', userId = '', page = 1 } = {}

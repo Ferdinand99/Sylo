@@ -1796,6 +1796,82 @@ export const MIGRATIONS = [
       );
     `);
   },
+
+  // 87 (5.4): Applications can have several panels (src/db/applications.js, which bootstraps the same table on
+  // Postgres). Before, a server had one panel, kept in the module's settings (guild_modules.config:
+  // panelChannelId, panelMessageId, panelText). It becomes the server's first panel: no title, the text as its
+  // description, every open form (form_ids '[]'), so it looks and works as before. A server that never set up
+  // a panel gets none. Postgres: registerPostgresMigration(87, PANELS_FROM_SETTINGS_SQL) does the same move.
+  // It creates the table only when missing and moves only for a server without a panel, so it can run twice.
+  (database) => {
+    database.exec(`
+      CREATE TABLE IF NOT EXISTS applications_panels (
+        id          INTEGER PRIMARY KEY AUTOINCREMENT,
+        guild_id    TEXT NOT NULL,
+        title       TEXT NOT NULL DEFAULT '',
+        description TEXT NOT NULL DEFAULT '',
+        channel_id  TEXT NOT NULL DEFAULT '',
+        message_id  TEXT NOT NULL DEFAULT '',
+        message_channel_id TEXT NOT NULL DEFAULT '',
+        form_ids    TEXT NOT NULL DEFAULT '[]',
+        sort_order  INTEGER NOT NULL DEFAULT 0,
+        created_at  INTEGER NOT NULL,
+        updated_at  INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_applications_panels_guild ON applications_panels (guild_id, sort_order, id);
+    `);
+    const snowflake = (v) => (typeof v === 'string' && /^\d{17,20}$/.test(v) ? v : '');
+    // Spaces, tabs and line breaks off both ends (a loop: what Postgres' btrim with the same characters does).
+    const blank = new Set([' ', '\t', '\n', '\v', '\f', '\r']);
+    const trimAscii = (text) => {
+      let start = 0;
+      let end = text.length;
+      while (start < end && blank.has(text[start])) start += 1;
+      while (end > start && blank.has(text[end - 1])) end -= 1;
+      return text.slice(start, end);
+    };
+    const hasPanel = database.prepare('SELECT 1 FROM applications_panels WHERE guild_id = ? LIMIT 1');
+    const insert = database.prepare(
+      `INSERT INTO applications_panels
+         (guild_id, title, description, channel_id, message_id, message_channel_id, form_ids, sort_order,
+          created_at, updated_at)
+       VALUES (?, '', ?, ?, ?, ?, '[]', 0, ?, ?)`
+    );
+    const rows = database
+      .prepare("SELECT guild_id, config, updated_at FROM guild_modules WHERE module_id = 'applications'")
+      .all();
+    for (const row of rows) {
+      let cfg;
+      try {
+        cfg = JSON.parse(row.config);
+      } catch {
+        continue; // not readable: nothing to move
+      }
+      if (!cfg || typeof cfg !== 'object' || Array.isArray(cfg)) continue;
+      const channelId = snowflake(cfg.panelChannelId);
+      const messageId = snowflake(cfg.panelMessageId);
+      // Read as the Postgres migration reads it (PANELS_FROM_SETTINGS_SQL): spaces, tabs and line breaks
+      // trimmed at both ends, at most 500 characters (code points, as Postgres counts them).
+      const text =
+        typeof cfg.panelText === 'string' ? Array.from(trimAscii(cfg.panelText)).slice(0, 500).join('') : '';
+      if (!channelId && !messageId && !text) continue;
+      if (hasPanel.get(row.guild_id)) continue;
+      const at = Number(row.updated_at) || Date.now();
+      insert.run(row.guild_id, text, channelId, messageId, messageId ? channelId : '', at, at);
+    }
+  },
+
+  // 88 (5.4): the private discussion thread an application can have with its applicant (src/db/applications.js:
+  // chat_thread_id; Postgres adds the same column with ADD COLUMN IF NOT EXISTS in its bootstrap). Kept so the
+  // thread can be closed on a decision and deleted with the application (/forget, retention, staff delete).
+  // It looks before it adds, so it can run twice.
+  (database) => {
+    const has = database
+      .prepare('PRAGMA table_info(applications_submissions)')
+      .all()
+      .some((c) => c.name === 'chat_thread_id');
+    if (!has) database.exec('ALTER TABLE applications_submissions ADD COLUMN chat_thread_id TEXT;');
+  },
 ];
 
 /** Highest schema version this build knows how to run. */

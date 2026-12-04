@@ -333,13 +333,9 @@ const IMPORTERS = {
         promptMessageId: prev.promptMessageId,
       }),
   },
+  // The panels are rows of their own (not settings), so an import never touches them.
   applications: {
-    prepare: (c, prev) =>
-      normaliseApplicationsConfig({
-        ...c,
-        panelChannelId: prev.panelChannelId,
-        panelMessageId: prev.panelMessageId,
-      }),
+    prepare: (c) => normaliseApplicationsConfig(c),
   },
   starboard: {
     prepare: (c) => normaliseStarboard(c),

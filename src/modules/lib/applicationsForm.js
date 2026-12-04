@@ -54,7 +54,14 @@ export const LIMITS = {
   'messages.denied': { maxLength: 1000 },
   retentionDays: { min: 7, max: 3650 },
   panelText: { maxLength: 500 },
+  panelTitle: { maxLength: 100 },
+  panelFormIds: { maxItems: 10 },
+  // the longest icon: an animated server emoji with a 32-character name and a 20-digit id
+  buttonEmoji: { maxLength: 57 },
 };
+
+/** How many panels a server can have. */
+export const MAX_PANELS = 10;
 
 export const PLACEHOLDERS = ['{user}', '{server}', '{form}', '{reason}'];
 
@@ -65,6 +72,52 @@ export const DEFAULT_MESSAGES = Object.freeze({
   accepted: 'Good news {user}: your application for **{form}** in **{server}** was accepted. {reason}',
   denied: 'Your application for **{form}** in **{server}** was not accepted this time. {reason}',
 });
+
+// --- the panel button's icon -------------------------------------------------------------------------
+
+/** The icon a panel button gets when the form does not choose one. */
+export const DEFAULT_BUTTON_EMOJI = '📋';
+
+// One emoji as Discord and Fluxer draw it: a sequence from the Unicode list of recommended emoji (RGI: flags,
+// skin tones, ZWJ families, keycaps), the list the JavaScript engine itself carries. Nothing wider: a reserved
+// or unassigned pictograph would pass a looser check and then be refused by Discord when the panel is
+// published, so it is refused here, when the form is saved.
+const UNICODE_EMOJI = /^\p{RGI_Emoji}$/v;
+const EMOJI_SELECTOR = String.fromCodePoint(0xfe0f);
+const SKIN_TONE = /^\p{Emoji_Modifier}$/u;
+const CUSTOM_EMOJI = /^<(a?):([A-Za-z0-9_]{1,32}):(\d{17,20})>$/;
+
+/**
+ * Read the icon a form chose for its panel button: '' (the default 📋), 'none', one Unicode emoji, or a
+ * custom emoji of the server written as Discord writes it (`<:name:id>`, `<a:name:id>` when animated).
+ * Anything else is null (not an icon). Whether a custom emoji exists and can be used is the caller's
+ * check (buttonEmojiProblem in modules/applications.js): this only reads the text.
+ * @returns {{ kind: 'default' } | { kind: 'none' } | { kind: 'unicode', value: string }
+ *   | { kind: 'custom', value: string, id: string, name: string, animated: boolean } | null}
+ */
+export function parseButtonEmoji(raw) {
+  const text = String(raw ?? '').trim();
+  if (!text) return { kind: 'default' };
+  if (text.toLowerCase() === 'none') return { kind: 'none' };
+  if (text.length > LIMITS.buttonEmoji.maxLength) return null;
+  const custom = CUSTOM_EMOJI.exec(text);
+  if (custom) {
+    return { kind: 'custom', value: text, id: custom[3], name: custom[2], animated: custom[1] === 'a' };
+  }
+  // A skin-tone modifier on its own is in the emoji list, but it is a colour swatch, not an icon.
+  if (SKIN_TONE.test(text)) return null;
+  if (UNICODE_EMOJI.test(text)) return { kind: 'unicode', value: text };
+  // A symbol typed without the emoji variation selector ("⚠" for "⚠️") is kept in its emoji form.
+  const withSelector = `${text}${EMOJI_SELECTOR}`;
+  return UNICODE_EMOJI.test(withSelector) ? { kind: 'unicode', value: withSelector } : null;
+}
+
+/** The stored form of a button icon: '', 'none', the emoji, or `<:name:id>`. Not an icon: ''. */
+export function normaliseButtonEmoji(raw) {
+  const parsed = parseButtonEmoji(raw);
+  if (!parsed || parsed.kind === 'default') return '';
+  return parsed.kind === 'none' ? 'none' : parsed.value;
+}
 
 // --- normalising settings ---------------------------------------------------------------------------
 
@@ -183,6 +236,7 @@ export function normaliseForm(raw = {}) {
     description: clip(String(raw?.description ?? '').trim(), LIMITS.description.maxLength),
     enabled: raw?.enabled === true || raw?.enabled === 1,
     fillMode: oneOf(raw?.fillMode, FILL_MODES, 'both'),
+    buttonEmoji: normaliseButtonEmoji(raw?.buttonEmoji),
     timeoutMinutes: clampInt(raw?.timeoutMinutes, LIMITS.timeoutMinutes, DEFAULT_TIMEOUT_MINUTES),
     questions: normaliseQuestions(raw?.questions),
     requiredRoleIds: ids(raw, 'requiredRoleIds'),
@@ -199,6 +253,10 @@ export function normaliseForm(raw = {}) {
     pingRoleIds: ids(raw, 'pingRoleIds'),
     managerRoleIds: ids(raw, 'managerRoleIds'),
     staffThread: raw?.staffThread === true,
+    // A private thread for each application in a channel the applicant can see, with the applicant and the
+    // reviewers in it (Discord only; see modules/applications.js, openChatThread).
+    applicantThread: raw?.applicantThread === true,
+    applicantThreadChannelId: snowflake(raw?.applicantThreadChannelId),
     pendingRoleId: snowflake(raw?.pendingRoleId),
     removeOnSubmitRoleIds: ids(raw, 'removeOnSubmitRoleIds'),
     acceptAddRoleIds: ids(raw, 'acceptAddRoleIds'),
@@ -215,14 +273,40 @@ export function normaliseForm(raw = {}) {
   };
 }
 
-/** The settings that belong to the module as a whole (not to one form). */
+/**
+ * The settings that belong to the module as a whole (not to one form or panel). The panels have their own
+ * table since 5.4 (db/applications.js); the panel keys older versions kept here are dropped on the next save.
+ */
 export function normaliseApplicationsConfig(raw = {}) {
   return {
     retentionDays: clampInt(raw?.retentionDays, LIMITS.retentionDays, DEFAULT_RETENTION_DAYS),
-    panelChannelId: snowflake(raw?.panelChannelId),
-    panelMessageId: snowflake(raw?.panelMessageId),
-    panelText: clip(String(raw?.panelText ?? '').trim(), LIMITS.panelText.maxLength),
   };
+}
+
+/**
+ * Coerce a panel (a request body) into its stored settings: a title (optional), a description (the
+ * message text; empty uses the default text), the channel, and the forms on it: a list of form ids, or an
+ * empty list for every open form. Which message the panel is published as is never taken from a body.
+ */
+export function normalisePanel(raw = {}) {
+  const formIds = [];
+  for (const v of Array.isArray(raw?.formIds) ? raw.formIds : []) {
+    const n = Number(v);
+    if (Number.isInteger(n) && n > 0 && !formIds.includes(n)) formIds.push(n);
+    if (formIds.length >= LIMITS.panelFormIds.maxItems) break;
+  }
+  return {
+    title: clip(String(raw?.title ?? '').trim(), LIMITS.panelTitle.maxLength),
+    description: clip(String(raw?.description ?? '').trim(), LIMITS.panelText.maxLength),
+    channelId: snowflake(raw?.channelId),
+    formIds,
+  };
+}
+
+/** The forms a panel offers, in the forms' order: all of them, or the ones it lists (a deleted one is gone). */
+export function formsOfPanel(forms, panel) {
+  const wanted = panel?.formIds ?? [];
+  return wanted.length ? forms.filter((f) => wanted.includes(f.id)) : forms;
 }
 
 /** Why a form cannot take applications yet (what staff still have to set), or null. */

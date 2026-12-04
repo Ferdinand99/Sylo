@@ -43,6 +43,8 @@ async function forget(user, { staff = false } = {}) {
     user: { ...user, send: async () => ({}) },
     options: { getBoolean: () => true },
     reply: async () => {},
+    deferReply: async () => {},
+    editReply: async () => {},
   });
 }
 
