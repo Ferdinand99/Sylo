@@ -250,6 +250,73 @@ test('the list filters by form, status and member; the detail has the answers, h
   assert.equal((await api.get('/applications/members/not-an-id')).status, 400);
 });
 
+test('the applicant has a name even when the member cache does not hold them; nobody found leaves the id to the page', async () => {
+  const KNOWN = '900000000000000071';
+  const LEFT = '900000000000000072';
+  const GONE = '900000000000000073';
+  const realMembers = app.guild.members.fetch;
+  const realUsers = app.client.users.fetch;
+  app.guild.client = app.client; // the fake guild lacks the back-reference a real one has
+  app.guild.members.fetch = async (id) => {
+    if (id === KNOWN) return { id, displayName: 'Known Kim', user: { username: 'kim' } };
+    throw new Error('Unknown Member');
+  };
+  app.client.users.fetch = async (id) => {
+    if (id === LEFT) return { id, globalName: 'Left Lou', username: 'lou' };
+    throw new Error('Unknown User');
+  };
+  try {
+    const form = (await listForms(GID))[0];
+    const ids = [];
+    for (const userId of [KNOWN, LEFT, GONE]) ids.push(await makeSubmission(form, { userId }));
+    const list = (await json(await api.get('/applications/submissions'))).submissions;
+    const name = (userId) => list.find((x) => x.userId === userId).userName;
+    assert.equal(name(KNOWN), 'Known Kim');
+    assert.equal(name(LEFT), 'Left Lou', 'someone who left the server still has a name');
+    assert.equal(name(GONE), null, 'null: the page shows the id');
+    const detail = (await json(await api.get(`/applications/submissions/${ids[0]}`))).submission;
+    assert.equal(detail.userName, 'Known Kim');
+    const history = await json(await api.get(`/applications/members/${LEFT}`));
+    assert.equal(history.userName, 'Left Lou');
+  } finally {
+    app.guild.members.fetch = realMembers;
+    app.client.users.fetch = realUsers;
+  }
+});
+
+test('the member page names only people of this server or with an application here, never an arbitrary account', async () => {
+  const STRANGER = '900000000000000081';
+  const CACHED = '900000000000000082';
+  const calls = [];
+  const realMembers = app.guild.members.fetch;
+  const realUsers = app.client.users.fetch;
+  app.guild.client = app.client; // the fake guild lacks the back-reference a real one has
+  app.guild.members.fetch = async (id) => {
+    calls.push(`member:${id}`);
+    throw Object.assign(new Error('Unknown Member'), { code: 10007 });
+  };
+  app.client.users.fetch = async (id) => {
+    calls.push(`user:${id}`);
+    return { id, globalName: 'Some Stranger', username: 'stranger' };
+  };
+  app.guild.members.cache.set(CACHED, { id: CACHED, displayName: 'Cached Cat', user: { username: 'cat' } });
+  try {
+    const stranger = await json(await api.get(`/applications/members/${STRANGER}`));
+    assert.equal(stranger.userName, null, 'no application here, not in this server: no name');
+    assert.deepEqual(calls, [], 'and no request to the platform');
+    const cached = await json(await api.get(`/applications/members/${CACHED}`));
+    assert.equal(cached.userName, 'Cached Cat');
+    const form = (await listForms(GID))[0];
+    await makeSubmission(form, { userId: STRANGER });
+    const withApp = await json(await api.get(`/applications/members/${STRANGER}`));
+    assert.equal(withApp.userName, 'Some Stranger', 'with an application in this server they are looked up');
+  } finally {
+    app.guild.members.cache.delete(CACHED);
+    app.guild.members.fetch = realMembers;
+    app.client.users.fetch = realUsers;
+  }
+});
+
 test('accept or deny from the dashboard with a reason; the post and the applicant follow, a second try is refused', async () => {
   const [form] = await listForms(GID);
   const id = await makeSubmission(form, { userId: '900000000000000088' });

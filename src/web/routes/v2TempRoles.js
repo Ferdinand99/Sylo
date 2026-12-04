@@ -11,6 +11,7 @@ import { checkRoleGrants } from '../middleware/roleGrants.js';
 import { asyncHandler } from '../lib/asyncHandler.js';
 import { assignableRoles } from '../lib/guildContext.js';
 import { searchMembers } from '../lib/memberSearch.js';
+import { nameIn, resolveProfiles } from '../lib/memberProfiles.js';
 import { recordAudit } from '../../db/audit.js';
 import { getGuildModule, setGuildModule } from '../../db/modules.js';
 import { listTempRoles, tempRoleCount } from '../../db/tempRoles.js';
@@ -33,22 +34,21 @@ const actor = (req) => (currentUser(req)?.open ? 'Dashboard' : `${currentUser(re
 const fail = (res, message, status = 400) => res.status(status).json({ error: message });
 const isId = (v) => /^\d{17,20}$/.test(String(v ?? ''));
 
-const nameOf = (guild, userId) => {
-  const m = guild.members?.cache?.get?.(userId);
-  return m?.displayName ?? m?.user?.username ?? userId;
-};
+// The name of a member or of whoever added the role; the id when nobody by that id can be found. The member
+// cache only holds members Sylo has seen since it started, so `people` (lib/memberProfiles.js) looks further.
+const nameOf = (people, userId) => nameIn(people, userId);
 
-function view(row, guild) {
+function view(row, guild, people) {
   const role = guild.roles.cache.get(row.role_id);
   return {
     userId: row.user_id,
-    member: nameOf(guild, row.user_id),
+    member: nameOf(people, row.user_id),
     roleId: row.role_id,
     role: role?.name ?? row.role_id,
     expiresAt: row.expires_at,
     createdAt: row.created_at,
     addedBy: row.added_by,
-    addedByName: row.added_by ? nameOf(guild, row.added_by) : null,
+    addedByName: row.added_by ? nameOf(people, row.added_by) : null,
     reason: row.reason,
   };
 }
@@ -60,15 +60,27 @@ async function listOf(guild, query = {}) {
     .trim()
     .toLowerCase()
     .slice(0, 100);
-  const all = (await listTempRoles(guild.id, { limit: 2000 }))
-    .filter((r) => !roleId || r.role_id === roleId)
-    .map((r) => view(r, guild));
-  const rows = q
-    ? all.filter((r) =>
-        [r.member, r.userId, r.role, r.reason].some((v) => String(v).toLowerCase().includes(q))
-      )
-    : all;
-  return { total: await tempRoleCount(guild.id), matching: rows.length, rows: rows.slice(0, LIST_SHOWN) };
+  const found = (await listTempRoles(guild.id, { limit: 2000 })).filter(
+    (r) => !roleId || r.role_id === roleId
+  );
+  const idsOf = (list) => list.flatMap((r) => [r.user_id, r.added_by]);
+  // The text filter looks at the names already in the member cache (and at the id, the role and the reason): a
+  // name is looked up on the platform only for the rows that are shown, after the filter and the cut, so the
+  // lookup budget is not spent on rows nobody sees. A member who is not cached is found by their id.
+  const cachedNames = await resolveProfiles(guild, idsOf(found), { maxFetch: 0 });
+  const matching = q
+    ? found.filter((r) => {
+        const v = view(r, guild, cachedNames);
+        return [v.member, v.userId, v.role, v.reason].some((x) => String(x).toLowerCase().includes(q));
+      })
+    : found;
+  const shown = matching.slice(0, LIST_SHOWN);
+  const people = await resolveProfiles(guild, idsOf(shown));
+  return {
+    total: await tempRoleCount(guild.id),
+    matching: matching.length,
+    rows: shown.map((r) => view(r, guild, people)),
+  };
 }
 
 const settingsOf = async (guildId) =>
@@ -146,7 +158,7 @@ router.post(
     await recordAudit(guild.id, {
       actor: actor(req),
       action: 'module:temp-roles',
-      detail: `${result.replaced ? 'replaced' : 'added'} ${nameOf(guild, userId)} / ${guild.roles.cache.get(roleId).name}`,
+      detail: `${result.replaced ? 'replaced' : 'added'} ${nameOf(await resolveProfiles(guild, [userId]), userId)} / ${guild.roles.cache.get(roleId).name}`,
     });
     res.json({
       replaced: result.replaced,
@@ -180,7 +192,7 @@ router.post(
     await recordAudit(guild.id, {
       actor: actor(req),
       action: 'module:temp-roles',
-      detail: `removed ${nameOf(guild, userId)} / ${role?.name ?? roleId}`,
+      detail: `removed ${nameOf(await resolveProfiles(guild, [userId]), userId)} / ${role?.name ?? roleId}`,
     });
     res.json({
       roleRemoved: result.roleRemoved,
