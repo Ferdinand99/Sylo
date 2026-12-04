@@ -190,6 +190,7 @@ describe('ModulePage status bar edge cases', () => {
 
     const toggle = await screen.findByRole('switch', { name: 'Auto threads' });
     expect(toggle.disabled).toBe(true);
+    expect(toggle.getAttribute('aria-checked')).toBe('false'); // shown off, though stored as on
     expect(screen.getByText(/Sylo can't run this module yet/)).toBeTruthy();
     expect(screen.queryByText(/MessageContent/)).toBeNull();
     expect(screen.getByText('Blocked')).toBeTruthy();
@@ -211,7 +212,7 @@ describe('ModulePage status bar edge cases', () => {
     getOverview.mockResolvedValue(overview(true, [card]));
     renderPage();
 
-    expect(await screen.findByText(/Needs the MessageContent intent/)).toBeTruthy();
+    expect(await screen.findByText(/Needs the Message Content Intent\. Switch it on/)).toBeTruthy();
     resetOperatorCache();
     getAccount.mockReset();
   });

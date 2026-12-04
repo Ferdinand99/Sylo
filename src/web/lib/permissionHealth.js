@@ -210,6 +210,15 @@ export const NEEDS = {
         : give(r?.roleId, 'An auto-react role', 'roleId'),
     ]),
   ],
+  // The live role is given and taken; the post is plain text with a link.
+  'live-role': (cfg) => [
+    give(cfg.roleId, 'The live role', 'roleId'),
+    post(cfg.announceChannelId, 'The live announcement channel', {
+      optional: true,
+      embed: false,
+      field: 'announceChannelId',
+    }),
+  ],
   'auto-threads': (cfg, _x, guild) =>
     // Thread permissions do not exist on every platform: where they do not, there is nothing to check.
     guildSupports(guild, 'threads')

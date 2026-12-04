@@ -38,6 +38,30 @@ Sylo does **not** keep a copy of message content (the Bridge keeps a few short p
 text and attachment links of the conversation between a member and staff are
 stored so staff can read the thread from the Dashboard (see section 2).
 
+## 1a. Presence (online status and activities)
+
+Sylo uses the Discord *Presence* privileged intent (the instances covered by this
+policy have it enabled). With it, Discord tells Sylo whether a member is online, idle, on do not disturb or offline,
+and what they are doing (for example streaming, with a link to the stream). Two
+optional features use it:
+
+- **Live role** — while a member streams, Sylo gives them a role it created for this
+  purpose (at the bottom of the role list, with no permissions), and takes it off when
+  they stop. If the server wants, Sylo also posts in a channel that the member is live,
+  with the stream title and link.
+- **Server statistics: Online members** — a channel name shows how many members are
+  not offline.
+
+Presence is processed in real time, as Discord sends it, and is **never stored**:
+Sylo does not write anyone's status, activities or stream links to its database or
+logs. The role is the only record of who is live (Discord's own audit log shows the
+role change, with the reason "Live role: streaming" or "Live role: not streaming").
+To keep one member from being announced twice within 30 minutes, Sylo remembers in
+memory only, until it restarts, that the member was announced. The only data kept is
+the list of members who opted out of the live role (server ID and user ID). To opt out, run
+`/live optout` in the server: Sylo takes the role off you and never gives it to you
+there again. `/live optin` removes the opt-out, and so does `/forget`.
+
 ## 2. Data the Bot stores
 
 Everything is kept in one SQL database, in one of two forms: a local **SQLite**
@@ -434,6 +458,7 @@ For any request the above does not cover, contact the Operator (section 9).
 | Weekly / monthly leveling period rows | ~10 weeks / ~6 months | Automatic pruning, or any of the leveling triggers above |
 | Invite tracking (tallies + attribution graph) | Until erased | `/forget`; admin-assisted erasure; Bot removed |
 | AFK status | Until the member returns or is erased | Member sends a message; `/forget`; Bot removed |
+| Live role opt-out (server and user ID) | Until the member opts back in | `/live optin`; `/forget`; admin-assisted erasure; Bot removed. Presence itself is never stored |
 | Birthdays | Until removed | Member or admin removes it; `/forget`; Bot removed |
 | Giveaway entries and currency prizes paid | Until the giveaway ends, then until erased | `/forget` (entries only — a finished giveaway's winner list is kept; of a paid prize only the giveaway and member ids stay, so it cannot be paid twice); Bot removed |
 | Event sign-ups (Join / Maybe) | Until the member leaves the event or is erased | The member presses Leave; `/forget`; Bot removed (`/forget` also removes you as the host of events you made; the title of a finished event is a server record and stays until the Bot is removed) |
@@ -506,6 +531,11 @@ version will be published at the same URL.
   and 8). Added the Fluxer bridge and the server mirror: what they store, what they
   send to the other platform, Fluxer as a recipient (sections 1, 2, 4 and 6), and
   when it is deleted (section 7).
+- **29 November 2026** — added presence (section 1a): the Live role module and the
+  "Online members" server statistic use the Discord Presence intent; presence is
+  processed in real time and never stored, and the only data kept is the list of
+  members who opted out of the live role, which `/live optin`, `/forget` and the
+  removal of the Bot delete (section 7, retention schedule).
 - **2 November 2026** — event pages for events in private channels: the Dashboard login
   is now also used to check that a member may open such a page (sections 2, 3 and 4), so
   ordinary members, not only server administrators, can have a dashboard account and a

@@ -89,6 +89,7 @@ private extension ServerStatsStat {
         case .roles: "Roles"
         case .channels: "Channels"
         case .boosts: "Server boosts"
+        case .online: "Online members"
         }
     }
 }
