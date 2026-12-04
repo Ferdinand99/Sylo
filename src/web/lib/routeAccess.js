@@ -10,7 +10,7 @@
 // Not tied to one server (the route keeps the guard it already has):
 //   self      any signed-in person: their account, the server list, the release notes, the roadmap
 //   operator  Sylo's operators (OWNER_IDS / FLUXER_OWNER_IDS): the route must carry requireOwner
-//   member    a server's members (the web shop and the web application form), with their own check
+//   member    a server's members (the web shop, the web application form and web tickets), with their own check
 //   public    no sign-in (/api/v2/public)
 //
 // A route that is not listed here needs edit, and test/v2.accessLevels.test.js fails until it is
@@ -270,6 +270,17 @@ export const ROUTE_ACCESS = Object.freeze({
   'POST /guilds/:guildId/modules/quote-board/config': 'edit',
   'GET /guilds/:guildId/modules/quote-board/list': 'view',
   'POST /guilds/:guildId/modules/quote-board/:number/delete': 'edit',
+
+  // v2Support.js: the member side of web tickets. Mounted ahead of the sign-in wall (server.js) with its own checks:
+  // every visitor who may not use it gets the same 404.
+  'GET /support/:token': 'member',
+  'POST /support/:token/tickets': 'member',
+  'GET /support/:token/tickets/:id': 'member',
+  'GET /support/:token/tickets/:id/messages': 'member',
+  'POST /support/:token/tickets/:id/messages': 'member',
+  'POST /support/:token/tickets/:id/typing': 'member',
+  'GET /support/:token/tickets/:id/files/:fileId': 'member',
+  'GET /support/:token/stream': 'member',
 
   // v2Shop.js
   'GET /guilds/:guildId/modules/economy/shop/items': 'view',

@@ -82,6 +82,41 @@ test('/telemetry.js is served before sign-in and is off by default', async () =>
   assert.match(await res.text(), /off on this instance/);
 });
 
+test('the member web ticket pages report nothing, since their address holds the secret link of the server', async () => {
+  const { runInNewContext } = await import('node:vm');
+  const script = telemetryScript(
+    telemetrySettings({ dsn: DSN, visitStats: true, environment: 'production', release: 'sylo@1' })
+  );
+  const run = (pathname) => {
+    const loaded = [];
+    const window = {
+      location: { href: `https://sylo.example.com${pathname}`, pathname },
+      Sentry: { init() {} },
+    };
+    const document = {
+      head: { appendChild: (el) => (loaded.push(el.src), el.onload?.()) },
+      createElement: () => ({ setAttribute() {} }),
+    };
+    runInNewContext(script, { window, document, URL });
+    return loaded;
+  };
+  const token = '0123456789abcdef0123456789abcdef';
+  for (const path of [
+    `/v2/support/${token}`,
+    `/v2/support/${token}/t/42`,
+    `/support/${token}`,
+    '/v2/support',
+  ]) {
+    assert.deepEqual(run(path), [], path);
+  }
+  // every other page still reports
+  assert.ok(run('/v2/guilds/123').length > 0);
+  assert.ok(
+    run('/v2/supporters').length > 0,
+    'only the support pages, not a page that starts with the same letters'
+  );
+});
+
 test('the generated script scrubs query strings and fragments from reports and breadcrumbs', async () => {
   const { runInNewContext } = await import('node:vm');
   const script = telemetryScript(

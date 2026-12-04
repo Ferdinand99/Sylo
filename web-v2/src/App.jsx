@@ -9,6 +9,7 @@ import {
 import { lazy } from 'react';
 import Shell from './components/Shell.jsx';
 import MemberShell from './components/MemberShell.jsx';
+import SupportShell from './components/SupportShell.jsx';
 import RouteError from './components/RouteError.jsx';
 import NotFound from './components/NotFound.jsx';
 import GuildPicker from './pages/GuildPicker.jsx';
@@ -38,6 +39,8 @@ const MemberData = lazy(() => import('./pages/MemberData.jsx'));
 const Shop = lazy(() => import('./pages/Shop.jsx'));
 const Apply = lazy(() => import('./pages/Apply.jsx'));
 const ApplicationDetail = lazy(() => import('./pages/ApplicationDetail.jsx'));
+const Support = lazy(() => import('./pages/Support.jsx'));
+const SupportChat = lazy(() => import('./pages/SupportChat.jsx'));
 
 // Old addresses for pages that are now tabs on the Moderation page.
 function ToModerationTab({ tab }) {
@@ -60,6 +63,12 @@ const router = createBrowserRouter(
       {/* So is the web form of an application. */}
       <Route path="apply/:guildId/:formId" element={<MemberShell />} errorElement={<RouteError />}>
         <Route index element={<Apply />} />
+      </Route>
+      {/* And web tickets: the member's start page and chat, in a layout of their own (the server's look, no dashboard menu). */}
+      <Route path="support/:token" element={<SupportShell />} errorElement={<RouteError />}>
+        <Route index element={<Support />} />
+        <Route path="t/:ticketId" element={<SupportChat />} />
+        <Route path="new/:categoryId" element={<SupportChat />} />
       </Route>
       <Route element={<Shell />} errorElement={<RouteError />}>
         <Route errorElement={<RouteError />}>

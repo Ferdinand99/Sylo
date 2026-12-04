@@ -291,6 +291,48 @@ export const getWebApply = (guildId, formId) => apiFetch(applyBase(guildId, form
 export const submitWebApply = (guildId, formId, answers, version) =>
   postJson(`${applyBase(guildId, formId)}/submit`, { answers, version });
 export const withdrawWebApply = (guildId, formId) => postJson(`${applyBase(guildId, formId)}/withdraw`, {});
+// The member-facing web tickets (/v2/support/<token>): the token is the server's secret address, not a server id.
+/** A support token for an API path: 32 hex characters, nothing else, so a crafted link cannot steer a request elsewhere. */
+function supportToken(token) {
+  const t = String(token ?? '');
+  if (!/^[0-9a-f]{32}$/.test(t)) throw new ApiError('Unknown support link', { status: 404 });
+  return t;
+}
+/** A ticket id for an API path: a whole number of at most 10 digits. */
+function ticketId(id) {
+  const n = String(id ?? '');
+  if (!/^d{1,10}$/.test(n)) throw new ApiError('Unknown conversation', { status: 404 });
+  return n;
+}
+const supportBase = (token) => `/api/v2/support/${supportToken(token)}`;
+/** The text of a message, and the one picture of it when there is one (multipart, as the server reads it). */
+function supportBody({ content = '', file = null, ...rest }) {
+  if (!file)
+    return { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ content, ...rest }) };
+  const form = new FormData();
+  for (const [k, v] of Object.entries(rest)) form.append(k, String(v));
+  form.append('content', content);
+  form.append('file', file, file.name || 'image');
+  return { body: form };
+}
+export const getSupport = (token) => apiFetch(supportBase(token));
+export const startSupportTicket = (token, { categoryId, content, file }) =>
+  apiFetch(`${supportBase(token)}/tickets`, {
+    method: 'POST',
+    ...supportBody({ categoryId, content, file }),
+  });
+export const getSupportTicket = (token, id) => apiFetch(`${supportBase(token)}/tickets/${ticketId(id)}`);
+export const getSupportMessages = (token, id, after = 0) =>
+  apiFetch(`${supportBase(token)}/tickets/${ticketId(id)}/messages?after=${Number(after) || 0}`);
+export const sendSupportMessage = (token, id, { content, file }) =>
+  apiFetch(`${supportBase(token)}/tickets/${ticketId(id)}/messages`, {
+    method: 'POST',
+    ...supportBody({ content, file }),
+  });
+export const sendSupportTyping = (token, id) =>
+  postJson(`${supportBase(token)}/tickets/${ticketId(id)}/typing`, {});
+/** Where the live stream of the member page is (read by supportStream.js). */
+export const supportStreamUrl = (token) => `${supportBase(token)}/stream`;
 export const resetEconomy = (guildId, confirm) =>
   postJson(`/api/v2/guilds/${gid(guildId)}/modules/economy/reset`, { confirm });
 export const setInviteBonus = (guildId, userId, bonus) =>
