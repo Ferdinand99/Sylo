@@ -71,7 +71,9 @@ DATABASE_PATH=./sylo-backup.db DATABASE_URL=postgres://user:pass@host/db \
 
 It reports every table it would copy and fails loudly on anything it isn't
 sure about (a schema mismatch, an already-populated target) without writing
-a single row.
+a single data row. It does create the empty tables in the target database
+(Sylo does the same the first time it starts against `DATABASE_URL`), so use
+a database you are happy to have the schema in.
 
 **2. Run it for real** against the copy (drop `--dry-run`), and check the
 per-table row-count report at the end — every line should show a ✔. This
@@ -122,6 +124,14 @@ one exists, so cross-references between tables (a ticket's messages, a
 giveaway's entries) stay intact — confirmed by inserting a new row through
 Sylo's own code right after a migration and checking it didn't collide with
 a copied one.
+
+The copy is one transaction, so a run that stops partway leaves no half-filled
+database behind. The script copies every table the SQLite file has, and it finds the files
+that create the Postgres side of those tables by reading `src/db`, so a new
+table needs nothing added to the script. Its tests keep that true: a guard
+test fails when a table has no Postgres counterpart, and an end-to-end test
+(Postgres only) fills every table of a fresh SQLite database, runs the script
+and compares the row count of each table.
 
 ## Least-privilege database role
 
@@ -210,6 +220,7 @@ sync — the migration is a one-time copy, not a live replication).
 | Symptom | Cause / fix |
 |---|---|
 | Migration refuses with "target already has N row(s)" | The Postgres database isn't empty. Use a fresh database, or pass `--force` if you're intentionally re-running onto it (Postgres's own primary-key constraints will still stop an actual duplicate insert). |
+| The migration stops partway with an error (a table fails to copy, the row counts differ) | The copy, the row-count check and the id-sequence reset run in one transaction, and the script says "rolled back": nothing from that run is in the target, which is as empty as before. Fix the cause named in the error and run the script again onto the same database; there is no need to drop or recreate it (and no need for `--force`). |
 | Migration fails with "Postgres is missing column(s)" | The Postgres schema is out of date relative to this build — start Sylo once against `DATABASE_URL` first (it bootstraps the schema on connect), then re-run the migration. |
 | Restore rejects a snapshot with "server is running in \[SQLite/Postgres\] mode" | The snapshot is from the other driver. Restore it only on a deployment running that same driver. |
 | `pg_dump`/`pg_restore: command not found` | You're running Sylo from source outside the Docker image without the Postgres client tools installed locally. Install `postgresql-client` (matching or newer than your server's major version) or use the Docker image, which bundles it. |
