@@ -301,7 +301,7 @@ function supportToken(token) {
 /** A ticket id for an API path: a whole number of at most 10 digits. */
 function ticketId(id) {
   const n = String(id ?? '');
-  if (!/^d{1,10}$/.test(n)) throw new ApiError('Unknown conversation', { status: 404 });
+  if (!/^\d{1,10}$/.test(n)) throw new ApiError('Unknown conversation', { status: 404 });
   return n;
 }
 const supportBase = (token) => `/api/v2/support/${supportToken(token)}`;

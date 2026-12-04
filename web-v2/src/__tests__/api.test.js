@@ -140,3 +140,24 @@ describe('gid() (server id in API paths)', () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 });
+
+describe('the member web-ticket paths', () => {
+  const TOKEN = '0123456789abcdef0123456789abcdef';
+
+  it('puts a real ticket id into the path (and refuses anything that is not a whole number)', async () => {
+    fetchMock.mockImplementation(async (url) =>
+      url === '/api/v2/csrf' ? json({ token: 't' }) : json({ ok: true })
+    );
+    await api.getSupportTicket(TOKEN, 42);
+    await api.getSupportMessages(TOKEN, '1234567890', 7);
+    await api.sendSupportTyping(TOKEN, 5);
+    expect(fetchMock.mock.calls.map(([url]) => url).filter((u) => u !== '/api/v2/csrf')).toEqual([
+      `/api/v2/support/${TOKEN}/tickets/42`,
+      `/api/v2/support/${TOKEN}/tickets/1234567890/messages?after=7`,
+      `/api/v2/support/${TOKEN}/tickets/5/typing`,
+    ]);
+    for (const bad of ['../x', '1e3', 'abc', '', '12345678901', -1, 1.5]) {
+      expect(() => api.getSupportTicket(TOKEN, bad)).toThrow(/Unknown conversation/);
+    }
+  });
+});
