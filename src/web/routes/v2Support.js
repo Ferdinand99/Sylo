@@ -30,6 +30,7 @@ import { guildByKey, guildKey } from '../../platform/platformOf.js';
 import { isPlatformGuildId, splitPlatformGuildId } from '../../lib/platformId.js';
 import { identityFor } from '../lib/accountAuth.js';
 import { lookRef } from '../lib/publicLook.js';
+import { iconLink } from './support.js';
 import { getSession, identitiesOf } from '../../db/accounts.js';
 import { getMemberTicket, markMemberSeen, memberTicketMessages, memberTickets } from '../../db/tickets.js';
 import { TOKEN_RE, getTicketFile, guildForToken, memberTicketFiles } from '../../db/ticketWeb.js';
@@ -270,7 +271,8 @@ async function overview(open) {
   const tickets = await memberTickets(key, member.id);
   const list = tickets.map((t) => ticketShape(t, { unread: Boolean(t.unread), preview: previewOf(t) }));
   return {
-    guild: { name: guild.name, icon: `/support/${token}/icon` },
+    // No icon address when the server has none (the page shows its initials), so the browser makes no request that 404s.
+    guild: { name: guild.name, icon: iconLink(guild) ? `/support/${token}/icon` : null },
     look: await lookRef(key),
     viewer: { id: member.id, name: nameOf(member), avatar: avatarOf(member) },
     categories: settings.web.categories.map((c) => ({

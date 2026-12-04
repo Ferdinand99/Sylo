@@ -34,6 +34,8 @@ const { describeUndo, undoModule } = await import('../src/web/lib/configUndo.js'
 const { setupItem } = await import('../src/web/lib/setupWizard.js');
 const { buildModuleSpec } = await import('../src/mirror/plan.js');
 const hub = await import('../src/web/lib/ticketHub.js');
+const { withTicketsLock } = await import('../src/modules/ticketsWeb.js');
+const { applySetup } = await import('../src/web/lib/setupWizard.js');
 const { fakeChannel } = await import('./helpers/fakeIntro.js');
 const { fakeRes } = await import('./helpers/fakeSse.js');
 
@@ -276,6 +278,28 @@ test('web tickets cannot be switched on without a category; switching them off c
   // saving again with it off is fine, and a save that leaves it on does not close anything
   const onAgain = await edit.post(cfgPath, { web: { enabled: true } });
   assert.equal(onAgain.status, 200);
+});
+
+test('web tickets that are on need a category on every save, not only when they are switched on', async () => {
+  await setUp();
+  const edit = await asEdit();
+  // removing every category while they are on is refused, and nothing is changed
+  const none = await edit.post(cfgPath, { greeting: 'Changed', web: { enabled: true, categories: [] } });
+  assert.equal(none.status, 400);
+  assert.match((await none.json()).error, /at least one category/);
+  const kept = await stored();
+  assert.equal(kept.greeting, 'Hello');
+  assert.deepEqual(
+    kept.web.categories.map((c) => c.name),
+    ['Report', 'Help']
+  );
+  // the same body that also switches web off is fine (nothing needs a category then)
+  const off = await edit.post(cfgPath, { web: { enabled: false, categories: [] } });
+  assert.equal(off.status, 200);
+  // and a body that does not mention the categories keeps them
+  await setUp();
+  assert.equal((await edit.post(cfgPath, { greeting: 'Again' })).status, 200);
+  assert.equal((await stored()).web.categories.length, 2);
 });
 
 test('the config route needs Edit, and a save needs the CSRF token', async () => {
@@ -567,6 +591,79 @@ test('M10 setup wizard: a run that sets the notification channel and the staff r
   assert.equal(config.notifyChannel, OTHER_CH);
   assert.ok(config.staffRoles.includes(MASTER) && config.staffRoles.includes(INBOX));
   assert.equal(config.web.maxOpenPerMember, 7);
+});
+
+const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const SECOND_PANEL = {
+  id: '1700000000202',
+  channelId: PANEL_CH,
+  messageId: '100000000000009002',
+  text: 'Second',
+  buttonLabel: 'Chat',
+};
+/** What a publish does inside the lock: another panel in the stored list. */
+async function storeSecondPanel() {
+  const now = await stored();
+  await setGuildModule(D_GUILD, 'tickets', {
+    config: { ...now, web: { ...now.web, panels: [PANEL, SECOND_PANEL] } },
+  });
+}
+
+test('M1 import: the final write waits for the web ticket lock and keeps the panels stored when its turn comes', async () => {
+  await setUp();
+  const doc = exportFile([
+    { moduleId: 'tickets', enabled: true, config: { greeting: 'From the file', staffRoles: [] } },
+  ]);
+  let release;
+  const held = new Promise((resolve) => {
+    release = resolve;
+  });
+  const lock = withTicketsLock(D_GUILD, () => held);
+  const running = applyImport(dGuild, doc, ['module:tickets'], { actor: 'Test' });
+  await wait(250);
+  assert.equal((await stored()).greeting, 'Hello', 'nothing is written while a panel change holds the lock');
+  await storeSecondPanel();
+  release();
+  await lock;
+  const out = await running;
+  assert.equal(out.results[0].ok, true, JSON.stringify(out));
+  const saved = await stored();
+  assert.equal(saved.greeting, 'From the file');
+  assert.deepEqual(
+    saved.web.panels.map((p) => p.id),
+    [PANEL.id, SECOND_PANEL.id],
+    'the panel published meanwhile is not dropped'
+  );
+});
+
+test('M1 setup wizard: the final write waits for the web ticket lock and keeps the panels stored when its turn comes', async () => {
+  await setUp();
+  // The wizard only offers real text channels, and posts only where Sylo may.
+  Object.assign(otherChannel, { type: 0, rawPosition: 1, permissionsFor: () => ({ has: () => true }) });
+  let release;
+  const held = new Promise((resolve) => {
+    release = resolve;
+  });
+  const lock = withTicketsLock(D_GUILD, () => held);
+  const running = applySetup({
+    guild: dGuild,
+    actor: 'Dashboard',
+    selections: [{ id: 'tickets', replace: true, fields: { notifyChannel: { id: OTHER_CH } } }],
+  });
+  await wait(250);
+  assert.equal((await stored()).notifyChannel, '', 'nothing is written while a panel change holds the lock');
+  await storeSecondPanel();
+  release();
+  await lock;
+  const [res] = await running;
+  assert.equal(res.status, 'applied', res.message);
+  const saved = await stored();
+  assert.equal(saved.notifyChannel, OTHER_CH);
+  assert.deepEqual(
+    saved.web.panels.map((p) => p.id),
+    [PANEL.id, SECOND_PANEL.id],
+    'the panel published meanwhile is not dropped'
+  );
 });
 
 test('M10 copy to Fluxer: the spec of the copy holds no web settings and no panel, and says so', () => {

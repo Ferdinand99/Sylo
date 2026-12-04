@@ -1017,7 +1017,7 @@ staffRouter.post(
       action: 'tickets:panel',
       detail: 'removed a web ticket panel',
     });
-    return res.json(await panelAnswer(req));
+    return res.json(await panelAnswer(req, result.warning ? { warning: result.warning } : {}));
   })
 );
 

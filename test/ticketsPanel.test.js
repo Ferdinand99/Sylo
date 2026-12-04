@@ -2,7 +2,8 @@
 //   - a panel is an embed with the staff's text and one link button to <dashboard>/support/<token>; on Fluxer the link
 //     is a markdown link under the message;
 //   - "Update" edits the message in place (a new channel, or a message deleted by hand, sends a new one and removes the old);
-//   - "Remove" deletes the message, and keeps the panel when the message cannot be deleted;
+//   - "Remove" deletes the message, and keeps the panel on a platform error; a message or channel that is gone, or a
+//     channel Sylo can no longer see, still lets the panel be removed from the list (the last with a warning);
 //   - "New link" replaces the token at once, closes the open member pages and edits every panel;
 //   - what is refused and why (no category, web off, no channel, missing permissions, at most 5 panels, the reasons an
 //     instance cannot run web tickets), and what the settings page warns about;
@@ -194,15 +195,16 @@ test('an Update that cannot edit for another reason than "gone" changes nothing'
   );
 });
 
-test('Remove deletes the message and the panel; a message Sylo may not delete keeps the panel', async () => {
+test('Remove deletes the message and the panel; a platform error keeps the panel', async () => {
   await enable();
   const a = await publishPanel(env.guild, { channelId: PANEL_CH, text: 'A' });
   const b = await publishPanel(env.guild, { channelId: CH.accepted, text: 'B' });
-  env.channels.panel.failWith = missingAccess();
+  env.channels.panel.failWith = serverError();
   const refused = await unpublishPanel(env.guild, a.panel.id);
   assert.equal(refused.ok, false);
   assert.equal(refused.status, 502);
-  assert.match(refused.error, /Manage Messages/);
+  assert.doesNotMatch(refused.error, /Manage Messages/, 'Sylo may delete its own messages');
+  assert.doesNotMatch(refused.error, /Internal Server Error/, 'the platform text is not shown');
   assert.equal((await panelsOf()).length, 2, 'the panel stays, so its message can be removed later');
 
   env.channels.panel.failWith = null;
@@ -217,6 +219,44 @@ test('Remove deletes the message and the panel; a message Sylo may not delete ke
   assert.equal((await unpublishPanel(env.guild, b.panel.id)).ok, true);
   assert.deepEqual(await panelsOf(), []);
   assert.equal((await unpublishPanel(env.guild, 'nope')).status, 404);
+});
+
+test('Remove works for a panel whose channel was deleted, whichever way the platform says so', async () => {
+  await enable();
+  const a = await publishPanel(env.guild, { channelId: PANEL_CH, text: 'A' });
+  const b = await publishPanel(env.guild, { channelId: CH.accepted, text: 'B' });
+  // 1. the channel is gone from the cache and the lookup finds nothing
+  env.guild.channels.cache.delete(PANEL_CH);
+  const first = await unpublishPanel(env.guild, a.panel.id);
+  assert.deepEqual([first.ok, first.warning], [true, undefined]);
+  assert.deepEqual(
+    (await panelsOf()).map((p) => p.id),
+    [b.panel.id]
+  );
+  // 2. the lookup says "Unknown Channel" (10003)
+  env.guild.channels.cache.delete(CH.accepted);
+  const original = env.guild.channels.fetch;
+  env.guild.channels.fetch = async () => {
+    throw Object.assign(new Error('Unknown Channel'), { status: 404, code: 10003 });
+  };
+  try {
+    assert.equal((await unpublishPanel(env.guild, b.panel.id)).ok, true);
+  } finally {
+    env.guild.channels.fetch = original;
+  }
+  assert.deepEqual(await panelsOf(), []);
+});
+
+test('Remove still takes a panel off the list when Sylo can no longer see its channel, and says the message is left', async () => {
+  await enable();
+  const a = await publishPanel(env.guild, { channelId: PANEL_CH, text: 'A' });
+  env.channels.panel.failWith = missingAccess();
+  const res = await unpublishPanel(env.guild, a.panel.id);
+  assert.equal(res.ok, true, JSON.stringify(res));
+  assert.match(res.warning, /no longer see that channel/);
+  assert.match(res.warning, /Delete the message yourself/);
+  assert.deepEqual(await panelsOf(), []);
+  assert.deepEqual(env.channels.panel.log.deleted, [], 'nothing could be deleted');
 });
 
 test('a server can have 5 panels and not a sixth; an unknown panel id is refused', async () => {
@@ -292,14 +332,16 @@ test('a publish is refused, with the reason, when it cannot work: no category, w
   assert.deepEqual(await panelsOf(), []);
 });
 
-test('a refused platform call changes nothing and says what Discord said', async () => {
+test('a refused platform call changes nothing, and the admin gets a plain sentence, not the platform text', async () => {
   await enable();
   env.channels.panel.send = async () => {
-    throw serverError();
+    throw Object.assign(new Error('Raw platform text: Missing Permissions (50013) req-9f3'), { status: 403 });
   };
   const res = await publishPanel(env.guild, { channelId: PANEL_CH, text: 'x' });
   assert.deepEqual([res.ok, res.status], [false, 502]);
-  assert.match(res.error, /Internal Server Error/);
+  assert.match(res.error, /Sylo could not post the panel/);
+  assert.match(res.error, /Send Messages and Embed Links/);
+  assert.doesNotMatch(res.error, /Raw platform text|50013|req-9f3/);
   assert.deepEqual(await panelsOf(), []);
 });
 

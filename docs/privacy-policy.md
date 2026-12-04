@@ -175,9 +175,14 @@ what is different.
   a member of the server. The address of the page, before anyone signs in, shows
   only the server's name, icon and look (the accent colour and background the
   server chose for its public pages) and a sign-in button; it shows nothing
-  about any ticket. The ticket pages are not cached or indexed, they load no
-  visit-count or error-report script, and the secret part of their address is
-  removed from Sylo's own request logs and error reports.
+  about any ticket. The ticket pages and their data are sent so that shared
+  caches and search engines do not keep them (and a visitor's own browser does
+  not keep a ticket page), they load no visit-count or error-report script, and
+  the secret part of their address is removed from Sylo's own request logs and
+  error reports. The one thing a visitor's own browser may keep for up to an
+  hour is the server's look (the style sheet and background of the sign-in page,
+  fetched at an address that contains the secret part of the link); it holds
+  nothing about any ticket.
 - **Live updates and notifications.** While a ticket page is open, Sylo tells it
   in memory that something changed (ticket and message numbers, a status, who is
   typing), never the text of a message or a note. When staff reply and the
@@ -197,9 +202,11 @@ what is different.
   about (older than an hour). `/forget` deletes the member's web tickets and
   everything in them, including the internal notes about those tickets and the
   pictures. For a staff member `/forget` removes their ID from the notes they
-  wrote, from the "assigned to" of tickets, from saved replies they made and
-  from pictures they sent in other people's tickets; the text stays, because it
-  belongs to the member's conversation or to the server.
+  wrote, from the "assigned to" of tickets, from saved replies they made, from
+  pictures they sent in other people's tickets, and from their replies and the
+  "joined the conversation" lines in those tickets (the messages stay, with no
+  author); the text stays, because it belongs to the member's conversation or to
+  the server.
 - **`/mydata`.** The member's tickets and messages are listed as modmail tickets
   are, with the type (DM or web); their pictures are listed with their records
   but without the picture; and the internal notes staff wrote about their

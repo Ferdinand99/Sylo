@@ -65,7 +65,8 @@ export function telemetryScript(settings) {
   // The member's web ticket pages have the server's secret link in their address (/v2/support/<token>): they report
   // nothing, neither errors nor visits, so that link never leaves the dashboard (the same reason the EJS pages for it
   // load no script at all).
-  if (/^\\/(v2\\/)?support(\\/|$)/.test(String(window.location && window.location.pathname))) return;
+  // Any letter case: the pages are served for /v2/Support/<token> too.
+  if (/^\\/(v2\\/)?support(\\/|$)/i.test(String(window.location && window.location.pathname))) return;
   function load(src, attrs, onload) {
     var s = document.createElement('script');
     s.src = src;

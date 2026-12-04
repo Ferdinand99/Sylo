@@ -414,6 +414,8 @@
 }
 .inb-write textarea {
   width: 100%;
+  /* A textarea does not inherit the page's font by itself (the browser gives it a monospace one). */
+  font-family: inherit;
   min-height: 84px;
   resize: vertical;
 }

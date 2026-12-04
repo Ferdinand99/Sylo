@@ -55,6 +55,7 @@ const NOVA = '820000000000000001';
 const BOLT = '820000000000000002';
 const STAFF_ROLE = '830000000000000001';
 const NOT_FOUND = JSON.stringify({ error: 'Not found' });
+const ICON = `https://cdn.discordapp.com/icons/${D_GUILD}/a1b2c3.png?size=128`;
 
 // Staff of the fake servers: a name and a picture, so a reply can be shown (or hidden).
 const staffMember = (id, name) => ({
@@ -369,6 +370,21 @@ test('a member who leaves the server loses the page at once', async () => {
 
 // --- what the page is given --------------------------------------------------------------------------------------------
 
+test('the server icon address is given only when the server has an icon', async () => {
+  const alice = await person('Alice');
+  const token = await tokenFor(D_GUILD);
+  dGuild.iconURL = () => ICON;
+  try {
+    const data = await (await alice.get(token)).json();
+    assert.equal(data.guild.icon, `/support/${token}/icon`);
+    assert.equal((await alice.get(token)).status, 200);
+  } finally {
+    dGuild.iconURL = () => null;
+  }
+  const none = await (await alice.get(token)).json();
+  assert.equal(none.guild.icon, null);
+});
+
 test('the first answer has the server, the person, the categories, the limits and their tickets', async () => {
   const alice = await person('Alice');
   const token = await tokenFor(D_GUILD);
@@ -378,7 +394,8 @@ test('the first answer has the server, the person, the categories, the limits an
   assert.match(res.headers.get('cache-control'), /private, no-store/);
   const data = await res.json();
   assert.equal(data.guild.name, 'D-main');
-  assert.equal(data.guild.icon, `/support/${token}/icon`);
+  // The server has no icon here: no address is given (the page shows initials, and no request 404s).
+  assert.equal(data.guild.icon, null);
   assert.equal(data.viewer.id, alice.id);
   assert.equal(data.viewer.name, 'Alice');
   assert.deepEqual(

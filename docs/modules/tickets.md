@@ -81,9 +81,11 @@ replies. DM tickets work as before and can be switched off per server.
   to carry the new link (a panel that cannot be edited is reported on the page).
 - **Panels** — up to 5, each in a channel with a text (2000 characters) and a button text (40).
   **Publish** posts it; **Update** edits the message in place (a new channel posts there and
-  removes the old message); **Remove** deletes the message. Sylo needs View Channel, Read Message
-  History, Send Messages and Embed Links in the channel, and Manage Messages to remove one. The page
-  warns about a channel where something is missing. A panel is an embed ("Contact the
+  removes the old message); **Remove** deletes the message (Sylo may delete its own messages, so no
+  extra permission is needed; a message or channel that is already gone is fine). If Sylo can no longer
+  see the channel, the panel is still removed from the list, with a note that its message stays for you
+  to delete. Sylo needs View Channel, Read Message History, Send Messages and Embed Links in the channel
+  to publish. The page warns about a channel where something is missing. A panel is an embed ("Contact the
   staff" and your text) with one link button; on Fluxer, which has no buttons yet, it is a link
   under the text.
 

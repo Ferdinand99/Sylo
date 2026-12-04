@@ -82,7 +82,7 @@ const initialsOf = (name) =>
     .toUpperCase() || '?';
 
 /** The address of the server's icon on the platform's CDN, or null. Only ever fetched by Sylo. */
-function iconLink(guild) {
+export function iconLink(guild) {
   try {
     return guild.iconURL?.({ size: 128, extension: 'png', forceStatic: true }) ?? null;
   } catch {

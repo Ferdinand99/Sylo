@@ -381,13 +381,12 @@ describe('the chat', () => {
   });
 
   it('opens a draft for a category with its prompt, and the first message makes the conversation', async () => {
-    api.startSupportTicket.mockResolvedValue({
-      ok: true,
-      ...conversation({
-        ticket: { ...conversation().ticket, id: 77 },
-        messages: [msg(5, 'me', 'It started today')],
-      }),
+    const made = conversation({
+      ticket: { ...conversation().ticket, id: 77 },
+      messages: [msg(5, 'me', 'It started today')],
     });
+    api.startSupportTicket.mockResolvedValue({ ok: true, ...made });
+    api.getSupportTicket.mockResolvedValue(made);
     const { router } = mount(`/support/${TOKEN}/new/11`);
     const box = await screen.findByRole('textbox', { name: 'Message' });
     expect(box.getAttribute('placeholder')).toBe('What happened?');
@@ -402,9 +401,9 @@ describe('the chat', () => {
       })
     );
     await waitFor(() => expect(router.state.location.pathname).toBe(`/support/${TOKEN}/t/77`));
-    // the answer of the post is shown at once, without asking again
+    // the answer of the post is shown at once, and the server is asked too (it is only a snapshot)
     expect(await screen.findByText('It started today')).toBeTruthy();
-    expect(api.getSupportTicket).not.toHaveBeenCalled();
+    await waitFor(() => expect(api.getSupportTicket).toHaveBeenCalledWith(TOKEN, 77));
   });
 
   it('goes back to the start page for a category that does not exist', async () => {

@@ -280,16 +280,18 @@ export default function TicketConversation() {
   }, [count]);
 
   // A preview of the chosen picture, freed when it is replaced or removed.
-  const preview = useMemo(
-    () => (file && typeof URL.createObjectURL === 'function' ? URL.createObjectURL(file) : null),
-    [file]
-  );
-  useEffect(
-    () => () => {
-      if (preview) URL.revokeObjectURL?.(preview);
-    },
-    [preview]
-  );
+  const [preview, setPreview] = useState(null);
+  useEffect(() => {
+    if (!file || typeof URL.createObjectURL !== 'function') {
+      setPreview(null);
+      return undefined;
+    }
+    const url = URL.createObjectURL(file);
+    setPreview(url);
+    return () => {
+      URL.revokeObjectURL?.(url);
+    };
+  }, [file]);
 
   if (needsInbox(error)) return <NeedsInbox what="tickets" />;
   if (error) return <LoadError error={error} what="this ticket" />;
