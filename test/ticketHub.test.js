@@ -5,15 +5,18 @@ import test, { afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   HEARTBEAT_MS,
+  KEEPALIVE_MS,
   MAX_BUFFERED_BYTES,
   MAX_STREAMS,
   MAX_STREAMS_PER_OWNER,
+  RECHECK_TIMEOUT_MS,
   RETRY_MS,
   _heartbeatTimer,
   _hubStats,
   _resetHub,
   closeGuild,
   closeTopic,
+  closeUserStreams,
   hasMemberStream,
   memberTopic,
   openSse,
@@ -34,7 +37,7 @@ const settle = () => new Promise((r) => setImmediate(r));
 
 test('a stream starts as an event stream with the headers and the retry time the plan names', () => {
   const res = fakeRes();
-  const un = subscribe(memberTopic(G, '111'), res);
+  const un = subscribe(memberTopic(G, '111'), res, { owner: 'o' });
   assert.equal(typeof un, 'function');
   assert.equal(res.status, 200);
   assert.equal(res.headers['Content-Type'], 'text/event-stream');
@@ -85,8 +88,8 @@ test('a staff event reaches that server’s staff streams only, never a member s
 test('an event never carries message content: only its own fields are sent', () => {
   const member = fakeRes();
   const staff = fakeRes();
-  subscribe(memberTopic(G, '111'), member);
-  subscribe(staffTopic(G), staff, { level: 'edit' });
+  subscribe(memberTopic(G, '111'), member, { owner: 'm' });
+  subscribe(staffTopic(G), staff, { owner: 's', level: 'edit' });
   publishMember(G, '111', 'message', {
     ticketId: 7,
     id: 41,
@@ -115,8 +118,8 @@ test('an event never carries message content: only its own fields are sent', () 
 test('an event with a missing or wrong field, or an unknown name, is dropped', () => {
   const member = fakeRes();
   const staff = fakeRes();
-  subscribe(memberTopic(G, '111'), member);
-  subscribe(staffTopic(G), staff, { level: 'edit' });
+  subscribe(memberTopic(G, '111'), member, { owner: 'm' });
+  subscribe(staffTopic(G), staff, { owner: 's', level: 'edit' });
   for (const [event, data] of [
     ['message', { ticketId: 7 }],
     ['message', { ticketId: '7', id: 1 }],
@@ -149,7 +152,7 @@ test('an event with a missing or wrong field, or an unknown name, is dropped', (
 
 test('the name in "is typing" is one short line, whatever was passed', () => {
   const res = fakeRes();
-  subscribe(memberTopic(G, '111'), res);
+  subscribe(memberTopic(G, '111'), res, { owner: 'o' });
   publishMember(G, '111', 'typing', { ticketId: 1, name: 'Nova\nevent: bye\ndata: {}\n\n' });
   publishMember(G, '111', 'typing', { ticketId: 1, name: 'x'.repeat(500) });
   const events = res.events();
@@ -193,7 +196,7 @@ test('a note and "is typing" reach Inbox and higher, never View; a View stream s
   );
 });
 
-test('at most four streams per account; a fifth is refused, and a closed one frees its place', () => {
+test('four streams per account: a fifth closes the oldest one instead of being refused', () => {
   assert.equal(MAX_STREAMS_PER_OWNER, 4);
   const open = [];
   for (let i = 0; i < 4; i++) {
@@ -203,19 +206,184 @@ test('at most four streams per account; a fifth is refused, and a closed one fre
     open.push({ res, un });
   }
   const fifth = fakeRes();
-  assert.equal(subscribe(memberTopic(G, '111'), fifth, { owner: 'acc-1' }), null);
-  assert.equal(fifth.headersSent, false, 'a refused stream has been sent nothing');
-  assert.equal(fifth.chunks.length, 0);
-  assert.equal(fifth.listenerCount('close'), 0, 'and nothing is listening on it');
-  // the limit is per account: others are not affected, nor is the same account on another topic... (it is the account)
-  assert.equal(typeof subscribe(memberTopic(G, '222'), fakeRes(), { owner: 'acc-2' }), 'function');
-  assert.equal(
-    subscribe(memberTopic(G2, '111'), fakeRes(), { owner: 'acc-1' }),
-    null,
-    'the account counts across servers'
+  assert.equal(typeof subscribe(memberTopic(G, '111'), fifth, { owner: 'acc-1' }), 'function');
+  assert.equal(fifth.status, 200, 'the new stream is open');
+  assert.deepEqual(
+    open[0].res.events(),
+    [{ event: 'bye', data: { reason: 'replaced' } }],
+    'the oldest was told'
   );
-  open[0].res.emit('close');
-  assert.equal(typeof subscribe(memberTopic(G, '111'), fakeRes(), { owner: 'acc-1' }), 'function');
+  assert.equal(open[0].res.writableEnded, true);
+  for (const { res } of open.slice(1)) assert.equal(res.writableEnded, false, 'the others stay');
+  assert.equal(_hubStats().streams, 4);
+  // the account counts across servers and topics, and others are not affected
+  assert.equal(typeof subscribe(memberTopic(G, '222'), fakeRes(), { owner: 'acc-2' }), 'function');
+  const other = fakeRes();
+  assert.equal(typeof subscribe(memberTopic(G2, '111'), other, { owner: 'acc-1' }), 'function');
+  assert.equal(open[1].res.writableEnded, true, 'the next oldest of acc-1 made room');
+  assert.equal(_hubStats().streams, 5);
+  // a dead connection that never closed does not lock the account out: tabs keep opening
+  for (let i = 0; i < 20; i++) {
+    assert.equal(typeof subscribe(memberTopic(G, '111'), fakeRes(), { owner: 'acc-1' }), 'function');
+  }
+  assert.equal(_hubStats().streams, 5, 'acc-1 never holds more than four');
+  // maxPerOwner can lower the share for an owner
+  const lone = fakeRes();
+  subscribe(memberTopic(G, '333'), lone, { owner: 'acc-3', maxPerOwner: 1 });
+  const next = fakeRes();
+  subscribe(memberTopic(G, '333'), next, { owner: 'acc-3', maxPerOwner: 1 });
+  assert.equal(lone.writableEnded, true);
+});
+
+test('the owner is required: without one the share would be everybody on the topic', () => {
+  for (const owner of [undefined, null, '', 5, {}]) {
+    const res = fakeRes();
+    assert.throws(() => subscribe(staffTopic(G), res, { owner, level: 'inbox' }), TypeError, String(owner));
+    assert.equal(res.headersSent, false);
+  }
+  assert.throws(() => subscribe(staffTopic(G), fakeRes()), TypeError);
+  assert.equal(_hubStats().streams, 0);
+  // six staff of one server, each with their own account, are six streams
+  for (let i = 0; i < 6; i++) {
+    assert.equal(typeof subscribe(staffTopic(G), fakeRes(), { owner: `staff-${i}` }), 'function');
+  }
+  assert.equal(_hubStats().streams, 6);
+});
+
+test('the socket gets TCP keep-alive, so a peer that vanished is found sooner', () => {
+  const calls = [];
+  const res = fakeRes();
+  res.socket.setKeepAlive = (...args) => calls.push(args);
+  subscribe(memberTopic(G, '111'), res, { owner: 'o' });
+  assert.deepEqual(calls, [[true, KEEPALIVE_MS]]);
+});
+
+test('the recheck keeps a stream only on an explicit allow; every other answer ends it', async (t) => {
+  t.mock.timers.enable({ apis: ['setInterval', 'setTimeout'] });
+  const answers = [
+    // [answer, kind of stream, keeps?]
+    [true, 'member', true],
+    [{ ok: true }, 'member', true],
+    [{ ok: true, extra: 1 }, 'staff', true],
+    ['view', 'staff', true],
+    ['inbox', 'staff', true],
+    ['edit', 'staff', true],
+    ['view', 'member', false], // a level name means nothing for a member stream
+    ['login', 'staff', false], // what ticketAccessLevel says for a session that is gone
+    ['none', 'staff', false],
+    ['admin', 'staff', false],
+    ['ok', 'staff', false],
+    ['true', 'member', false],
+    [{}, 'member', false],
+    [{ allowed: true }, 'staff', false],
+    [{ ok: 'yes' }, 'member', false],
+    [{ ok: false }, 'member', false],
+    [1, 'member', false],
+    [[], 'staff', false],
+    [false, 'member', false],
+    [null, 'member', false],
+    [undefined, 'staff', false],
+    [0, 'member', false],
+    ['', 'staff', false],
+  ];
+  const streams = answers.map(([answer, kind], i) => {
+    const res = fakeRes();
+    const topic = kind === 'staff' ? staffTopic(G) : memberTopic(G, String(1000 + i));
+    subscribe(topic, res, { owner: `o-${i}`, level: 'inbox', everyMs: 1000, recheck: async () => answer });
+    return res;
+  });
+  t.mock.timers.tick(1000);
+  await settle();
+  answers.forEach(([answer, kind, keeps], i) => {
+    assert.equal(streams[i].writableEnded, !keeps, `${kind} stream, answer ${JSON.stringify(answer)}`);
+    if (!keeps) assert.deepEqual(streams[i].events(), [{ event: 'bye', data: { reason: 'access' } }]);
+  });
+});
+
+test('a recheck that never answers closes the stream after the timeout, and one that is slow but answers does not', async (t) => {
+  t.mock.timers.enable({ apis: ['setInterval', 'setTimeout'] });
+  assert.equal(RECHECK_TIMEOUT_MS, 10_000);
+  const hung = fakeRes();
+  subscribe(memberTopic(G, '111'), hung, { owner: 'a', everyMs: 1000, recheck: () => new Promise(() => {}) });
+  const slow = fakeRes();
+  let calls = 0;
+  subscribe(memberTopic(G, '222'), slow, {
+    owner: 'b',
+    everyMs: 1000,
+    recheckTimeoutMs: 5000,
+    recheck: () => {
+      calls++;
+      return new Promise((resolve) => setTimeout(() => resolve(true), 2000));
+    },
+  });
+  // Virtual time moves in steps with the promises settled in between, as real time does.
+  const step = async (ms) => {
+    for (let spent = 0; spent < ms; spent += 100) {
+      t.mock.timers.tick(Math.min(100, ms - spent));
+      await settle();
+    }
+  };
+  await step(1000); // both checks start
+  assert.equal(hung.writableEnded, false);
+  await step(9_899);
+  assert.equal(hung.writableEnded, false, 'not before the timeout');
+  await step(101);
+  assert.deepEqual(hung.events(), [{ event: 'bye', data: { reason: 'timeout' } }]);
+  assert.equal(hung.writableEnded, true);
+  // the slow one answered in time and is checked again
+  assert.equal(slow.writableEnded, false);
+  await step(5000);
+  await step(5000);
+  assert.ok(calls >= 2, `checked again (${calls})`);
+  assert.equal(slow.writableEnded, false);
+  assert.equal(_hubStats().streams, 1);
+});
+
+test('a recheck that answers after its timeout cannot bring a closed stream back or close another one', async (t) => {
+  t.mock.timers.enable({ apis: ['setInterval', 'setTimeout'] });
+  let answer;
+  const res = fakeRes();
+  subscribe(memberTopic(G, '111'), res, {
+    owner: 'a',
+    everyMs: 1000,
+    recheckTimeoutMs: 100,
+    recheck: () => new Promise((resolve) => (answer = resolve)),
+  });
+  const other = fakeRes();
+  subscribe(memberTopic(G, '222'), other, { owner: 'b' });
+  t.mock.timers.tick(1000);
+  await settle();
+  t.mock.timers.tick(100);
+  await settle();
+  assert.equal(res.writableEnded, true);
+  answer(true);
+  await settle();
+  assert.deepEqual(_hubStats(), { streams: 1, topics: 1, owners: 1, heartbeat: true, timers: 0 });
+  assert.equal(other.writableEnded, false);
+});
+
+test('closeUserStreams closes every member stream of one person, in one server or in all', () => {
+  const a = fakeRes();
+  const b = fakeRes();
+  const c = fakeRes();
+  const d = fakeRes();
+  const staff = fakeRes();
+  subscribe(memberTopic(G, '111'), a, { owner: 'a' });
+  subscribe(memberTopic(G2, '111'), b, { owner: 'a' });
+  subscribe(memberTopic(G, '1111'), c, { owner: 'c' }); // another user whose id ends the same way
+  subscribe(memberTopic(FG, '111'), d, { owner: 'a' });
+  subscribe(staffTopic(G), staff, { owner: 's' });
+  assert.equal(closeUserStreams('111', G), 1);
+  assert.deepEqual(a.events(), [{ event: 'bye', data: { reason: 'forgotten' } }]);
+  assert.equal(b.writableEnded, false, 'another server is untouched');
+  assert.equal(c.writableEnded, false, 'a user id that only ends the same is another user');
+  assert.equal(closeUserStreams('111'), 2, 'in every server');
+  assert.equal(b.writableEnded, true);
+  assert.equal(d.writableEnded, true);
+  assert.equal(c.writableEnded, false);
+  assert.equal(staff.writableEnded, false);
+  assert.equal(closeUserStreams('999'), 0);
+  assert.equal(_hubStats().streams, 2);
 });
 
 test('at most 1000 streams in the whole process', () => {
@@ -476,7 +644,11 @@ test('only the two topic shapes are accepted', () => {
     assert.throws(() => subscribe(topic, res), TypeError, String(topic));
     assert.equal(res.headersSent, false);
   }
-  assert.equal(typeof subscribe(memberTopic(FG, '5'), fakeRes()), 'function', 'a Fluxer server key is fine');
+  assert.equal(
+    typeof subscribe(memberTopic(FG, '5'), fakeRes(), { owner: 'f' }),
+    'function',
+    'a Fluxer server key is fine'
+  );
   assert.equal(publishMember(FG, '5', 'message', { ticketId: 1, id: 1 }), 1);
   assert.equal(publishMember('not a key', '5', 'message', { ticketId: 1, id: 1 }), 0);
   assert.equal(publishStaff('x:y', 'ticket', { ticketId: 1, change: 'created' }), 0);

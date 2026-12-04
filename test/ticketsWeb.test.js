@@ -21,6 +21,7 @@ const ctx = {
   tickets: await import('../src/modules/tickets.js'),
   web: await import('../src/modules/ticketsWeb.js'),
   hub: await import('../src/web/lib/ticketHub.js'),
+  purge: await import('../src/db/purge.js'),
   tk: await import('../src/db/tickets.js'),
   tw: await import('../src/db/ticketWeb.js'),
   processTicketImage: (await import('../src/lib/ticketImages.js')).processTicketImage,

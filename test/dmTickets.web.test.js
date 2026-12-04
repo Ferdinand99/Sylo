@@ -17,6 +17,8 @@ import {
 } from '../src/modules/tickets.js';
 import { supportLink } from '../src/modules/ticketsWeb.js';
 import { register } from '../src/bot/events/dmTickets.js';
+import { routeComponent } from '../src/bot/lib/components.js';
+import { runtime } from '../src/runtime.js';
 
 let nextId = 870000000000000000n;
 const USER = { id: '880000000000000001', bot: false, tag: 'ada#0001', send: async () => {} };
@@ -180,4 +182,118 @@ test('picking a server in the menu: DM tickets off means no new ticket, an open 
   assert.equal(await canOpenTicketIn(USER, off), true, 'an open DM ticket goes on');
   const gone = await server({ enabled: false });
   assert.equal(await canOpenTicketIn(USER, gone), false);
+});
+
+// --- a member of servers with different settings ---------------------------------------------------------------------
+
+const pick = (guild, from) => ({
+  customId: 'ticket-guild',
+  values: [guild.id],
+  user: { ...USER, send: async () => {} },
+  client: from,
+  isRepliable: () => true,
+  update: async (x) => (pick.sent = ['update', x]),
+  reply: async (x) => (pick.sent = ['reply', x]),
+});
+
+test('a DM-on server and a DM-off, web-on server: the member picks, and picking the web one gives its link', async (t) => {
+  const a = await server({ name: 'Dockside' });
+  const b = await server({ dm: false, web: true, name: 'Tide Pool' });
+  runtime.client = clientOf([a, b]);
+  t.after(() => {
+    runtime.client = null;
+  });
+  const replies = await sendDm([a, b], 'who can help me?');
+  assert.equal(
+    await getOpenTicket(a.id, USER.id),
+    undefined,
+    'nothing is opened before the member says which server'
+  );
+  assert.equal(await getOpenTicket(b.id, USER.id), undefined);
+  assert.equal(replies.length, 1);
+  assert.ok(replies[0].components, 'the member gets the picker');
+  const options = replies[0].components[0].components[0].options.map((o) => o.data);
+  assert.deepEqual(options.map((o) => o.value).sort(), [a.id, b.id].sort());
+  assert.equal(
+    options.find((o) => o.value === b.id).label,
+    'Tide Pool (web page)',
+    'the web-only server says so'
+  );
+  assert.equal(options.find((o) => o.value === a.id).label, 'Dockside');
+
+  // the web server: its link, no ticket, and the stashed message is dropped
+  await routeComponent(pick(b, runtime.client));
+  assert.equal(pick.sent[0], 'update');
+  const link = await supportLink(b.id);
+  assert.ok(pick.sent[1].content.includes(link));
+  assert.ok(pick.sent[1].content.includes('**Tide Pool**'));
+  assert.deepEqual(pick.sent[1].components, []);
+  assert.equal(await getOpenTicket(b.id, USER.id), undefined);
+  await routeComponent(pick(a, runtime.client));
+  assert.match(
+    pick.sent[1].content,
+    /expired/,
+    'the message was dropped with the link, picking again needs a new DM'
+  );
+  assert.equal(await getOpenTicket(a.id, USER.id), undefined);
+});
+
+test('the same pair: picking the DM-on server opens the ticket there', async (t) => {
+  const a = await server({ name: 'Dockside' });
+  const b = await server({ dm: false, web: true, name: 'Tide Pool' });
+  runtime.client = clientOf([a, b]);
+  t.after(() => {
+    runtime.client = null;
+  });
+  await sendDm([a, b], 'a message for Dockside');
+  await routeComponent(pick(a, runtime.client));
+  assert.equal(pick.sent[0], 'update');
+  assert.match(pick.sent[1].content, /Opened ticket/);
+  const ticket = await getOpenTicket(a.id, USER.id);
+  assert.deepEqual(
+    (await ticketMessages(ticket.id)).map((m) => m.content),
+    ['a message for Dockside']
+  );
+  assert.equal(await getOpenTicket(b.id, USER.id), undefined);
+});
+
+test('picking a web-only server needs the member to be a member there, and web tickets to be on', async (t) => {
+  const a = await server({ name: 'Dockside' });
+  const b = await server({ dm: false, web: true, name: 'Tide Pool' });
+  runtime.client = clientOf([a, b]);
+  t.after(() => {
+    runtime.client = null;
+  });
+  await sendDm([a, b], 'hello');
+  // the member left B (and B's cache is complete, so the answer is certain) before picking
+  b.members.cache.clear();
+  b.memberCount = 0;
+  await routeComponent(pick(b, runtime.client));
+  assert.equal(pick.sent[0], 'reply');
+  assert.match(pick.sent[1].content, /could not confirm/);
+  assert.equal(await getOpenTicket(b.id, USER.id), undefined);
+  // web tickets switched off in B since the menu was shown: no link either
+  const c = await server({ dm: false, web: true, name: 'Reef' });
+  runtime.client = clientOf([a, c]);
+  await sendDm([a, c], 'hello again');
+  await setGuildModule(c.id, 'tickets', {
+    enabled: true,
+    config: normaliseTicketsConfig({ dmEnabled: false }),
+  });
+  await routeComponent(pick(c, runtime.client));
+  assert.equal(pick.sent[0], 'reply');
+  assert.match(pick.sent[1].content, /could not confirm/);
+});
+
+test('a member with an open DM ticket in one server is not asked, even when another takes web tickets only', async () => {
+  const a = await server({ name: 'Dockside' });
+  const b = await server({ dm: false, web: true, name: 'Tide Pool' });
+  await createTicket(a.id, USER.id);
+  const replies = await sendDm([a, b], 'a follow-up');
+  assert.deepEqual(replies, []);
+  const ticket = await getOpenTicket(a.id, USER.id);
+  assert.deepEqual(
+    (await ticketMessages(ticket.id)).map((m) => m.content),
+    ['a follow-up']
+  );
 });

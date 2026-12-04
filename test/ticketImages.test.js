@@ -3,10 +3,12 @@
 import './helpers/tmpDb.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { Readable } from 'node:stream';
+import { PassThrough, Readable } from 'node:stream';
 import {
   ImageError,
   TICKET_IMAGE,
+  UPLOAD_LIMITS,
+  _uploadsInFlight,
   acceptTicketImage,
   isMultipartRequest,
   processTicketImage,
@@ -86,12 +88,12 @@ test('a ".png" that is really HTML, an SVG and other formats are refused, whatev
   // by the wire: the name and the content type the browser sent change nothing
   const asPng = await requestOf(upload(HTML, { name: 'screenshot.png', type: 'image/png' }));
   await assert.rejects(
-    () => acceptTicketImage(asPng, { owner: 'g' }),
+    () => acceptTicketImage(asPng, { owner: 'g', user: 'u' }),
     (err) => err instanceof ImageError && err.status === 400
   );
   const real = await makePicture(20, 20);
   const asText = await requestOf(upload(real, { name: 'notes.txt', type: 'text/plain' }));
-  const out = await acceptTicketImage(asText, { owner: 'g' });
+  const out = await acceptTicketImage(asText, { owner: 'g', user: 'u' });
   assert.equal(out.mime, 'image/webp', 'a real picture is accepted whatever it is called');
 });
 
@@ -242,7 +244,7 @@ test('an upload is read with its text fields, and the size is limited before the
   const form = upload(picture, { name: 'a.jpg', type: 'image/jpeg' });
   form.append('content', 'look at this');
   form.append('seenUpTo', '12');
-  const out = await acceptTicketImage(await requestOf(form), { owner: 'g' });
+  const out = await acceptTicketImage(await requestOf(form), { owner: 'g', user: 'u' });
   assert.equal(out.mime, 'image/webp');
   assert.deepEqual(out.fields, { content: 'look at this', seenUpTo: '12' });
   assert.equal(isMultipartRequest(await requestOf(form)), true);
@@ -252,7 +254,7 @@ test('an upload is read with its text fields, and the size is limited before the
   // a declared length far over the limit is refused without reading the body
   const big = await requestOf(upload(picture), { 'content-length': String(100 * 1024 * 1024) });
   await assert.rejects(
-    () => acceptTicketImage(big),
+    () => acceptTicketImage(big, { user: 'u' }),
     (err) => err instanceof ImageError && err.status === 413 && /8 MB/.test(err.message)
   );
   // a body that lies about its length is cut off at the limit
@@ -260,20 +262,20 @@ test('an upload is read with its text fields, and the size is limited before the
     'content-length': '100',
   });
   await assert.rejects(
-    () => acceptTicketImage(liar),
+    () => acceptTicketImage(liar, { user: 'u' }),
     (err) => err instanceof ImageError && err.status === 413
   );
   // a file just past 8 MB inside an envelope that fits is refused for the file's own size
   const just = await requestOf(upload(Buffer.concat([picture, Buffer.alloc(TICKET_IMAGE.maxBytes)])));
   await assert.rejects(
-    () => acceptTicketImage(just),
+    () => acceptTicketImage(just, { user: 'u' }),
     (err) => err instanceof ImageError && err.status === 413
   );
   // no file at all: the text alone is not an image upload
   const textOnly = new FormData();
   textOnly.append('content', 'hello');
   const textReq = await requestOf(textOnly);
-  await assert.rejects(() => acceptTicketImage(textReq), /Choose an image/);
+  await assert.rejects(() => acceptTicketImage(textReq, { user: 'u' }), /Choose an image/);
 });
 
 test('a form with many text fields keeps a bounded number of them, and never a file as a field', async () => {
@@ -281,9 +283,239 @@ test('a form with many text fields keeps a bounded number of them, and never a f
   for (let i = 0; i < 40; i++) form.append(`f${i}`, 'x');
   form.append('other', new Blob(['not text'], { type: 'text/plain' }), 'other.txt');
   form.append('__proto__', 'polluted');
-  const out = await acceptTicketImage(await requestOf(form));
+  const out = await acceptTicketImage(await requestOf(form), { user: 'u' });
   assert.ok(Object.keys(out.fields).length <= 16);
   assert.equal('other' in out.fields, false);
   assert.equal(Object.hasOwn(out.fields, '__proto__'), false);
   assert.equal({}.polluted, undefined);
+});
+
+// --- GIF: only the picture is kept -----------------------------------------------------------------------------------
+
+const le16 = (n) => Buffer.from([n & 0xff, n >> 8]);
+const gifHead = (w = 1, h = 1) =>
+  Buffer.concat([
+    Buffer.from('GIF89a'),
+    le16(w),
+    le16(h),
+    Buffer.from([0x80, 0, 0]),
+    Buffer.from('000000ffffff', 'hex'),
+  ]);
+/** An image block that claims width x height pixels (the data is a stub: nothing here decodes it). */
+const gifFrame = (w = 1, h = 1) =>
+  Buffer.concat([
+    Buffer.from([0x2c, 0, 0, 0, 0]),
+    le16(w),
+    le16(h),
+    Buffer.from([0x00, 0x02, 0x02, 0x44, 0x01, 0x00]),
+  ]);
+/** An extension block: introducer, label, then the sub-blocks, then the terminator. */
+const gifExt = (label, ...subs) =>
+  Buffer.concat([
+    Buffer.from([0x21, label]),
+    ...subs.map((b) => Buffer.concat([Buffer.from([b.length]), b])),
+    Buffer.from([0]),
+  ]);
+const graphicControl = Buffer.from([0x21, 0xf9, 0x04, 0x01, 0x0a, 0x00, 0x00, 0x00]);
+const netscape = Buffer.concat([
+  Buffer.from([0x21, 0xff, 0x0b]),
+  Buffer.from('NETSCAPE2.0'),
+  Buffer.from([0x03, 0x01, 0x00, 0x00, 0x00]),
+]);
+const TRAILER = Buffer.from([0x3b]);
+const gifOf = (...parts) => Buffer.concat([...parts, TRAILER]);
+
+test('a GIF loses every block that is not the picture: XMP with a GPS position, comments, plain text and unknown blocks', async () => {
+  const xmp = gifExt(
+    0xff,
+    Buffer.from('XMP DataXMP'),
+    Buffer.from(
+      '<x:xmpmeta><exif:GPSLatitude>59,54.0N</exif:GPSLatitude><exif:GPSLongitude>10,45.0E</exif:GPSLongitude></x:xmpmeta>'
+    )
+  );
+  const comment = gifExt(0xfe, Buffer.from('SECRET-COMMENT <script>alert(1)</script>'));
+  const plainText = gifExt(0x01, Buffer.alloc(12, 1), Buffer.from('SECRET-PLAIN-TEXT'));
+  const unknown = gifExt(0x99, Buffer.from('SECRET-UNKNOWN-BLOCK'));
+  const icc = gifExt(0xff, Buffer.from('ICCRGBG1012'), Buffer.from('SECRET-PROFILE'));
+  const dirty = gifOf(gifHead(), xmp, comment, netscape, plainText, graphicControl, unknown, icc, gifFrame());
+  const clean = gifOf(gifHead(), netscape, graphicControl, gifFrame());
+  assert.ok(dirty.includes(Buffer.from('GPSLatitude')), 'the fixture carries the position');
+  const out = await processTicketImage(dirty);
+  assert.equal(out.mime, 'image/gif');
+  assert.ok(out.buf.equals(clean), 'what is left is the header, the loop and timing blocks and the frame');
+  for (const word of ['GPSLatitude', 'GPSLongitude', 'XMP', 'SECRET', 'script', 'ICCRGB']) {
+    assert.equal(out.buf.includes(Buffer.from(word)), false, word);
+  }
+  assert.equal(imageDimensions(out.buf) !== null, true, 'and it is still a GIF with a size');
+  // a GIF made only of those blocks is byte for byte what came in
+  const animated = gifOf(
+    gifHead(),
+    netscape,
+    graphicControl,
+    gifFrame(),
+    graphicControl,
+    gifFrame(),
+    graphicControl,
+    gifFrame()
+  );
+  assert.ok((await processTicketImage(animated)).buf.equals(animated));
+});
+
+test('a graphic control or loop block of the wrong shape is dropped, since it could carry anything', async () => {
+  const fatGraphicControl = gifExt(0xf9, Buffer.from([1, 2, 3, 4]), Buffer.from('SECRET-IN-CONTROL'));
+  const longGraphicControl = gifExt(0xf9, Buffer.from('SECRET-LONG-CONTROL'));
+  const fatLoop = gifExt(
+    0xff,
+    Buffer.from('NETSCAPE2.0'),
+    Buffer.from([1, 0, 0]),
+    Buffer.from('SECRET-LOOP-TAIL')
+  );
+  const out = await processTicketImage(
+    gifOf(gifHead(), fatGraphicControl, longGraphicControl, fatLoop, gifFrame())
+  );
+  assert.ok(out.buf.equals(gifOf(gifHead(), gifFrame())));
+  assert.equal(out.buf.includes(Buffer.from('SECRET')), false);
+});
+
+test('a GIF has at most 500 frames and 100 million pixels in all its frames', async () => {
+  const frames = (n, w = 1, h = 1) =>
+    gifOf(gifHead(Math.max(1, w), Math.max(1, h)), ...Array.from({ length: n }, () => gifFrame(w, h)));
+  assert.equal(TICKET_IMAGE.maxGifFrames, 500);
+  assert.equal(TICKET_IMAGE.maxGifPixels, 100_000_000);
+  assert.equal((await processTicketImage(frames(500))).mime, 'image/gif');
+  await refused(frames(501), /too many frames/);
+  await refused(frames(100_000), /too many frames/);
+  // 6 frames of 4096 x 4096 are 100.6 million pixels, 5 are 83.9 million
+  assert.equal((await processTicketImage(frames(5, 4096, 4096))).mime, 'image/gif');
+  await refused(frames(6, 4096, 4096), /too many pixels/);
+  assert.equal((await processTicketImage(frames(400, 500, 500))).mime, 'image/gif');
+  await refused(frames(450, 500, 500), /too many pixels/);
+});
+
+test('a GIF with a block that does not belong, or a cut-off block, is still refused', async () => {
+  await refused(gifOf(gifHead(), Buffer.from([0x99, 0x01, 0x02]), gifFrame()), /not a valid GIF/);
+  const whole = gifOf(gifHead(), netscape, graphicControl, gifFrame());
+  await refused(whole.subarray(0, whole.length - 3), /not a valid GIF|incomplete/);
+  await refused(
+    gifOf(gifHead(), gifExt(0xfe, Buffer.from('x')).subarray(0, 4)),
+    /not a valid GIF|incomplete/
+  );
+  await refused(gifHead(), /not a valid GIF|incomplete/); // no frame at all
+});
+
+// --- JPEG and WebP that claim too many pixels ---------------------------------------------------------------------------
+
+/** A JPEG that is only a start-of-frame marker claiming width x height (nothing is decoded). */
+function jpegClaiming(width, height) {
+  return Buffer.concat([
+    Buffer.from([0xff, 0xd8, 0xff, 0xc0, 0x00, 0x11, 0x08]),
+    Buffer.from([height >> 8, height & 0xff, width >> 8, width & 0xff]),
+    Buffer.from([0x03, 0x01, 0x22, 0x00, 0x02, 0x11, 0x01, 0x03, 0x11, 0x01]),
+    Buffer.alloc(20),
+  ]);
+}
+/** A WebP whose VP8X chunk claims width x height. */
+function webpClaiming(width, height) {
+  const chunk = Buffer.alloc(18);
+  chunk.write('VP8X', 0, 'ascii');
+  chunk.writeUInt32LE(10, 4);
+  chunk.writeUIntLE(width - 1, 12, 3);
+  chunk.writeUIntLE(height - 1, 15, 3);
+  const body = Buffer.concat([Buffer.from('WEBP'), chunk, Buffer.alloc(16)]);
+  const riff = Buffer.alloc(8);
+  riff.write('RIFF', 0, 'ascii');
+  riff.writeUInt32LE(body.length, 4);
+  return Buffer.concat([riff, body]);
+}
+
+test('a JPEG or a WebP that claims too many pixels is refused from its header, like a PNG', async () => {
+  for (const [w, h] of [
+    [30000, 30000],
+    [9000, 100],
+    [5000, 4000],
+    [16_000, 1001],
+  ]) {
+    await refused(jpegClaiming(w, h), /too large in pixels/, 400);
+    await refused(webpClaiming(w, h), /too large in pixels/, 400);
+  }
+  assert.deepEqual(imageDimensions(jpegClaiming(5000, 4000)), { width: 5000, height: 4000 });
+  assert.deepEqual(imageDimensions(webpClaiming(5000, 4000)), { width: 5000, height: 4000 });
+});
+
+// --- uploads in flight -----------------------------------------------------------------------------------------------
+
+/** A request whose body is sent when the test says so. */
+async function slowRequest(bytes) {
+  const probe = new Response(upload(bytes));
+  const body = Buffer.from(await probe.arrayBuffer());
+  const req = new PassThrough();
+  req.headers = { 'content-type': probe.headers.get('content-type'), 'content-length': String(body.length) };
+  return { req, send: () => req.end(body) };
+}
+
+test('at most 2 uploads run at once and 1 per person; the rest are told at once, before their body is read', async () => {
+  assert.deepEqual([UPLOAD_LIMITS.maxConcurrent, UPLOAD_LIMITS.perUser], [2, 1]);
+  const picture = await makePicture(16, 16);
+  const a = await slowRequest(picture);
+  const b = await slowRequest(picture);
+  const pendingA = acceptTicketImage(a.req, { owner: 'g', user: 'ada' });
+  const pendingB = acceptTicketImage(b.req, { owner: 'g', user: 'bea' });
+  await new Promise((r) => setImmediate(r));
+  assert.deepEqual(_uploadsInFlight(), { running: 2, users: ['ada', 'bea'] });
+
+  // the same person again: 429; somebody else while two run: 503; neither has had a byte of its body read
+  const again = await slowRequest(picture);
+  await assert.rejects(
+    () => acceptTicketImage(again.req, { owner: 'g', user: 'ada' }),
+    (err) => err instanceof ImageError && err.status === 429 && /still uploading/.test(err.message)
+  );
+  const third = await slowRequest(picture);
+  await assert.rejects(
+    () => acceptTicketImage(third.req, { owner: 'g', user: 'cy' }),
+    (err) => err instanceof ImageError && err.status === 503 && /busy/.test(err.message)
+  );
+  assert.equal(third.req.listenerCount('data'), 0, 'the body of a refused upload is never read');
+  assert.deepEqual(_uploadsInFlight(), { running: 2, users: ['ada', 'bea'] });
+
+  a.send();
+  assert.equal((await pendingA).mime, 'image/webp');
+  assert.deepEqual(_uploadsInFlight(), { running: 1, users: ['bea'] });
+  // a place is free: the one that was refused can try again
+  const retry = await slowRequest(picture);
+  const pendingRetry = acceptTicketImage(retry.req, { owner: 'g', user: 'cy' });
+  retry.send();
+  assert.equal((await pendingRetry).mime, 'image/webp');
+  b.send();
+  await pendingB;
+  assert.deepEqual(_uploadsInFlight(), { running: 0, users: [] }, 'every place was given back');
+});
+
+test('a refused or broken upload gives its place back, and the uploader is required', async () => {
+  const html = await slowRequest(HTML);
+  const pending = acceptTicketImage(html.req, { owner: 'g', user: 'ada' });
+  html.send();
+  await assert.rejects(pending, ImageError);
+  assert.deepEqual(_uploadsInFlight(), { running: 0, users: [] });
+  const noFile = new FormData();
+  noFile.append('content', 'hi');
+  const text = await slowRequest(Buffer.alloc(0));
+  text.req.end();
+  await assert.rejects(() => acceptTicketImage(text.req, { owner: 'g', user: 'ada' }), ImageError);
+  assert.deepEqual(_uploadsInFlight(), { running: 0, users: [] });
+  for (const user of [undefined, '', 5]) {
+    await assert.rejects(() => acceptTicketImage(new PassThrough(), { owner: 'g', user }), TypeError);
+  }
+});
+
+test('an upload whose body never arrives is cut off after a minute and gives its place back', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const stuck = await slowRequest(await makePicture(8, 8)); // never sent
+  const pending = acceptTicketImage(stuck.req, { owner: 'g', user: 'slow' });
+  const outcome = assert.rejects(pending, (err) => err instanceof ImageError && err.status === 408);
+  await new Promise((r) => setImmediate(r));
+  assert.equal(_uploadsInFlight().running, 1);
+  t.mock.timers.tick(UPLOAD_LIMITS.timeoutMs);
+  await outcome;
+  assert.equal(stuck.req.destroyed, true, 'the connection is dropped');
+  assert.deepEqual(_uploadsInFlight(), { running: 0, users: [] });
 });

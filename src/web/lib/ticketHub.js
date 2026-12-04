@@ -14,13 +14,16 @@
 //   - Events never cross a topic: a member's events go to that member's streams in that server only, and staff
 //     events to that server's staff streams, filtered by access level (a note or "is typing" only reaches Inbox
 //     and higher, never View).
-//   - It is bounded: at most MAX_STREAMS streams in the whole process and MAX_STREAMS_PER_OWNER per account (a
-//     subscribe past that returns null, and the route answers 429), and a client that does not read (its socket
-//     buffer grows past MAX_BUFFERED_BYTES) is dropped.
+//   - It is bounded: at most MAX_STREAMS streams in the whole process (a subscribe past that returns null, and the
+//     route answers 429) and MAX_STREAMS_PER_OWNER per account (the oldest stream of the account is closed with
+//     `bye { reason: 'replaced' }` to make room, so a connection that died without a word cannot lock the account
+//     out), and a client that does not read (its socket buffer grows past MAX_BUFFERED_BYTES) is dropped.
 //   - It cleans up: a stream that closes, errors, fails a write or fails its access check is removed from every
 //     table, its timer is cleared, and the shared heartbeat stops when no stream is left. All timers are unref()ed.
 //   - It checks access while a stream is open: `recheck()` runs every `everyMs` (members every 60 seconds, staff
-//     every 5 minutes) and a stream that no longer has access gets `bye` and is closed.
+//     every 5 minutes) and a stream that no longer has access gets `bye` and is closed. It fails closed: only an
+//     explicit allow keeps a stream (true, { ok: true } or a level name), anything else ends it, and so does a check
+//     that throws or does not answer within RECHECK_TIMEOUT_MS.
 //   - There is no replay: the page knows which ids it has and asks for the rest when it (re)connects.
 import { log } from '../../lib/log.js';
 
@@ -34,6 +37,10 @@ export const MAX_STREAMS = 1000;
 export const MAX_STREAMS_PER_OWNER = 4;
 /** A stream whose socket holds more unsent bytes than this is not reading: it is closed. */
 export const MAX_BUFFERED_BYTES = 64 * 1024;
+/** A recheck that has not answered after this long counts as "no access" and the stream is closed. */
+export const RECHECK_TIMEOUT_MS = 10_000;
+/** TCP keep-alive on a stream's socket: a peer that vanished is found by the operating system sooner. */
+export const KEEPALIVE_MS = 30_000;
 
 const LEVEL_RANK = Object.freeze({ view: 1, inbox: 2, edit: 3 });
 
@@ -109,6 +116,7 @@ function shape(kind, event, data) {
  * @property {string} level  'view' | 'inbox' | 'edit' (staff streams; the level of the account when it was last checked)
  * @property {() => Promise<unknown>} [recheck]
  * @property {number} everyMs
+ * @property {number} recheckTimeoutMs
  * @property {NodeJS.Timeout | null} timer
  * @property {boolean} closed
  * @property {() => void} onClose
@@ -118,8 +126,8 @@ function shape(kind, event, data) {
 const subs = new Set();
 /** @type {Map<string, Set<Sub>>} */
 const byTopic = new Map();
-/** @type {Map<string, number>} */
-const ownerCounts = new Map();
+/** The streams of each account, the oldest first. @type {Map<string, Set<Sub>>} */
+const ownerSubs = new Map();
 /** @type {NodeJS.Timeout | null} */
 let heartbeat = null;
 
@@ -172,9 +180,11 @@ function forget(sub) {
     set.delete(sub);
     if (set.size === 0) byTopic.delete(sub.topic);
   }
-  const n = (ownerCounts.get(sub.owner) ?? 1) - 1;
-  if (n > 0) ownerCounts.set(sub.owner, n);
-  else ownerCounts.delete(sub.owner);
+  const mine = ownerSubs.get(sub.owner);
+  if (mine) {
+    mine.delete(sub);
+    if (mine.size === 0) ownerSubs.delete(sub.owner);
+  }
   stopHeartbeatIfIdle();
   return true;
 }
@@ -197,27 +207,46 @@ function bye(sub, why) {
   drop(sub);
 }
 
+/** What a recheck may answer to keep the stream: true, { ok: true }, or (a staff stream) a level name. */
+function verdictLevel(verdict, kind) {
+  if (verdict === true || (verdict && typeof verdict === 'object' && verdict.ok === true)) return true;
+  if (kind === 'staff' && typeof verdict === 'string' && Object.hasOwn(LEVEL_RANK, verdict)) return verdict;
+  return null;
+}
+
+/** The recheck's answer, or { ok: false, reason: 'timeout' } when it takes too long, or 'error' when it throws. */
+async function askRecheck(sub) {
+  let timer;
+  const late = new Promise((resolve) => {
+    timer = setTimeout(() => resolve({ ok: false, reason: 'timeout' }), sub.recheckTimeoutMs);
+    timer.unref?.();
+  });
+  try {
+    return await Promise.race([Promise.resolve().then(() => sub.recheck()), late]);
+  } catch (err) {
+    // Not knowing is not access. The page reconnects, and the route that accepts a stream checks again.
+    log.warn('tickets', 'a live stream could not be re-checked and was closed:', err?.message ?? err);
+    return { ok: false, reason: 'error' };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 function armRecheck(sub) {
   if (sub.closed || !sub.recheck || !(sub.everyMs > 0)) return;
   sub.timer = setTimeout(async () => {
     sub.timer = null;
     if (sub.closed) return;
-    let verdict;
-    try {
-      verdict = await sub.recheck();
-    } catch (err) {
-      // Not knowing is not access. The page reconnects, and the route that accepts a stream checks again.
-      log.warn('tickets', 'a live stream could not be re-checked and was closed:', err?.message ?? err);
-      verdict = { ok: false, reason: 'error' };
-    }
+    const verdict = await askRecheck(sub);
     if (sub.closed) return;
-    if (verdict && verdict.ok !== false) {
-      // A staff stream may be told the account's new level (an Inbox member who became View only loses notes).
-      if (typeof verdict === 'string' && Object.hasOwn(LEVEL_RANK, verdict)) sub.level = verdict;
-      armRecheck(sub);
+    const keep = verdictLevel(verdict, sub.kind);
+    if (keep === null) {
+      bye(sub, reason(verdict?.reason) ?? 'access');
       return;
     }
-    bye(sub, reason(verdict?.reason) ?? 'access');
+    // A staff stream may be told the account's new level (an Inbox member who became View only loses notes).
+    if (typeof keep === 'string') sub.level = keep;
+    armRecheck(sub);
   }, sub.everyMs);
   sub.timer.unref?.();
 }
@@ -231,6 +260,7 @@ export function openSse(res) {
   if (res.headersSent) return;
   res.socket?.setTimeout?.(0);
   res.socket?.setNoDelay?.(true);
+  res.socket?.setKeepAlive?.(true, KEEPALIVE_MS);
   res.writeHead(200, {
     'Content-Type': 'text/event-stream',
     'Cache-Control': 'no-store',
@@ -241,30 +271,44 @@ export function openSse(res) {
 }
 
 /**
- * Subscribe a response to a topic. Returns the function that unsubscribes, or null when a limit is reached (the
- * whole process, or this owner): the caller answers 429 and has not sent anything. On success the response is already
- * an event stream (openSse has run), so nothing can be written to it before its headers.
+ * Subscribe a response to a topic. Returns the function that unsubscribes, or null when the process is full
+ * (MAX_STREAMS): the caller answers 429 and has not sent anything. When the account (`owner`) already has
+ * MAX_STREAMS_PER_OWNER streams, its oldest one is closed (`bye { reason: 'replaced' }`) and this one takes its place.
+ * On success the response is already an event stream (openSse has run), so nothing can be written to it before its
+ * headers.
  *
  * The stream is removed by itself when the response closes or errors, when a write fails, or when `recheck` says
  * access is gone. It never needs an explicit unsubscribe for that.
  *
  * @param {string} topic  memberTopic(...) or staffTopic(...)
  * @param {import('node:http').ServerResponse} res
- * @param {{ owner?: string, level?: 'view' | 'inbox' | 'edit', recheck?: () => Promise<unknown>, everyMs?: number,
- *   maxPerOwner?: number }} [o]
- *   `owner`: whose connection it is (the account id), for the per-account limit; the topic when absent.
+ * @param {{ owner: string, level?: 'view' | 'inbox' | 'edit', recheck?: () => Promise<unknown>, everyMs?: number,
+ *   maxPerOwner?: number, recheckTimeoutMs?: number }} o
+ *   `owner` (required): whose connection it is (the account id), for the per-account limit. Without one the limit
+ *   would be shared by everybody on the topic, so a missing owner is a TypeError.
  *   `level`: for a staff stream, the level of the account (a note or "is typing" needs Inbox).
- *   `recheck`: called every `everyMs`; it returns true (or the account's new level, for a staff stream) to keep the
- *   stream, and false, or { ok: false, reason }, to end it with `bye`. A recheck that throws ends the stream.
+ *   `recheck`: called every `everyMs`; it returns true, { ok: true } or (for a staff stream) the account's level
+ *   name to keep the stream. Anything else ends it with `bye` (false, { ok: false, reason }, 'login', null, ...), and
+ *   so does a recheck that throws or takes longer than `recheckTimeoutMs` (RECHECK_TIMEOUT_MS).
  * @returns {(() => void) | null}
  * @throws {TypeError}  for a topic that is not one of the two shapes
  */
-export function subscribe(topic, res, { owner, level = 'view', recheck, everyMs = 0, maxPerOwner } = {}) {
+export function subscribe(
+  topic,
+  res,
+  { owner, level = 'view', recheck, everyMs = 0, maxPerOwner, recheckTimeoutMs = RECHECK_TIMEOUT_MS } = {}
+) {
   const kind = MEMBER_TOPIC_RE.test(topic) ? 'member' : STAFF_TOPIC_RE.test(topic) ? 'staff' : null;
   if (!kind) throw new TypeError(`ticketHub: not a topic: ${String(topic).slice(0, 60)}`);
-  const who = String(owner ?? topic);
-  if (subs.size >= MAX_STREAMS) return null;
-  if ((ownerCounts.get(who) ?? 0) >= (maxPerOwner ?? MAX_STREAMS_PER_OWNER)) return null;
+  if (typeof owner !== 'string' || !owner)
+    throw new TypeError('ticketHub: subscribe needs the owner (the account id)');
+  const who = owner;
+  // The oldest streams of the account make room first; a full process is the only refusal.
+  const limit = Math.max(1, maxPerOwner ?? MAX_STREAMS_PER_OWNER);
+  const mine = ownerSubs.get(who);
+  const toClose = mine ? [...mine].slice(0, Math.max(0, mine.size - limit + 1)) : [];
+  if (subs.size - toClose.length >= MAX_STREAMS) return null;
+  for (const old of toClose) bye(old, 'replaced');
 
   /** @type {Sub} */
   const sub = {
@@ -275,6 +319,7 @@ export function subscribe(topic, res, { owner, level = 'view', recheck, everyMs 
     level: Object.hasOwn(LEVEL_RANK, level) ? level : 'view',
     recheck,
     everyMs,
+    recheckTimeoutMs,
     timer: null,
     closed: false,
     onClose: () => drop(sub),
@@ -283,7 +328,8 @@ export function subscribe(topic, res, { owner, level = 'view', recheck, everyMs 
   let set = byTopic.get(topic);
   if (!set) byTopic.set(topic, (set = new Set()));
   set.add(sub);
-  ownerCounts.set(who, (ownerCounts.get(who) ?? 0) + 1);
+  if (!ownerSubs.has(who)) ownerSubs.set(who, new Set());
+  ownerSubs.get(who).add(sub);
   res.on?.('close', sub.onClose);
   res.on?.('error', sub.onClose);
   startHeartbeat();
@@ -355,6 +401,23 @@ export function closeTopic(topic, why = 'closed') {
   return n;
 }
 
+/**
+ * Close every member stream of one person with `bye` (they used /forget): in one server when `guildKey` is given,
+ * else in all.
+ * @returns {number} how many were closed
+ */
+export function closeUserStreams(userId, guildKey, why = 'forgotten') {
+  let n = 0;
+  const suffix = `:${userId}`;
+  for (const sub of [...subs]) {
+    if (sub.kind !== 'member' || !sub.topic.endsWith(suffix)) continue;
+    if (guildKey && sub.topic !== memberTopic(guildKey, userId)) continue;
+    bye(sub, why);
+    n++;
+  }
+  return n;
+}
+
 /** Close every stream of a server, members' and staff's, with `bye` (web tickets were switched off). */
 export function closeGuild(guildKey, why = 'closed') {
   let n = 0;
@@ -378,7 +441,7 @@ export function _resetHub() {
   for (const sub of [...subs]) forget(sub);
   subs.clear();
   byTopic.clear();
-  ownerCounts.clear();
+  ownerSubs.clear();
   if (heartbeat) clearInterval(heartbeat);
   heartbeat = null;
 }
@@ -390,7 +453,7 @@ export function _hubStats() {
   return {
     streams: subs.size,
     topics: byTopic.size,
-    owners: ownerCounts.size,
+    owners: ownerSubs.size,
     heartbeat: heartbeat !== null,
     timers,
   };

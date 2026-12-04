@@ -87,7 +87,6 @@ const createStmt = prepare(
 );
 const touchStmt = prepare('UPDATE tickets SET last_at = ? WHERE id = ?');
 const touchStaffStmt = prepare('UPDATE tickets SET last_at = ?, last_staff_at = ? WHERE id = ?');
-const closeStmt = prepare("UPDATE tickets SET status = 'closed', closed_at = ?, closed_by = ? WHERE id = ?");
 const seenStmt = prepare('UPDATE tickets SET staff_seen_at = ? WHERE id = ?');
 const listStmt = prepare(
   'SELECT * FROM tickets WHERE guild_id = ? AND status = ? ORDER BY last_at DESC LIMIT ?'
@@ -104,22 +103,26 @@ const addMsgStmt = prepare(
 `,
   { returningId: true }
 );
-// A staff reply that is only written when no other staff reply has come in after `seenUpTo`: the check and the
-// insert are one statement, so two staff who answer at the same moment cannot both pass it.
-const addStaffUnlessNewerStmt = prepare(
-  `
-  INSERT INTO ticket_messages (ticket_id, author_id, author_kind, content, attachments, delivered, created_at)
-  SELECT CAST(@ticketId AS INTEGER), CAST(@authorId AS TEXT), 'staff', CAST(@content AS TEXT), CAST(@attachments AS TEXT),
-         CAST(@delivered AS INTEGER), CAST(@now AS BIGINT)
-  WHERE NOT EXISTS (
-    SELECT 1 FROM ticket_messages WHERE ticket_id = @ticketId AND author_kind = 'staff' AND id > @seenUpTo
-  )
-`,
-  { returningId: true }
-);
-const joinedStmt = prepare(
-  "SELECT 1 AS one FROM ticket_messages WHERE ticket_id = ? AND author_kind = 'system' AND author_id = ? AND content = 'joined' LIMIT 1"
-);
+// The writes that must not interleave with another write to the same ticket (a staff reply and its collision check, a
+// member's message and a close, the "joined" line) run in one transaction that starts with a lock on the ticket: on
+// Postgres an advisory lock (READ COMMITTED would otherwise let two of them both pass a check made before the other's
+// insert), on SQLite BEGIN IMMEDIATE does the same. See ticketLockKey.
+const INSERT_MESSAGE_SQL =
+  'INSERT INTO ticket_messages (ticket_id, author_id, author_kind, content, attachments, delivered, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)';
+const JOINED_SQL =
+  "SELECT 1 AS one FROM ticket_messages WHERE ticket_id = ? AND author_kind = 'system' AND author_id = ? AND content = 'joined' LIMIT 1";
+const NEWER_STAFF_SQL =
+  "SELECT 1 AS one FROM ticket_messages WHERE ticket_id = ? AND author_kind = 'staff' AND id > ? LIMIT 1";
+
+/** The advisory lock key of one ticket (Postgres). A test can hold it to show that a write waits for it. */
+export const ticketLockKey = (ticketId) => `ticket:${ticketId}`;
+
+function* lockTicket(tx, ticketId) {
+  if (config.databaseUrl) {
+    yield tx.get('SELECT pg_advisory_xact_lock(hashtextextended(?, 0))', ticketLockKey(ticketId));
+  }
+}
+
 const msgsStmt = prepare('SELECT * FROM ticket_messages WHERE ticket_id = ? ORDER BY created_at, id');
 const msgsAfterStmt = prepare(
   'SELECT * FROM ticket_messages WHERE ticket_id = ? AND id > ? ORDER BY created_at, id'
@@ -220,37 +223,104 @@ export async function addTicketMessage(ticketId, m) {
 }
 
 /**
- * A staff reply, written only if no other staff reply has been added after message `seenUpTo` (the last message the
- * writer saw). For two staff who answer together: the second gets null and is shown what came in, instead of sending
- * a reply that ignores the first. Sets last_at and last_staff_at like addTicketMessage.
+ * A staff reply in a web ticket, in one locked transaction: the ticket must be open, no other staff reply may have been
+ * added after message `seenUpTo` (the last message the writer saw; null skips the check), the writer's "joined" line is
+ * added first when asked and they have none yet, then the reply; the ticket moves to last_at and last_staff_at and
+ * waits on the member. Two staff answering at the same moment: one wins, the other gets `{ conflict: true }` and
+ * nothing is written for it (no reply, no "joined" line).
  * @param {number} ticketId
- * @param {{ authorId: string, content?: string, attachments?: string[], delivered?: boolean }} m
- * @param {number} seenUpTo  a message id (0 when the writer has seen none)
- * @returns {Promise<{ id: number } | null>} null when a newer staff reply exists
+ * @param {{ authorId: string, content?: string, seenUpTo?: number | null, announceJoin?: boolean }} m
+ * @returns {Promise<{ id: number, joinedId: number | null } | { conflict: true } | { closed: true } | { gone: true }>}
  */
-export async function addStaffMessageUnlessNewer(ticketId, m, seenUpTo) {
+export async function postStaffReply(
+  ticketId,
+  { authorId, content = '', seenUpTo = null, announceJoin = false }
+) {
+  if (!isRowId(ticketId)) return { gone: true };
   const now = Date.now();
-  const info = await addStaffUnlessNewerStmt.run({
-    ticketId,
-    authorId: m.authorId,
-    content: m.content ?? '',
-    attachments: JSON.stringify(m.attachments ?? []),
-    delivered: m.delivered === false ? 0 : 1,
-    now,
-    seenUpTo: afterCursor(seenUpTo),
+  const who = String(authorId);
+  return transaction(function* (tx) {
+    yield* lockTicket(tx, ticketId);
+    const ticket = yield tx.get('SELECT status FROM tickets WHERE id = ?', ticketId);
+    if (!ticket) return { gone: true };
+    if (ticket.status !== 'open') return { closed: true };
+    if (seenUpTo != null && (yield tx.get(NEWER_STAFF_SQL, ticketId, afterCursor(seenUpTo)))) {
+      return { conflict: true };
+    }
+    let joinedId = null;
+    if (announceJoin && !(yield tx.get(JOINED_SQL, ticketId, who))) {
+      joinedId = yield tx.insertId(INSERT_MESSAGE_SQL, ticketId, who, 'system', 'joined', '[]', 1, now);
+    }
+    const id = yield tx.insertId(INSERT_MESSAGE_SQL, ticketId, who, 'staff', String(content), '[]', 1, now);
+    yield tx.run(
+      "UPDATE tickets SET last_at = ?, last_staff_at = ?, waiting_on = 'member' WHERE id = ?",
+      now,
+      now,
+      ticketId
+    );
+    return { id, joinedId };
   });
-  if (!info.changes) return null;
-  await touchStaffStmt.run(now, now, ticketId);
-  return { id: Number(info.lastInsertRowid) };
 }
 
-/** Has this staff member already "joined" the conversation (a system message from them says so)? */
-export async function hasStaffJoined(ticketId, staffId) {
-  return Boolean(await joinedStmt.get(ticketId, String(staffId)));
+/**
+ * A member's message in their own web ticket, in one locked transaction: the ticket has to be in this server, be this
+ * member's, be a web ticket and be open at that moment (a message cannot land in a ticket that was just closed). The
+ * ticket then waits on staff.
+ * @returns {Promise<{ id: number } | { closed: true } | { gone: true }>}
+ */
+export async function postMemberMessage(guildId, userId, ticketId, { content = '' } = {}) {
+  if (!isRowId(ticketId)) return { gone: true };
+  const now = Date.now();
+  return transaction(function* (tx) {
+    yield* lockTicket(tx, ticketId);
+    const ticket = yield tx.get(
+      "SELECT status FROM tickets WHERE id = ? AND guild_id = ? AND user_id = ? AND source = 'web'",
+      ticketId,
+      guildId,
+      userId
+    );
+    if (!ticket) return { gone: true };
+    if (ticket.status !== 'open') return { closed: true };
+    const id = yield tx.insertId(INSERT_MESSAGE_SQL, ticketId, userId, 'user', String(content), '[]', 1, now);
+    yield tx.run("UPDATE tickets SET last_at = ?, waiting_on = 'staff' WHERE id = ?", now, ticketId);
+    return { id };
+  });
 }
 
+/**
+ * Add the "joined" line for a staff member, once: a second call (or a parallel one) finds the first and adds nothing.
+ * @returns {Promise<number | null>} the id of the new line, or null when the person had joined already
+ */
+export async function addJoinedLine(ticketId, staffId) {
+  if (!isRowId(ticketId)) return null;
+  const now = Date.now();
+  const who = String(staffId);
+  return transaction(function* (tx) {
+    yield* lockTicket(tx, ticketId);
+    if (!(yield tx.get('SELECT 1 AS one FROM tickets WHERE id = ?', ticketId))) return null;
+    if (yield tx.get(JOINED_SQL, ticketId, who)) return null;
+    const id = yield tx.insertId(INSERT_MESSAGE_SQL, ticketId, who, 'system', 'joined', '[]', 1, now);
+    yield tx.run('UPDATE tickets SET last_at = ? WHERE id = ?', now, ticketId);
+    return id;
+  });
+}
+
+/**
+ * Close an open ticket (under the ticket's lock, so a member's message is either in before it or refused after it).
+ * @returns {Promise<boolean>} false when it was not open (somebody closed it first): the caller does nothing more
+ */
 export async function closeTicket(ticketId, staffUserId) {
-  await closeStmt.run(Date.now(), staffUserId ?? null, ticketId);
+  const now = Date.now();
+  return transaction(function* (tx) {
+    yield* lockTicket(tx, ticketId);
+    const res = yield tx.run(
+      "UPDATE tickets SET status = 'closed', closed_at = ?, closed_by = ? WHERE id = ? AND status = 'open'",
+      now,
+      staffUserId ?? null,
+      ticketId
+    );
+    return res.changes > 0;
+  });
 }
 
 export async function markStaffSeen(ticketId) {

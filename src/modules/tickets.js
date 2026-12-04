@@ -465,12 +465,18 @@ export function lookupTicketGuilds(user, client) {
  * Can this user open a ticket in this one server (tickets on, user a member)? Cheap: the member
  * cache, or the DM lookup that just ran, or one fetch. The server was one the bot offered in a
  * menu a moment ago, so that one fetch is not counted against the shared budget.
+ * `forWeb`: the question is whether the member may be pointed to the server's web tickets (they are a member and web
+ * tickets are on), not whether a DM ticket may be opened there.
  */
-export async function canOpenTicketIn(user, guild) {
+export async function canOpenTicketIn(user, guild, { forWeb = false } = {}) {
   const intake = await ticketIntake(guildKey(guild));
   if (!intake.on) return false;
-  // With DM tickets off a new one is not opened; an open DM ticket goes on.
-  if (!intake.dm && !(await getOpenTicket(guildKey(guild), user.id))) return false;
+  if (forWeb) {
+    if (!intake.web) return false;
+  } else if (!intake.dm && !(await getOpenTicket(guildKey(guild), user.id))) {
+    // With DM tickets off a new one is not opened; an open DM ticket goes on.
+    return false;
+  }
   if (cachedMember(guild, user.id)) return true;
   const recent = lookups.get(`${platformOfClient(guild.client)}|${user.id}`);
   if (recent && Date.now() - recent.at < LOOKUP_REUSE_MS) {
@@ -583,7 +589,8 @@ export async function relayStaffReply(ticket, staffUserId, content) {
   // A web ticket has no DM with the text in it: the reply is on the member's page (modules/ticketsWeb.js).
   if (ticket.source === 'web') {
     const { addStaffWebReply } = await import('./ticketsWeb.js');
-    return { delivered: (await addStaffWebReply({ ticket, staffId: staffUserId, content })).ok };
+    const reply = await addStaffWebReply({ guildId: ticket.guild_id, ticket, staffId: staffUserId, content });
+    return { delivered: reply.ok };
   }
   const guild = guildByKey(ticket.guild_id);
   const user = await clientOfGuild(guild)
@@ -637,7 +644,9 @@ export async function closeTicketWithNotice(ticket, staffUserId, closingMessage)
 
   const text = (closingMessage ?? '').trim();
 
-  // Record the closing message + close now, so the transcript includes them.
+  // The close decides, once: when somebody closed the ticket first there is nothing more to write or send. The closing
+  // message and the line that says so are written right after it, so the transcript includes them.
+  if (!(await closeTicket(ticket.id, staffUserId))) return;
   if (text) {
     await addTicketMessage(ticket.id, {
       authorId: staffUserId,
@@ -646,7 +655,6 @@ export async function closeTicketWithNotice(ticket, staffUserId, closingMessage)
       delivered: true,
     });
   }
-  await closeTicket(ticket.id, staffUserId);
   await addTicketMessage(ticket.id, {
     authorId: staffUserId,
     authorKind: 'system',

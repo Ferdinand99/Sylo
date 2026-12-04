@@ -17,6 +17,7 @@ import { eraseInventory } from './economyShop.js';
 import './collectibleImages.js';
 import { memberFileIds } from './ticketWeb.js';
 import { deleteFiles, deleteGuildFiles } from '../lib/ticketFiles.js';
+import { closeUserStreams } from '../web/lib/ticketHub.js';
 
 // This file owns no table of its own — every DELETE below targets a table
 // bootstrapped by its owning file. But `registerPostgresBootstrap()` only
@@ -412,6 +413,8 @@ export async function forgetUser(
   const ticketMsgs = (await userStmts.ticketMsgs.run(guildId, userId)).changes;
   const tickets = (await userStmts.tickets.run(guildId, userId)).changes;
   await deleteTicketImages(guildId, () => deleteFiles(guildId, ticketFileIds));
+  // A page of theirs that is open stops being told about tickets that no longer exist.
+  closeUserStreams(userId, guildId);
   const appeals = (await userStmts.appeals.run(guildId, userId)).changes;
   const afk = (await userStmts.afk.run(guildId, userId)).changes;
   const birthdays = (await userStmts.birthdays.run(guildId, userId)).changes;

@@ -8,11 +8,17 @@
 //     photo stays under the server's limit of 16 megapixels.
 //   - PNG, JPEG and WebP are decoded and encoded again as a WebP. What is stored is a new file: EXIF (and with it the
 //     GPS position), comments, an appended zip or script and everything else that was not the picture are gone.
-//   - A GIF is stored as it came in, because a re-encode would lose the animation. It is checked first: the header,
-//     every block (the same walk as the size check, so a file that is not a GIF all the way through is refused),
-//     at most 4096 pixels on a side, and a trailer. Whatever follows the trailer (a zip behind a GIF header, say) is
-//     cut off, so the stored bytes are the GIF and nothing else.
+//   - A GIF is stored without anything but the picture: the header, the screen and colour tables, the image blocks,
+//     the graphic control blocks (timing and transparency) and the looping block. Comment, plain-text, XMP and every
+//     other application or unknown block is dropped (that is where a GIF keeps metadata such as a GPS position), and
+//     so is whatever follows the trailer. The GIF has to be valid all the way through (the same block walk as the size
+//     check), at most 4096 pixels on a side, at most 500 frames and at most 100 million pixels in all its frames. A
+//     GIF made only of those blocks comes out byte for byte as it went in.
 //   - Anything else (SVG, HTML, a PDF, a file named .png that is none of these) is refused.
+//
+// An upload also holds memory while it is read and decoded (the body is held several times, and a 16 megapixel decode
+// is a few hundred megabytes), so acceptTicketImage lets at most 2 uploads run at once in the process and 1 per person;
+// the rest are answered at once with "busy, try again" (503) or "you already have one running" (429).
 //
 // Nothing here writes a file: the caller stores the bytes (lib/ticketFiles.js) and the row (db/ticketWeb.js).
 import { ImageError, processImage, readUploadForm, sniffImage } from './collectibleImage.js';
@@ -30,28 +36,86 @@ export const TICKET_IMAGE = Object.freeze({
   quality: 85,
   /** A GIF may be at most this many pixels on a side. */
   maxGifSide: 4096,
+  /** A GIF may have at most this many frames. */
+  maxGifFrames: 500,
+  /** The sum of width x height over all frames of a GIF may be at most this. */
+  maxGifPixels: 100_000_000,
 });
 
+/** How many uploads are read and decoded at the same time (in the process, and for one person), and how long one may take. */
+export const UPLOAD_LIMITS = Object.freeze({ maxConcurrent: 2, perUser: 1, timeoutMs: 60_000 });
+
 const NOT_AN_IMAGE = 'Use a PNG, JPEG, WebP or GIF image.';
+const NOT_A_GIF = 'That file is not a valid GIF.';
 
 /**
  * @typedef {{ buf: Buffer, mime: 'image/webp' | 'image/gif', ext: 'webp' | 'gif', width: number, height: number }} TicketImage
  */
 
-function checkGif(buf) {
+const NETSCAPE_LOOP = 'NETSCAPE2.0';
+
+/**
+ * Check a GIF and rebuild it from the blocks that are the picture. See the header of this file for what is kept.
+ * @returns {{ buf: Buffer, width: number, height: number }}
+ * @throws {ImageError}
+ */
+function sanitiseGif(buf) {
   const layout = gifLayout(buf);
-  if (!layout || !(layout.width >= 1 && layout.height >= 1)) {
-    throw new ImageError('That file is not a valid GIF.');
-  }
+  if (!layout || !(layout.width >= 1 && layout.height >= 1)) throw new ImageError(NOT_A_GIF);
   if (layout.width > TICKET_IMAGE.maxGifSide || layout.height > TICKET_IMAGE.maxGifSide) {
     throw new ImageError(`That GIF is too large in pixels (at most ${TICKET_IMAGE.maxGifSide} on a side).`);
   }
   if (layout.end == null) throw new ImageError('That GIF is incomplete.');
-  return { buf: buf.subarray(0, layout.end), width: layout.width, height: layout.height };
+  if (layout.frames > TICKET_IMAGE.maxGifFrames) {
+    throw new ImageError(`That GIF has too many frames (at most ${TICKET_IMAGE.maxGifFrames}).`);
+  }
+
+  // gifLayout has walked the whole file, so the blocks are known to be well formed: this walk copies the ones to keep.
+  const flags = buf[10];
+  let i = 13 + (flags & 0x80 ? 3 * 2 ** ((flags & 7) + 1) : 0);
+  const parts = [buf.subarray(0, i)];
+  let pixels = 0;
+  const skipSubBlocks = () => {
+    while (i < buf.length && buf[i] !== 0) i += 1 + buf[i];
+    i += 1;
+  };
+  while (i < buf.length) {
+    const type = buf[i];
+    if (type === 0x3b) break;
+    const start = i;
+    if (type === 0x21) {
+      const label = buf[i + 1];
+      i += 2;
+      skipSubBlocks();
+      const length = i - start;
+      // Exactly the two blocks that are part of how the picture plays, in exactly their own shape.
+      const graphicControl = label === 0xf9 && length === 8 && buf[start + 2] === 4;
+      const loop =
+        label === 0xff &&
+        length === 19 &&
+        buf[start + 2] === 11 &&
+        buf.toString('latin1', start + 3, start + 14) === NETSCAPE_LOOP &&
+        buf[start + 14] === 3 &&
+        buf[start + 15] === 1;
+      if (graphicControl || loop) parts.push(buf.subarray(start, i));
+    } else {
+      pixels += buf.readUInt16LE(i + 5) * buf.readUInt16LE(i + 7);
+      if (pixels > TICKET_IMAGE.maxGifPixels) {
+        throw new ImageError('That GIF has too many pixels in all its frames. Use a smaller or shorter one.');
+      }
+      const local = buf[i + 9];
+      i += 10 + (local & 0x80 ? 3 * 2 ** ((local & 7) + 1) : 0) + 1;
+      skipSubBlocks();
+      parts.push(buf.subarray(start, i));
+    }
+  }
+  parts.push(Buffer.from([0x3b]));
+  return { buf: Buffer.concat(parts), width: layout.width, height: layout.height };
 }
 
 /**
- * Check the bytes of an upload and turn them into what is stored.
+ * Check the bytes of an upload and turn them into what is stored. Not limited in how many run at once: an upload
+ * from a request goes through acceptTicketImage.
  * @param {Buffer} bytes
  * @param {{ owner?: string }} [o]  who asks (the server key), for the share of the decode queue
  * @returns {Promise<TicketImage>}
@@ -65,7 +129,13 @@ export async function processTicketImage(bytes, { owner = null } = {}) {
   const kind = sniffImage(bytes, { gif: true });
   if (!kind) throw new ImageError(NOT_AN_IMAGE);
   if (kind === 'gif') {
-    const gif = checkGif(bytes);
+    let gif;
+    try {
+      gif = sanitiseGif(bytes);
+    } catch (err) {
+      if (err instanceof ImageError) throw err;
+      throw new ImageError(NOT_A_GIF); // a read past the end of a damaged file
+    }
     return { buf: gif.buf, mime: 'image/gif', ext: 'gif', width: gif.width, height: gif.height };
   }
   const out = await processImage(bytes, {
@@ -81,15 +151,69 @@ export async function processTicketImage(bytes, { owner = null } = {}) {
 export const isMultipartRequest = (req) =>
   /^multipart\/form-data;\s*boundary=/i.test(String(req?.headers?.['content-type'] ?? ''));
 
+// --- uploads in flight --------------------------------------------------------------------------------------------
+
+let uploading = 0;
+/** @type {Set<string>} */
+const uploaders = new Set();
+
+/** Take a place for one upload, or refuse at once. Returns the function that gives the place back. */
+function takeUploadSlot(user) {
+  if (uploaders.has(user)) {
+    throw new ImageError(
+      'Your previous image is still uploading. Wait for it to finish, then try again.',
+      429
+    );
+  }
+  if (uploading >= UPLOAD_LIMITS.maxConcurrent) {
+    throw new ImageError('The server is busy with other uploads. Try again in a moment.', 503);
+  }
+  uploading += 1;
+  uploaders.add(user);
+  let given = false;
+  return () => {
+    if (given) return;
+    given = true;
+    uploading -= 1;
+    uploaders.delete(user);
+  };
+}
+
+/** For tests: how many uploads are in flight and for whom. */
+export const _uploadsInFlight = () => ({ running: uploading, users: [...uploaders] });
+
 /**
  * Read the image (the form field `file`) of a multipart request and check it. The text fields of the same form
  * come back as `fields` (the message text, and for staff `seenUpTo` and `force`); the caller checks them.
+ *
+ * At most 2 uploads at once in the process and 1 for one `user`: a third (or a second from the same person) is refused
+ * before anything of its body is read, with 503 ("busy, try again") or 429. A body that takes longer than a minute is
+ * cut off (408), so a slow sender cannot hold a place.
  * @param {import('express').Request} req
- * @param {{ owner?: string }} [o]
+ * @param {{ owner?: string, user: string }} o  `owner`: the server key; `user`: the person uploading (their account or member id)
  * @returns {Promise<TicketImage & { fields: Record<string, string> }>}
  * @throws {ImageError}
  */
-export async function acceptTicketImage(req, { owner = null } = {}) {
-  const { buf, fields } = await readUploadForm(req, { maxBytes: TICKET_IMAGE.maxBytes });
-  return { ...(await processTicketImage(buf, { owner })), fields };
+export async function acceptTicketImage(req, { owner = null, user } = {}) {
+  if (typeof user !== 'string' || !user) throw new TypeError('acceptTicketImage needs the uploader (user)');
+  const release = takeUploadSlot(user);
+  let timer;
+  try {
+    const work = (async () => {
+      const { buf, fields } = await readUploadForm(req, { maxBytes: TICKET_IMAGE.maxBytes });
+      return { ...(await processTicketImage(buf, { owner })), fields };
+    })();
+    work.catch(() => {});
+    const tooSlow = new Promise((_, reject) => {
+      timer = setTimeout(() => {
+        req.destroy?.();
+        reject(new ImageError('The upload took too long. Try again.', 408));
+      }, UPLOAD_LIMITS.timeoutMs);
+      timer.unref?.();
+    });
+    return await Promise.race([work, tooSlow]);
+  } finally {
+    clearTimeout(timer);
+    release();
+  }
 }

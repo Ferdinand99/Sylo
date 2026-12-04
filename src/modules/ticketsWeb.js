@@ -26,13 +26,14 @@ import { putFile, deleteFiles } from '../lib/ticketFiles.js';
 import { clientOfGuild, guildByKey, guildKey } from '../platform/platformOf.js';
 import { getGuildModule } from '../db/modules.js';
 import {
-  addStaffMessageUnlessNewer,
+  addJoinedLine,
   addTicketMessage,
   closeTicket,
   createWebTicket,
   getMemberTicket,
   getTicket,
-  hasStaffJoined,
+  postMemberMessage,
+  postStaffReply,
   reopenTicket,
   setAssignee,
   setCategory,
@@ -271,13 +272,13 @@ function tellStaff({ guild, key, ticket, member, text, hasImage, isNew }) {
           : null;
       await notifyStaff(
         guild,
-        `🎫 New web ticket #${ticket.id} (${ticket.category_label || 'No category'}) from **${memberTag(member)}** (\`${member.id}\`)${link}`,
+        `🎫 New web ticket #${ticket.id} (${ticket.category_label || 'No category'}) from **${escapeMarkdown(memberTag(member))}** (\`${member.id}\`)${link}`,
         embed
       );
     } else {
       await notifyStaff(
         guild,
-        `💬 New reply on web ticket #${ticket.id} from **${memberTag(member)}**${link}`
+        `💬 New reply on web ticket #${ticket.id} from **${escapeMarkdown(memberTag(member))}**${link}`
       );
     }
   });
@@ -384,16 +385,15 @@ export async function addMemberMessage({ ticket, member, content, image }) {
   }
 
   const result = await withImage(key, image, async (fileId) => {
-    const message = await addTicketMessage(own.id, {
-      authorId: member.id,
-      authorKind: 'user',
-      content: checked.text,
-    });
+    // One locked transaction: the ticket is still the member's and still open when the message goes in (a ticket staff
+    // closed a moment ago refuses it), and the message puts the ball with staff again.
+    const posted = await postMemberMessage(key, member.id, own.id, { content: checked.text });
+    if (posted.closed) return refuse('closed');
+    if (posted.gone) return refuse('gone');
+    const message = { id: posted.id };
     if (fileId && !(await tieImage(key, own, fileId, message.id, member.id, 'user', image))) {
       return refuse('gone');
     }
-    // The member's message puts the ball with staff again.
-    await setWaitingOn(own.id, 'staff');
     return { ok: true, ticket: { ...own, waiting_on: 'staff' }, message, fileId };
   });
   if (!result.ok) return result;
@@ -430,7 +430,7 @@ export async function memberTyping({ ticket, member }) {
   const key = ticket?.guild_id;
   const own = key && member?.id ? await getMemberTicket(key, member.id, ticket.id) : undefined;
   if (!own) return refuse('gone');
-  if (own.status !== 'open') return { ok: true, sent: false };
+  if (own.status !== 'open' || !(await webSettings(key)).on) return { ok: true, sent: false };
   if (!mayTypeNow(`m:${key}:${own.id}:${member.id}`)) return { ok: true, sent: false };
   publishStaff(key, 'typing', { ticketId: own.id, side: 'member', name: memberTag(member) });
   return { ok: true, sent: true };
@@ -438,24 +438,30 @@ export async function memberTyping({ ticket, member }) {
 
 // --- the staff side --------------------------------------------------------------------------------------------
 
-/** The ticket read again, and only if it is in this server. */
-async function freshTicket(ticket) {
-  if (!ticket?.id || !ticket.guild_id) return undefined;
+/**
+ * The ticket read again, and only if it is in the server of the call. `key` is the server key the route checked the
+ * staff member's access in (the server in the address); the ticket object the route passes is only a way to name the
+ * ticket and is never trusted for its server.
+ */
+async function freshTicket(ticket, key) {
+  if (typeof key !== 'string' || !key) throw new TypeError('the server of the call is required (guildId)');
+  if (!ticket?.id) return undefined;
   const row = await getTicket(ticket.id);
-  return row && row.guild_id === ticket.guild_id ? row : undefined;
+  return row && row.guild_id === key ? row : undefined;
 }
 
-/** Add the "joined" line the first time a staff member takes part in a web ticket. Returns the message, or null. */
+/** Tell the streams about a "joined" line that was just written. */
+function publishJoined(ticket, id) {
+  publishStaff(ticket.guild_id, 'message', { ticketId: ticket.id, id });
+  publishMember(ticket.guild_id, ticket.user_id, 'message', { ticketId: ticket.id, id });
+}
+
+/** Add the "joined" line the first time a staff member takes part in a web ticket (at most once, also in parallel). */
 async function announceJoin(ticket, staffId) {
-  if (ticket.source !== 'web' || (await hasStaffJoined(ticket.id, staffId))) return null;
-  const message = await addTicketMessage(ticket.id, {
-    authorId: staffId,
-    authorKind: 'system',
-    content: 'joined',
-  });
-  publishStaff(ticket.guild_id, 'message', { ticketId: ticket.id, id: message.id });
-  publishMember(ticket.guild_id, ticket.user_id, 'message', { ticketId: ticket.id, id: message.id });
-  return message;
+  if (ticket.source !== 'web') return null;
+  const id = await addJoinedLine(ticket.id, staffId);
+  if (id !== null) publishJoined(ticket, id);
+  return id;
 }
 
 /** The state of a web ticket as the member's streams hear it. */
@@ -475,10 +481,19 @@ const publishState = (ticket) => {
  * `seenUpTo` is the id of the last message the writer saw. When another staff reply came in after it, nothing is
  * written and the answer is `{ ok: false, conflict: true, status: 409, messages }` with what came in, unless `force`
  * is set. Without `seenUpTo` there is no check (a client that does not track messages, like the Sylo app).
- * @param {{ ticket: object, staffId: string, content: string, image?: object, seenUpTo?: number | string, force?: boolean }} o
+ * @param {{ guildId: string, ticket: object, staffId: string, content: string, image?: object, seenUpTo?: number | string, force?: boolean }} o
+ *   `guildId`: the server key of the address, in which the route checked the staff member's access.
  */
-export async function addStaffWebReply({ ticket, staffId, content, image, seenUpTo, force = false }) {
-  const row = await freshTicket(ticket);
+export async function addStaffWebReply({
+  guildId,
+  ticket,
+  staffId,
+  content,
+  image,
+  seenUpTo,
+  force = false,
+}) {
+  const row = await freshTicket(ticket, guildId);
   if (!row) return refuse('gone');
   if (row.source !== 'web') return refuse('not_web');
   if (row.status !== 'open') return refuse('closed');
@@ -496,15 +511,21 @@ export async function addStaffWebReply({ ticket, staffId, content, image, seenUp
   }
 
   const result = await withImage(key, image, async (fileId) => {
-    await announceJoin(row, staffId);
-    const m = { authorId: staffId, content: checked.text };
-    const message = checkSeen
-      ? await addStaffMessageUnlessNewer(row.id, m, seen)
-      : await addTicketMessage(row.id, { ...m, authorKind: 'staff' });
-    if (!message) return conflict(await ticketMessages(row.id, seen));
+    // One locked transaction: the ticket is still open, no other staff reply has come in after `seenUpTo`, then
+    // (only for a reply that is written) the "joined" line, the reply, and waiting_on the member.
+    const posted = await postStaffReply(row.id, {
+      authorId: staffId,
+      content: checked.text,
+      seenUpTo: checkSeen ? seen : null,
+      announceJoin: true,
+    });
+    if (posted.conflict) return conflict(await ticketMessages(row.id, seen));
+    if (posted.closed) return refuse('closed');
+    if (posted.gone) return refuse('gone');
+    const message = { id: posted.id };
+    if (posted.joinedId != null) publishJoined(row, posted.joinedId);
     if (fileId && !(await tieImage(key, row, fileId, message.id, staffId, 'staff', image)))
       return refuse('gone');
-    await setWaitingOn(row.id, 'member');
     return { ok: true, ticket: { ...row, waiting_on: 'member' }, message, fileId };
   });
   if (!result.ok) return result;
@@ -520,10 +541,10 @@ export async function addStaffWebReply({ ticket, staffId, content, image, seenUp
 /**
  * Staff write an internal note. Notes are for staff only: a note is stored in its own table and goes to the
  * staff stream (Inbox and higher), never to the member's.
- * @param {{ ticket: object, staffId: string, content: string }} o
+ * @param {{ guildId: string, ticket: object, staffId: string, content: string }} o
  */
-export async function addStaffNote({ ticket, staffId, content }) {
-  const row = await freshTicket(ticket);
+export async function addStaffNote({ guildId, ticket, staffId, content }) {
+  const row = await freshTicket(ticket, guildId);
   if (!row) return refuse('gone');
   const text = cleanText(content);
   if (!text) return refuse('empty');
@@ -542,7 +563,7 @@ export async function addStaffNote({ ticket, staffId, content }) {
  * @returns {Promise<{ ok: boolean, sent?: boolean, reason?: string, status?: number }>}
  */
 export async function staffTyping({ guild, ticket, staffId }) {
-  const row = await freshTicket(ticket);
+  const row = await freshTicket(ticket, guildKey(guild));
   if (!row) return refuse('gone');
   const key = row.guild_id;
   if (!mayTypeNow(`s:${key}:${row.id}:${staffId}`)) return { ok: true, sent: false };
@@ -565,8 +586,8 @@ export async function staffTyping({ guild, ticket, staffId }) {
  * @param {{ guild: object, ticket: object, actorId: string, assigneeId: string | null, expected: string | null }} o
  */
 export async function assignTicket({ guild, ticket, actorId, assigneeId, expected }) {
-  const row = await freshTicket(ticket);
-  if (!row || row.guild_id !== guildKey(guild)) return refuse('gone');
+  const row = await freshTicket(ticket, guildKey(guild));
+  if (!row) return refuse('gone');
   const next = assigneeId == null || assigneeId === '' ? null : String(assigneeId);
   if (next !== null) {
     if (!/^\d{1,25}$/.test(next)) return refuse('not_staff');
@@ -592,10 +613,10 @@ async function hasStaffRole(guild, userId) {
 /**
  * Set the status of a ticket by hand: `open` (waiting on staff; a solved web ticket is opened again), `waiting`
  * (waiting on the member) or `solved` (the existing close path, with an optional closing message).
- * @param {{ ticket: object, staffId: string, status: 'open' | 'waiting' | 'solved', content?: string }} o
+ * @param {{ guildId: string, ticket: object, staffId: string, status: 'open' | 'waiting' | 'solved', content?: string }} o
  */
-export async function setTicketStatus({ ticket, staffId, status, content }) {
-  const row = await freshTicket(ticket);
+export async function setTicketStatus({ guildId, ticket, staffId, status, content }) {
+  const row = await freshTicket(ticket, guildId);
   if (!row) return refuse('gone');
   if (!['open', 'waiting', 'solved'].includes(status)) return refuse('bad_status');
   const key = row.guild_id;
@@ -625,10 +646,10 @@ export async function setTicketStatus({ ticket, staffId, status, content }) {
 
 /**
  * Move a web ticket to another category (the last write wins).
- * @param {{ ticket: object, categoryId: string }} o
+ * @param {{ guildId: string, ticket: object, categoryId: string }} o
  */
-export async function setTicketCategory({ ticket, categoryId }) {
-  const row = await freshTicket(ticket);
+export async function setTicketCategory({ guildId, ticket, categoryId }) {
+  const row = await freshTicket(ticket, guildId);
   if (!row) return refuse('gone');
   if (row.source !== 'web') return refuse('not_web');
   const { web } = await webSettings(row.guild_id);
@@ -649,6 +670,8 @@ export async function setTicketCategory({ ticket, categoryId }) {
 export async function closeWebTicket(ticket, staffId, closingMessage) {
   const key = ticket.guild_id;
   const text = cleanText(closingMessage).slice(0, CHAT_LIMITS.messageMaxLength);
+  // The close is the one step that decides: when somebody closed it first, nothing more is written or announced.
+  if (!(await closeTicket(ticket.id, staffId))) return;
   if (text) {
     await announceJoin(ticket, staffId);
     const message = await addTicketMessage(ticket.id, {
@@ -660,7 +683,6 @@ export async function closeWebTicket(ticket, staffId, closingMessage) {
     publishStaff(key, 'message', { ticketId: ticket.id, id: message.id });
     publishMember(key, ticket.user_id, 'message', { ticketId: ticket.id, id: message.id });
   }
-  await closeTicket(ticket.id, staffId);
   await announceClosed(ticket, staffId);
   const fresh = (await getTicket(ticket.id)) ?? ticket;
   publishStaff(key, 'ticket', { ticketId: ticket.id, change: 'status' });

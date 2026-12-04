@@ -453,67 +453,220 @@ export function ticketCases(prefix, only) {
     assert.ok((await tk.getMemberTicket(G, 'u1', mine.id)).member_seen_at > 0);
   });
 
-  add('a staff reply is written only when no newer staff reply exists (one statement)', async ({ tk }, G) => {
-    const t = await tk.createWebTicket(G, 'u1', { categoryId: 'c', categoryLabel: 'C' });
-    const first = await tk.addTicketMessage(t.id, { authorId: 'u1', authorKind: 'user', content: 'help' });
-    const a = await tk.addStaffMessageUnlessNewer(t.id, { authorId: 'nova', content: 'one' }, first.id);
-    assert.ok(a.id > first.id);
-    const row = await tk.getTicket(t.id);
-    assert.ok(row.last_staff_at > 0, 'last_staff_at is set like addTicketMessage does');
-    assert.ok(row.last_at >= row.last_staff_at);
-    // seen only the first message: a staff reply came in since
-    assert.equal(
-      await tk.addStaffMessageUnlessNewer(t.id, { authorId: 'bolt', content: 'two' }, first.id),
-      null
-    );
-    assert.equal(await tk.addStaffMessageUnlessNewer(t.id, { authorId: 'bolt', content: 'two' }, 0), null);
-    // seen up to the reply: fine, and a member message or a system line after it is not a collision
-    const b = await tk.addStaffMessageUnlessNewer(t.id, { authorId: 'bolt', content: 'two' }, a.id);
-    assert.ok(b.id > a.id);
-    await tk.addTicketMessage(t.id, { authorId: 'u1', authorKind: 'user', content: 'thanks' });
-    await tk.addTicketMessage(t.id, { authorId: 'nova', authorKind: 'system', content: 'joined' });
-    assert.ok(await tk.addStaffMessageUnlessNewer(t.id, { authorId: 'nova', content: 'three' }, b.id));
-    assert.deepEqual(
-      (await tk.ticketMessages(t.id)).filter((m) => m.author_kind === 'staff').map((m) => m.content),
-      ['one', 'two', 'three']
-    );
-    // nothing is written for a refused one, and another ticket is not looked at
-    const other = await tk.createWebTicket(G, 'u2', { categoryId: 'c', categoryLabel: 'C' });
-    assert.ok(await tk.addStaffMessageUnlessNewer(other.id, { authorId: 'nova', content: 'x' }, 0));
-    // an id past int32 reads as "after every message", and junk as "after none"
-    assert.ok(await tk.addStaffMessageUnlessNewer(other.id, { authorId: 'nova', content: 'y' }, 2 ** 40));
-    assert.equal(
-      await tk.addStaffMessageUnlessNewer(other.id, { authorId: 'nova', content: 'z' }, 'abc'),
-      null
-    );
-    // two at once, same view: exactly one is written
-    const t2 = await tk.createWebTicket(G, 'u3', { categoryId: 'c', categoryLabel: 'C' });
-    const seen = (await tk.addTicketMessage(t2.id, { authorId: 'u3', authorKind: 'user', content: 'hi' })).id;
-    const results = await Promise.all(
-      ['a', 'b', 'c', 'd'].map((c) =>
-        tk.addStaffMessageUnlessNewer(t2.id, { authorId: 'nova', content: c }, seen)
-      )
-    );
-    assert.equal(results.filter(Boolean).length, 1);
-    assert.equal((await tk.ticketMessages(t2.id)).filter((m) => m.author_kind === 'staff').length, 1);
-  });
+  add(
+    'postStaffReply: one locked write, only on an open ticket and when no newer staff reply exists',
+    async ({ tk }, G) => {
+      const t = await tk.createWebTicket(G, 'u1', { categoryId: 'c', categoryLabel: 'C' });
+      const first = await tk.addTicketMessage(t.id, { authorId: 'u1', authorKind: 'user', content: 'help' });
+      const a = await tk.postStaffReply(t.id, { authorId: 'nova', content: 'one', seenUpTo: first.id });
+      assert.ok(a.id > first.id);
+      assert.equal(a.joinedId, null, 'no "joined" line unless asked for');
+      const row = await tk.getTicket(t.id);
+      assert.ok(row.last_staff_at > 0, 'last_staff_at is set like addTicketMessage does');
+      assert.ok(row.last_at >= row.last_staff_at);
+      assert.equal(row.waiting_on, 'member', 'the ticket waits on the member');
+      // seen only the first message: a staff reply came in since
+      assert.deepEqual(
+        await tk.postStaffReply(t.id, { authorId: 'bolt', content: 'two', seenUpTo: first.id }),
+        {
+          conflict: true,
+        }
+      );
+      assert.deepEqual(await tk.postStaffReply(t.id, { authorId: 'bolt', content: 'two', seenUpTo: 0 }), {
+        conflict: true,
+      });
+      // seen up to the reply: fine, and a member message or a system line after it is not a collision
+      const b = await tk.postStaffReply(t.id, { authorId: 'bolt', content: 'two', seenUpTo: a.id });
+      assert.ok(b.id > a.id);
+      await tk.addTicketMessage(t.id, { authorId: 'u1', authorKind: 'user', content: 'thanks' });
+      await tk.addTicketMessage(t.id, { authorId: 'nova', authorKind: 'system', content: 'joined' });
+      assert.ok((await tk.postStaffReply(t.id, { authorId: 'nova', content: 'three', seenUpTo: b.id })).id);
+      assert.deepEqual(
+        (await tk.ticketMessages(t.id)).filter((m) => m.author_kind === 'staff').map((m) => m.content),
+        ['one', 'two', 'three']
+      );
+      // null means no check; an id past int32 reads as "after every message", junk as "after none"
+      assert.ok(
+        (await tk.postStaffReply(t.id, { authorId: 'nova', content: 'unchecked', seenUpTo: null })).id
+      );
+      assert.ok((await tk.postStaffReply(t.id, { authorId: 'nova', content: 'far', seenUpTo: 2 ** 40 })).id);
+      assert.deepEqual(
+        await tk.postStaffReply(t.id, { authorId: 'nova', content: 'junk', seenUpTo: 'abc' }),
+        {
+          conflict: true,
+        }
+      );
+      // a ticket that does not exist, a bad id, and a closed ticket write nothing
+      assert.deepEqual(await tk.postStaffReply(999_999_999, { authorId: 'nova', content: 'x' }), {
+        gone: true,
+      });
+      assert.deepEqual(await tk.postStaffReply(2 ** 31, { authorId: 'nova', content: 'x' }), { gone: true });
+      assert.deepEqual(await tk.postStaffReply('1', { authorId: 'nova', content: 'x' }), { gone: true });
+      assert.equal(await tk.closeTicket(t.id, 'nova'), true);
+      const count = (await tk.ticketMessages(t.id)).length;
+      assert.deepEqual(await tk.postStaffReply(t.id, { authorId: 'nova', content: 'late' }), {
+        closed: true,
+      });
+      assert.equal((await tk.ticketMessages(t.id)).length, count);
+    }
+  );
 
-  add('hasStaffJoined looks for the system line of that person in that ticket only', async ({ tk }, G) => {
+  add(
+    'postStaffReply: the "joined" line is written with the reply that wins, once per person',
+    async ({ tk }, G) => {
+      const t = await tk.createWebTicket(G, 'u1', { categoryId: 'c', categoryLabel: 'C' });
+      const seen = (await tk.addTicketMessage(t.id, { authorId: 'u1', authorKind: 'user', content: 'hi' }))
+        .id;
+      const joined = async () =>
+        (await tk.ticketMessages(t.id)).filter((m) => m.author_kind === 'system' && m.content === 'joined');
+      const first = await tk.postStaffReply(t.id, {
+        authorId: 'nova',
+        content: 'a',
+        seenUpTo: seen,
+        announceJoin: true,
+      });
+      assert.ok(first.joinedId > 0 && first.joinedId < first.id, 'the line comes before the reply');
+      const second = await tk.postStaffReply(t.id, { authorId: 'nova', content: 'b', announceJoin: true });
+      assert.equal(second.joinedId, null, 'not again for the same person');
+      // a reply that loses the collision leaves nothing behind, not even its "joined" line
+      const lost = await tk.postStaffReply(t.id, {
+        authorId: 'bolt',
+        content: 'c',
+        seenUpTo: seen,
+        announceJoin: true,
+      });
+      assert.deepEqual(lost, { conflict: true });
+      assert.deepEqual(
+        (await joined()).map((m) => m.author_id),
+        ['nova']
+      );
+      const bolt = await tk.postStaffReply(t.id, { authorId: 'bolt', content: 'c', announceJoin: true });
+      assert.ok(bolt.joinedId > 0);
+      assert.deepEqual(
+        (await joined()).map((m) => m.author_id),
+        ['nova', 'bolt']
+      );
+    }
+  );
+
+  add('addJoinedLine: once per person and ticket, also when asked in parallel', async ({ tk }, G) => {
     const t = await tk.createWebTicket(G, 'u1', { categoryId: 'c', categoryLabel: 'C' });
     const other = await tk.createWebTicket(G, 'u2', { categoryId: 'c', categoryLabel: 'C' });
-    assert.equal(await tk.hasStaffJoined(t.id, 'nova'), false);
-    await tk.addTicketMessage(t.id, { authorId: 'nova', authorKind: 'staff', content: 'joined' });
-    await tk.addTicketMessage(t.id, {
+    const ids = await Promise.all(Array.from({ length: 8 }, () => tk.addJoinedLine(t.id, 'nova')));
+    assert.equal(ids.filter((id) => id !== null).length, 1);
+    assert.equal(await tk.addJoinedLine(t.id, 'nova'), null);
+    assert.ok(await tk.addJoinedLine(t.id, 'bolt'));
+    assert.ok(await tk.addJoinedLine(other.id, 'nova'), 'another ticket has its own');
+    assert.equal(await tk.addJoinedLine(999_999_999, 'nova'), null);
+    assert.equal(await tk.addJoinedLine(2 ** 31, 'nova'), null);
+    // only the system line "joined" counts, not a staff message with the same text
+    const t2 = await tk.createWebTicket(G, 'u3', { categoryId: 'c', categoryLabel: 'C' });
+    await tk.addTicketMessage(t2.id, { authorId: 'nova', authorKind: 'staff', content: 'joined' });
+    await tk.addTicketMessage(t2.id, {
       authorId: 'nova',
       authorKind: 'system',
       content: 'Ticket closed by staff.',
     });
-    assert.equal(await tk.hasStaffJoined(t.id, 'nova'), false, 'only the system line "joined" counts');
-    await tk.addTicketMessage(t.id, { authorId: 'nova', authorKind: 'system', content: 'joined' });
-    assert.equal(await tk.hasStaffJoined(t.id, 'nova'), true);
-    assert.equal(await tk.hasStaffJoined(t.id, 'bolt'), false);
-    assert.equal(await tk.hasStaffJoined(other.id, 'nova'), false);
+    assert.ok(await tk.addJoinedLine(t2.id, 'nova'));
   });
+
+  add(
+    'postStaffReply: many staff answering at the same moment, round after round, one wins each time',
+    async ({ tk }, G) => {
+      for (let round = 0; round < 25; round++) {
+        const t = await tk.createWebTicket(G, `race-${round}`, { categoryId: 'c', categoryLabel: 'C' });
+        const seen = (
+          await tk.addTicketMessage(t.id, { authorId: `race-${round}`, authorKind: 'user', content: 'hi' })
+        ).id;
+        const authors = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h'];
+        const results = await Promise.all(
+          authors.map((who) =>
+            tk.postStaffReply(t.id, { authorId: who, content: who, seenUpTo: seen, announceJoin: true })
+          )
+        );
+        const winners = results.filter((r) => r.id);
+        assert.equal(winners.length, 1, `round ${round}: ${JSON.stringify(results)}`);
+        assert.equal(results.filter((r) => r.conflict).length, authors.length - 1);
+        const messages = await tk.ticketMessages(t.id);
+        assert.equal(messages.filter((m) => m.author_kind === 'staff').length, 1, `round ${round}`);
+        assert.equal(
+          messages.filter((m) => m.author_kind === 'system' && m.content === 'joined').length,
+          1,
+          `round ${round}: only the winner's "joined" line`
+        );
+      }
+    }
+  );
+
+  add(
+    'postMemberMessage: only the member’s own open web ticket, and the ticket waits on staff',
+    async ({ tk }, G) => {
+      const mine = await tk.createWebTicket(G, 'u1', { categoryId: 'c', categoryLabel: 'C' });
+      await tk.setWaitingOn(mine.id, 'member');
+      const other = await tk.createWebTicket(G, 'u2', { categoryId: 'c', categoryLabel: 'C' });
+      const dm = await tk.createTicket(G, 'u3');
+      const ok = await tk.postMemberMessage(G, 'u1', mine.id, { content: 'hello' });
+      assert.ok(ok.id > 0);
+      const row = await tk.getTicket(mine.id);
+      assert.equal(row.waiting_on, 'staff');
+      assert.ok(row.last_at >= row.created_at);
+      assert.deepEqual(
+        (await tk.memberTicketMessages(G, 'u1', mine.id)).map((m) => m.content),
+        ['hello']
+      );
+      for (const [g, u, id, why] of [
+        [G, 'u2', mine.id, 'another member'],
+        [G, 'u1', other.id, 'the ticket of another member'],
+        [`${G}-other`, 'u1', mine.id, 'another server'],
+        [G, 'u3', dm.id, 'a DM ticket'],
+        [G, 'u1', 999_999_999, 'no such ticket'],
+        [G, 'u1', 2 ** 31, 'an id past int32'],
+        [G, 'u1', String(mine.id), 'an id that is a string'],
+      ]) {
+        assert.deepEqual(await tk.postMemberMessage(g, u, id, { content: 'x' }), { gone: true }, why);
+      }
+      assert.equal((await tk.ticketMessages(other.id)).length, 0);
+      assert.equal((await tk.ticketMessages(dm.id)).length, 0);
+      assert.equal(await tk.closeTicket(mine.id, 'nova'), true);
+      assert.deepEqual(await tk.postMemberMessage(G, 'u1', mine.id, { content: 'late' }), { closed: true });
+      assert.equal((await tk.memberTicketMessages(G, 'u1', mine.id)).length, 1);
+    }
+  );
+
+  add('closeTicket closes an open ticket once: the second call says it was not open', async ({ tk }, G) => {
+    const t = await tk.createWebTicket(G, 'u1', { categoryId: 'c', categoryLabel: 'C' });
+    const dm = await tk.createTicket(G, 'u2');
+    assert.equal(await tk.closeTicket(t.id, 'nova'), true);
+    const closed = await tk.getTicket(t.id);
+    assert.equal(closed.status, 'closed');
+    assert.equal(closed.closed_by, 'nova');
+    const at = closed.closed_at;
+    assert.equal(await tk.closeTicket(t.id, 'bolt'), false);
+    const again = await tk.getTicket(t.id);
+    assert.deepEqual([again.closed_by, again.closed_at], ['nova', at], 'the first close stands');
+    assert.equal(await tk.closeTicket(999_999_999, 'nova'), false);
+    // in parallel: one wins
+    const results = await Promise.all(['a', 'b', 'c', 'd', 'e'].map((who) => tk.closeTicket(dm.id, who)));
+    assert.equal(results.filter(Boolean).length, 1);
+  });
+
+  add(
+    'posts and a close at the same moment: what was accepted is stored, and nothing is accepted after the close',
+    async ({ tk }, G) => {
+      for (let round = 0; round < 25; round++) {
+        const user = `closer-${round}`;
+        const t = await tk.createWebTicket(G, user, { categoryId: 'c', categoryLabel: 'C' });
+        const [closed, ...posts] = await Promise.all([
+          tk.closeTicket(t.id, 'nova'),
+          ...Array.from({ length: 6 }, (_, i) => tk.postMemberMessage(G, user, t.id, { content: `m${i}` })),
+        ]);
+        assert.equal(closed, true);
+        assert.deepEqual(await tk.postMemberMessage(G, user, t.id, { content: 'late' }), { closed: true });
+        const stored = (await tk.ticketMessages(t.id)).filter((m) => m.author_kind === 'user').length;
+        assert.equal(stored, posts.filter((p) => p.id).length, 'exactly the accepted messages are stored');
+      }
+    }
+  );
 
   // ---- ticketWeb.js ----
   group = 'web';

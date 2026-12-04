@@ -814,7 +814,7 @@ export function webCases(prefix) {
       const ticket = (await open(m, w)).ticket;
       member.chunks.length = 0;
       staff.chunks.length = 0;
-      const r = await m.web.addStaffWebReply({ ticket, staffId: NOVA, content: 'On it, Ada.' });
+      const r = await m.web.addStaffWebReply({ guildId: G, ticket, staffId: NOVA, content: 'On it, Ada.' });
       assert.equal(r.ok, true, JSON.stringify(r));
       const row = await m.tk.getTicket(ticket.id);
       assert.equal(row.waiting_on, 'member');
@@ -830,8 +830,8 @@ export function webCases(prefix) {
       );
       assert.equal(msgs[1].author_id, NOVA);
       // the second reply does not announce again, and a second staff member announces themselves
-      await m.web.addStaffWebReply({ ticket, staffId: NOVA, content: 'Any news?' });
-      await m.web.addStaffWebReply({ ticket, staffId: BOLT, content: 'Bolt here.' });
+      await m.web.addStaffWebReply({ guildId: G, ticket, staffId: NOVA, content: 'Any news?' });
+      await m.web.addStaffWebReply({ guildId: G, ticket, staffId: BOLT, content: 'Bolt here.' });
       const kinds = (await m.tk.memberTicketMessages(G, M1, ticket.id)).map(
         (x) => `${x.author_kind}:${x.author_id === NOVA ? 'nova' : x.author_id === BOLT ? 'bolt' : 'ada'}`
       );
@@ -862,12 +862,13 @@ export function webCases(prefix) {
       const other = await env(m, `${G}0`, { with: w });
       const elsewhere = (await open(m, other, other.m1, 'elsewhere')).ticket;
       assert.equal(
-        (await m.web.addStaffWebReply({ ticket: dm, staffId: NOVA, content: 'hi' })).reason,
+        (await m.web.addStaffWebReply({ guildId: G, ticket: dm, staffId: NOVA, content: 'hi' })).reason,
         'not_web'
       );
       assert.equal(
         (
           await m.web.addStaffWebReply({
+            guildId: G,
             ticket: { id: 999_999_999, guild_id: G },
             staffId: NOVA,
             content: 'hi',
@@ -879,6 +880,7 @@ export function webCases(prefix) {
       assert.equal(
         (
           await m.web.addStaffWebReply({
+            guildId: G,
             ticket: { ...elsewhere, guild_id: G },
             staffId: NOVA,
             content: 'hi',
@@ -886,14 +888,20 @@ export function webCases(prefix) {
         ).reason,
         'gone'
       );
-      assert.equal((await m.web.addStaffWebReply({ ticket, staffId: NOVA, content: '' })).reason, 'empty');
       assert.equal(
-        (await m.web.addStaffWebReply({ ticket, staffId: NOVA, content: text(4001) })).reason,
+        (await m.web.addStaffWebReply({ guildId: G, ticket, staffId: NOVA, content: '' })).reason,
+        'empty'
+      );
+      assert.equal(
+        (await m.web.addStaffWebReply({ guildId: G, ticket, staffId: NOVA, content: text(4001) })).reason,
         'too_long'
       );
-      assert.equal((await m.web.addStaffWebReply({ ticket, staffId: NOVA, content: text(4000) })).ok, true);
+      assert.equal(
+        (await m.web.addStaffWebReply({ guildId: G, ticket, staffId: NOVA, content: text(4000) })).ok,
+        true
+      );
       await m.tk.closeTicket(ticket.id, NOVA);
-      const closed = await m.web.addStaffWebReply({ ticket, staffId: NOVA, content: 'late' });
+      const closed = await m.web.addStaffWebReply({ guildId: G, ticket, staffId: NOVA, content: 'late' });
       assert.deepEqual([closed.reason, closed.status], ['closed', 409]);
       assert.equal((await m.tk.ticketMessages(dm.id)).length, 0);
       assert.equal((await m.tk.ticketMessages(elsewhere.id)).length, 1);
@@ -910,6 +918,7 @@ export function webCases(prefix) {
       assert.equal(
         (
           await m.web.addStaffWebReply({
+            guildId: G,
             ticket,
             staffId: NOVA,
             content: 'Nova: try restarting',
@@ -919,6 +928,7 @@ export function webCases(prefix) {
         true
       );
       const clash = await m.web.addStaffWebReply({
+        guildId: G,
         ticket,
         staffId: BOLT,
         content: 'Bolt: try restarting',
@@ -938,18 +948,27 @@ export function webCases(prefix) {
         false
       );
       assert.equal(
-        await m.tk.hasStaffJoined(ticket.id, BOLT),
+        (await m.tk.ticketMessages(ticket.id)).some((x) => x.author_id === BOLT && x.content === 'joined'),
         false,
         'a refused reply leaves no "joined" line behind'
       );
       // seen up to the newest message: fine
       const latest = (await m.tk.ticketMessages(ticket.id)).at(-1).id;
       assert.equal(
-        (await m.web.addStaffWebReply({ ticket, staffId: BOLT, content: 'Bolt: ok', seenUpTo: latest })).ok,
+        (
+          await m.web.addStaffWebReply({
+            guildId: G,
+            ticket,
+            staffId: BOLT,
+            content: 'Bolt: ok',
+            seenUpTo: latest,
+          })
+        ).ok,
         true
       );
       // force
       const forced = await m.web.addStaffWebReply({
+        guildId: G,
         ticket,
         staffId: BOLT,
         content: 'Bolt: sending anyway',
@@ -958,17 +977,29 @@ export function webCases(prefix) {
       });
       assert.equal(forced.ok, true);
       // no seenUpTo: a client that does not track messages
-      assert.equal((await m.web.addStaffWebReply({ ticket, staffId: NOVA, content: 'no check' })).ok, true);
+      assert.equal(
+        (await m.web.addStaffWebReply({ guildId: G, ticket, staffId: NOVA, content: 'no check' })).ok,
+        true
+      );
       // a member message after seenUpTo is not a collision
       const own = await m.tk.getMemberTicket(G, M1, ticket.id);
       await m.web.addMemberMessage({ ticket: own, member: w.m1, content: 'thanks' });
       const seen = (await m.tk.ticketMessages(ticket.id)).filter((x) => x.author_kind !== 'user').at(-1).id;
       assert.equal(
-        (await m.web.addStaffWebReply({ ticket, staffId: BOLT, content: 'welcome', seenUpTo: seen })).ok,
+        (
+          await m.web.addStaffWebReply({
+            guildId: G,
+            ticket,
+            staffId: BOLT,
+            content: 'welcome',
+            seenUpTo: seen,
+          })
+        ).ok,
         true
       );
       // garbage seenUpTo is read as "has seen nothing": the safe side
       const garbage = await m.web.addStaffWebReply({
+        guildId: G,
         ticket,
         staffId: BOLT,
         content: 'garbage',
@@ -976,6 +1007,7 @@ export function webCases(prefix) {
       });
       assert.equal(garbage.conflict, true);
       const huge = await m.web.addStaffWebReply({
+        guildId: G,
         ticket,
         staffId: BOLT,
         content: 'huge',
@@ -990,9 +1022,9 @@ export function webCases(prefix) {
     const ticket = (await open(m, w)).ticket;
     const seen = (await m.tk.ticketMessages(ticket.id)).at(-1).id;
     const results = await Promise.all([
-      m.web.addStaffWebReply({ ticket, staffId: NOVA, content: 'Nova', seenUpTo: seen }),
-      m.web.addStaffWebReply({ ticket, staffId: BOLT, content: 'Bolt', seenUpTo: seen }),
-      m.web.addStaffWebReply({ ticket, staffId: NOVA, content: 'Nova again', seenUpTo: seen }),
+      m.web.addStaffWebReply({ guildId: G, ticket, staffId: NOVA, content: 'Nova', seenUpTo: seen }),
+      m.web.addStaffWebReply({ guildId: G, ticket, staffId: BOLT, content: 'Bolt', seenUpTo: seen }),
+      m.web.addStaffWebReply({ guildId: G, ticket, staffId: NOVA, content: 'Nova again', seenUpTo: seen }),
     ]);
     assert.equal(results.filter((r) => r.ok).length, 1, JSON.stringify(results.map((r) => r.reason ?? 'ok')));
     assert.equal(results.filter((r) => r.conflict).length, 2);
@@ -1004,7 +1036,7 @@ export function webCases(prefix) {
     const w = await env(m, G);
     const ticket = (await open(m, w)).ticket;
     const image = await picture(m, 'png');
-    const r = await m.web.addStaffWebReply({ ticket, staffId: NOVA, content: '', image });
+    const r = await m.web.addStaffWebReply({ guildId: G, ticket, staffId: NOVA, content: '', image });
     assert.equal(r.ok, true);
     const rows = await m.tw.filesFor(ticket.id, G);
     assert.equal(rows.length, 1);
@@ -1017,7 +1049,7 @@ export function webCases(prefix) {
     m.web._hooks.addFileRow = async () => null;
     try {
       assert.equal(
-        (await m.web.addStaffWebReply({ ticket, staffId: NOVA, content: 'x', image })).reason,
+        (await m.web.addStaffWebReply({ guildId: G, ticket, staffId: NOVA, content: 'x', image })).reason,
         'gone'
       );
     } finally {
@@ -1026,6 +1058,7 @@ export function webCases(prefix) {
     assert.equal(filesOf(m, G).length, 1);
     // a collision is found before anything is written: no file for the reply that was not sent
     const clash = await m.web.addStaffWebReply({
+      guildId: G,
       ticket,
       staffId: BOLT,
       content: 'late',
@@ -1044,7 +1077,12 @@ export function webCases(prefix) {
     const ticket = (await open(m, w)).ticket;
     member.chunks.length = 0;
     staff.chunks.length = 0;
-    const r = await m.web.addStaffNote({ ticket, staffId: NOVA, content: 'INTERNAL: check the logs' });
+    const r = await m.web.addStaffNote({
+      guildId: G,
+      ticket,
+      staffId: NOVA,
+      content: 'INTERNAL: check the logs',
+    });
     assert.equal(r.ok, true);
     assert.equal(r.note.content, 'INTERNAL: check the logs');
     assert.deepEqual(staff.events(), [{ event: 'note', data: { ticketId: ticket.id, id: r.note.id } }]);
@@ -1066,31 +1104,51 @@ export function webCases(prefix) {
     );
     assert.equal((await m.tw.notesFor(ticket.id, G)).length, 1);
     // text rules
-    assert.equal((await m.web.addStaffNote({ ticket, staffId: NOVA, content: '  ' })).reason, 'empty');
     assert.equal(
-      (await m.web.addStaffNote({ ticket, staffId: NOVA, content: text(2001) })).reason,
+      (await m.web.addStaffNote({ guildId: G, ticket, staffId: NOVA, content: '  ' })).reason,
+      'empty'
+    );
+    assert.equal(
+      (await m.web.addStaffNote({ guildId: G, ticket, staffId: NOVA, content: text(2001) })).reason,
       'note_too_long'
     );
-    assert.equal((await m.web.addStaffNote({ ticket, staffId: NOVA, content: text(2000) })).ok, true);
     assert.equal(
-      (await m.web.addStaffNote({ ticket: { id: 999_999_999, guild_id: G }, staffId: NOVA, content: 'x' }))
-        .reason,
+      (await m.web.addStaffNote({ guildId: G, ticket, staffId: NOVA, content: text(2000) })).ok,
+      true
+    );
+    assert.equal(
+      (
+        await m.web.addStaffNote({
+          guildId: G,
+          ticket: { id: 999_999_999, guild_id: G },
+          staffId: NOVA,
+          content: 'x',
+        })
+      ).reason,
       'gone'
     );
     assert.equal(
-      (await m.web.addStaffNote({ ticket: { ...ticket, guild_id: `${G}0` }, staffId: NOVA, content: 'x' }))
-        .reason,
+      (await m.web.addStaffNote({ guildId: `${G}0`, ticket, staffId: NOVA, content: 'x' })).reason,
       'gone'
     );
     // 30 a minute per person
     t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
     for (let i = 0; i < 28; i++)
-      assert.equal((await m.web.addStaffNote({ ticket, staffId: NOVA, content: `n${i}` })).ok, true);
-    const flood = await m.web.addStaffNote({ ticket, staffId: NOVA, content: 'one too many' });
+      assert.equal(
+        (await m.web.addStaffNote({ guildId: G, ticket, staffId: NOVA, content: `n${i}` })).ok,
+        true
+      );
+    const flood = await m.web.addStaffNote({ guildId: G, ticket, staffId: NOVA, content: 'one too many' });
     assert.deepEqual([flood.ok, flood.reason, flood.status], [false, 'rate', 429]);
-    assert.equal((await m.web.addStaffNote({ ticket, staffId: BOLT, content: 'someone else' })).ok, true);
+    assert.equal(
+      (await m.web.addStaffNote({ guildId: G, ticket, staffId: BOLT, content: 'someone else' })).ok,
+      true
+    );
     t.mock.timers.tick(61_000);
-    assert.equal((await m.web.addStaffNote({ ticket, staffId: NOVA, content: 'a minute later' })).ok, true);
+    assert.equal(
+      (await m.web.addStaffNote({ guildId: G, ticket, staffId: NOVA, content: 'a minute later' })).ok,
+      true
+    );
     t.mock.timers.reset();
   });
 
@@ -1099,12 +1157,12 @@ export function webCases(prefix) {
     const dm = await m.tk.createTicket(G, M1);
     await m.tk.addTicketMessage(dm.id, { authorId: M1, authorKind: 'user', content: 'hello bot' });
     assert.equal(
-      (await m.web.addStaffNote({ ticket: dm, staffId: NOVA, content: 'INTERNAL dm note' })).ok,
+      (await m.web.addStaffNote({ guildId: G, ticket: dm, staffId: NOVA, content: 'INTERNAL dm note' })).ok,
       true
     );
     const web = (await open(m, w)).ticket;
-    await m.web.addStaffNote({ ticket: web, staffId: NOVA, content: 'INTERNAL web note' });
-    await m.web.addStaffWebReply({ ticket: web, staffId: NOVA, content: 'public reply' });
+    await m.web.addStaffNote({ guildId: G, ticket: web, staffId: NOVA, content: 'INTERNAL web note' });
+    await m.web.addStaffWebReply({ guildId: G, ticket: web, staffId: NOVA, content: 'public reply' });
     for (const ticket of [dm, web]) {
       const { text: plain } = await m.tickets.buildTextTranscript(ticket);
       const { html } = await m.tickets.buildTranscript(ticket);
@@ -1239,7 +1297,8 @@ export function webCases(prefix) {
       const ticket = (await open(m, w)).ticket;
       member.chunks.length = 0;
       staff.chunks.length = 0;
-      const set = (status, extra = {}) => m.web.setTicketStatus({ ticket, staffId: NOVA, status, ...extra });
+      const set = (status, extra = {}) =>
+        m.web.setTicketStatus({ guildId: G, ticket, staffId: NOVA, status, ...extra });
 
       const waiting = await set('waiting');
       assert.equal(waiting.ok, true);
@@ -1299,6 +1358,7 @@ export function webCases(prefix) {
       assert.equal(
         (
           await m.web.setTicketStatus({
+            guildId: G,
             ticket: { id: 999_999_999, guild_id: G },
             staffId: NOVA,
             status: 'open',
@@ -1314,7 +1374,8 @@ export function webCases(prefix) {
     async (m, G) => {
       const w = await env(m, G);
       const dm = await m.tk.createTicket(G, M1);
-      const set = (status, content) => m.web.setTicketStatus({ ticket: dm, staffId: NOVA, status, content });
+      const set = (status, content) =>
+        m.web.setTicketStatus({ guildId: G, ticket: dm, staffId: NOVA, status, content });
       assert.equal((await set('waiting')).ticket.waiting_on, 'member');
       assert.equal((await set('open')).ticket.waiting_on, 'staff');
       const solved = await set('solved', 'Bye');
@@ -1335,20 +1396,28 @@ export function webCases(prefix) {
     const { staff } = streams(m, G);
     const ticket = (await open(m, w)).ticket;
     staff.chunks.length = 0;
-    const moved = await m.web.setTicketCategory({ ticket, categoryId: w.help });
+    const moved = await m.web.setTicketCategory({ guildId: G, ticket, categoryId: w.help });
     assert.equal(moved.ok, true);
     assert.equal(moved.ticket.category_id, w.help);
     assert.equal(moved.ticket.category_label, '❓ Help');
     assert.deepEqual(staff.events(), [
       { event: 'ticket', data: { ticketId: ticket.id, change: 'category' } },
     ]);
-    assert.equal((await m.web.setTicketCategory({ ticket, categoryId: 'nope' })).reason, 'category');
-    assert.equal((await m.web.setTicketCategory({ ticket, categoryId: undefined })).reason, 'category');
-    const dm = await m.tk.createTicket(G, M2);
-    assert.equal((await m.web.setTicketCategory({ ticket: dm, categoryId: w.help })).reason, 'not_web');
     assert.equal(
-      (await m.web.setTicketCategory({ ticket: { ...ticket, guild_id: `${G}0` }, categoryId: w.help }))
-        .reason,
+      (await m.web.setTicketCategory({ guildId: G, ticket, categoryId: 'nope' })).reason,
+      'category'
+    );
+    assert.equal(
+      (await m.web.setTicketCategory({ guildId: G, ticket, categoryId: undefined })).reason,
+      'category'
+    );
+    const dm = await m.tk.createTicket(G, M2);
+    assert.equal(
+      (await m.web.setTicketCategory({ guildId: G, ticket: dm, categoryId: w.help })).reason,
+      'not_web'
+    );
+    assert.equal(
+      (await m.web.setTicketCategory({ guildId: `${G}0`, ticket, categoryId: w.help })).reason,
       'gone'
     );
     assert.equal((await m.tk.getTicket(ticket.id)).category_id, w.help, 'a refused move changes nothing');
@@ -1492,7 +1561,12 @@ export function webCases(prefix) {
       assert.equal(await m.web.notifyMemberOfReply(undefined, 'reply'), false);
       // a staff reply triggers it in the background, and a failing DM does not fail the reply
       const t3 = (await open(m, w, w.m2, 'hi')).ticket;
-      const reply = await m.web.addStaffWebReply({ ticket: t3, staffId: NOVA, content: 'on it' });
+      const reply = await m.web.addStaffWebReply({
+        guildId: `${G}0`,
+        ticket: t3,
+        staffId: NOVA,
+        content: 'on it',
+      });
       assert.equal(reply.ok, true);
       await m.web.flushBackground();
       assert.equal(w.world.dms.filter((d) => d.userId === M2).length, 1, 'the staff reply sent the DM');
@@ -1521,10 +1595,16 @@ export function webCases(prefix) {
       member: w.m1,
       content: 'SECRET-FOLLOWUP',
     });
-    await m.web.addStaffNote({ ticket, staffId: NOVA, content: 'SECRET-NOTE' });
-    await m.web.addStaffWebReply({ ticket, staffId: NOVA, content: 'SECRET-REPLY' });
+    await m.web.addStaffNote({ guildId: G, ticket, staffId: NOVA, content: 'SECRET-NOTE' });
+    await m.web.addStaffWebReply({ guildId: G, ticket, staffId: NOVA, content: 'SECRET-REPLY' });
     await m.web.assignTicket({ guild: w.guild, ticket, actorId: NOVA, assigneeId: BOLT, expected: null });
-    await m.web.setTicketStatus({ ticket, staffId: NOVA, status: 'solved', content: 'SECRET-CLOSING' });
+    await m.web.setTicketStatus({
+      guildId: G,
+      ticket,
+      staffId: NOVA,
+      status: 'solved',
+      content: 'SECRET-CLOSING',
+    });
     await m.web.staffTyping({ guild: w.guild, ticket, staffId: BOLT });
     for (const res of [member, staff, stranger]) assert.equal(res.text().includes('SECRET'), false);
     assert.equal(stranger.events().length, 0, 'another member hears nothing at all');
@@ -1629,6 +1709,240 @@ export function webCases(prefix) {
       assert.equal((await m.tk.ticketMessages(ticket.id)).length, count);
     }
   );
+
+  // ---------------------------------------------------------------------------------------------------- review round 1
+
+  add(
+    'staff core functions work in the server of the call only: a ticket of another server is "gone", whatever the object says',
+    async (m, G) => {
+      const w = await env(m, G);
+      const other = await env(m, `${G}0`, { with: w });
+      const ticket = (await open(m, w)).ticket;
+      const foreign = (await open(m, other, other.m1, 'elsewhere')).ticket;
+      const before = (await m.tk.ticketMessages(foreign.id)).length;
+      const forged = { ...foreign, guild_id: G }; // an object that claims to be in this server
+      for (const ticketArg of [foreign, forged, { id: foreign.id }]) {
+        const label = JSON.stringify(Object.keys(ticketArg));
+        const call = { guildId: G, ticket: ticketArg, staffId: NOVA };
+        assert.equal(
+          (await m.web.addStaffWebReply({ ...call, content: 'x' })).reason,
+          'gone',
+          `reply ${label}`
+        );
+        assert.equal((await m.web.addStaffNote({ ...call, content: 'x' })).reason, 'gone', `note ${label}`);
+        assert.equal(
+          (await m.web.setTicketStatus({ ...call, status: 'solved' })).reason,
+          'gone',
+          `status ${label}`
+        );
+        assert.equal(
+          (await m.web.setTicketCategory({ ...call, categoryId: w.help })).reason,
+          'gone',
+          `category ${label}`
+        );
+        assert.equal(
+          (
+            await m.web.assignTicket({
+              guild: w.guild,
+              ticket: ticketArg,
+              actorId: NOVA,
+              assigneeId: NOVA,
+              expected: null,
+            })
+          ).reason,
+          'gone',
+          `assign ${label}`
+        );
+        assert.equal(
+          (await m.web.staffTyping({ guild: w.guild, ticket: ticketArg, staffId: NOVA })).reason,
+          'gone',
+          `typing ${label}`
+        );
+      }
+      const after = await m.tk.getTicket(foreign.id);
+      assert.equal((await m.tk.ticketMessages(foreign.id)).length, before, 'nothing was written');
+      assert.equal(after.status, 'open');
+      assert.equal(after.assignee_id, null);
+      assert.equal((await m.tw.notesFor(foreign.id, `${G}0`)).length, 0);
+      // the same calls in the right server work
+      assert.equal(
+        (await m.web.addStaffNote({ guildId: `${G}0`, ticket: foreign, staffId: NOVA, content: 'ok' })).ok,
+        true
+      );
+      // the server of the call is required, and is a string
+      for (const guildId of [undefined, null, '', 42]) {
+        await assert.rejects(
+          () => m.web.addStaffNote({ guildId, ticket, staffId: NOVA, content: 'x' }),
+          TypeError,
+          String(guildId)
+        );
+        await assert.rejects(
+          () => m.web.addStaffWebReply({ guildId, ticket, staffId: NOVA, content: 'x' }),
+          TypeError
+        );
+        await assert.rejects(
+          () => m.web.setTicketStatus({ guildId, ticket, staffId: NOVA, status: 'open' }),
+          TypeError
+        );
+        await assert.rejects(
+          () => m.web.setTicketCategory({ guildId, ticket, categoryId: w.help }),
+          TypeError
+        );
+      }
+    }
+  );
+
+  add(
+    '"joined": two first replies from one person write one line, and a reply that loses the collision writes none',
+    async (m, G) => {
+      const w = await env(m, G);
+      const ticket = (await open(m, w)).ticket;
+      const joined = async (who) =>
+        (await m.tk.ticketMessages(ticket.id)).filter(
+          (x) => x.author_kind === 'system' && x.content === 'joined' && x.author_id === who
+        );
+      const results = await Promise.all(
+        Array.from({ length: 6 }, (_, i) =>
+          m.web.addStaffWebReply({ guildId: G, ticket, staffId: NOVA, content: `r${i}` })
+        )
+      );
+      assert.equal(results.filter((r) => r.ok).length, 6);
+      assert.equal((await joined(NOVA)).length, 1, 'one "joined" line for six first replies');
+      // a loser leaves no line
+      const seen = (await m.tk.ticketMessages(ticket.id)).at(-1).id;
+      await m.web.addStaffWebReply({ guildId: G, ticket, staffId: NOVA, content: 'wins', seenUpTo: seen });
+      const lost = await m.web.addStaffWebReply({
+        guildId: G,
+        ticket,
+        staffId: BOLT,
+        content: 'loses',
+        seenUpTo: seen,
+      });
+      assert.equal(lost.conflict, true);
+      assert.equal((await joined(BOLT)).length, 0);
+      // events: the member heard exactly the lines that were written
+      const { member } = streams(m, G);
+      await m.web.addStaffWebReply({ guildId: G, ticket, staffId: BOLT, content: 'now bolt' });
+      const joinedIds = (await joined(BOLT)).map((x) => x.id);
+      assert.equal(joinedIds.length, 1);
+      assert.ok(member.events().some((e) => e.event === 'message' && e.data.id === joinedIds[0]));
+    }
+  );
+
+  add(
+    'a member message cannot land in a ticket that was just closed, and closing twice writes one closing line',
+    async (m, G) => {
+      const w = await env(m, G, { web: { maxOpenPerMember: 10 } });
+      const { staff } = streams(m, G);
+      for (let round = 0; round < 10; round++) {
+        const t = (await open(m, w, w.makeMember(`81000000000009${String(round).padStart(4, '0')}`), 'hi'))
+          .ticket;
+        const member = w.members.get(t.user_id);
+        const own = await m.tk.getMemberTicket(G, member.id, t.id);
+        const [, ...posts] = await Promise.all([
+          m.tickets.closeTicketWithNotice(own, NOVA, 'done'),
+          ...Array.from({ length: 4 }, (_, i) =>
+            m.web.addMemberMessage({ ticket: own, member, content: `m${i}` })
+          ),
+        ]);
+        assert.equal((await m.tk.getTicket(t.id)).status, 'closed');
+        const late = await m.web.addMemberMessage({ ticket: own, member, content: 'late' });
+        assert.deepEqual([late.ok, late.reason], [false, 'closed']);
+        for (const p of posts)
+          assert.ok(p.ok || p.reason === 'closed' || p.reason === 'rate', JSON.stringify(p));
+        const lines = (await m.tk.ticketMessages(t.id)).filter(
+          (x) => x.content === 'Ticket closed by staff.'
+        );
+        assert.equal(lines.length, 1, `round ${round}`);
+      }
+      // two closes at once
+      const t = (await open(m, w, w.m2, 'bea')).ticket;
+      staff.chunks.length = 0;
+      await Promise.all(
+        Array.from({ length: 4 }, () =>
+          m.web.setTicketStatus({
+            guildId: G,
+            ticket: t,
+            staffId: NOVA,
+            status: 'solved',
+            content: 'closing',
+          })
+        )
+      );
+      const msgs = await m.tk.ticketMessages(t.id);
+      assert.equal(msgs.filter((x) => x.content === 'Ticket closed by staff.').length, 1);
+      assert.equal(
+        msgs.filter((x) => x.author_kind === 'staff' && x.content === 'closing').length,
+        1,
+        'one closing message'
+      );
+      assert.equal(
+        staff.events().filter((e) => e.event === 'ticket' && e.data.change === 'status').length,
+        1,
+        'one event'
+      );
+    }
+  );
+
+  add('closing a DM ticket twice sends one transcript and writes one closing line', async (m, G) => {
+    const w = await env(m, G);
+    const dm = await m.tk.createTicket(G, M1);
+    await m.tk.addTicketMessage(dm.id, { authorId: M1, authorKind: 'user', content: 'hello' });
+    await Promise.all(Array.from({ length: 3 }, () => m.tickets.closeTicketWithNotice(dm, NOVA, 'bye')));
+    assert.equal(
+      (await m.tk.ticketMessages(dm.id)).filter((x) => x.content === 'Ticket closed by staff.').length,
+      1
+    );
+    assert.equal((await m.tk.ticketMessages(dm.id)).filter((x) => x.content === 'bye').length, 1);
+    assert.equal(w.world.dms.filter((d) => d.userId === M1).length, 1);
+  });
+
+  add('typing does nothing when web tickets are switched off', async (m, G) => {
+    const w = await env(m, G);
+    const { staff } = streams(m, G, { level: 'inbox' });
+    const ticket = (await open(m, w)).ticket;
+    const own = await m.tk.getMemberTicket(G, M1, ticket.id);
+    await m.setGuildModule(G, 'tickets', {
+      enabled: true,
+      config: m.normaliseTicketsConfig({
+        notifyChannel: CHANNEL,
+        staffRoles: [STAFF_ROLE],
+        web: { enabled: false },
+      }),
+    });
+    staff.chunks.length = 0;
+    assert.deepEqual(await m.web.memberTyping({ ticket: own, member: w.m1 }), { ok: true, sent: false });
+    assert.deepEqual(staff.events(), []);
+  });
+
+  add('the notification line escapes the member’s tag', async (m, G) => {
+    const w = await env(m, G);
+    const evil = w.makeMember('810000000000000777', { name: '**bold** _it_ @everyone' });
+    await open(m, w, evil, 'hello');
+    await m.web.flushBackground();
+    const line = w.world.posts[0].content;
+    assert.ok(line.includes('\\*\\*bold\\*\\* \\_it\\_ @everyone#0001'), line);
+    assert.equal(line.includes('**bold**'), false);
+    assert.deepEqual(w.world.posts[0].allowedMentions, { parse: [] });
+  });
+
+  add('/forget closes the member’s open streams and leaves other people’s alone', async (m, G) => {
+    const w = await env(m, G);
+    const mine = fakeRes();
+    const bea = fakeRes();
+    const staff = fakeRes();
+    m.hub.subscribe(m.hub.memberTopic(G, M1), mine, { owner: 'a' });
+    m.hub.subscribe(m.hub.memberTopic(G, M2), bea, { owner: 'b' });
+    m.hub.subscribe(m.hub.staffTopic(G), staff, { owner: 'c', level: 'edit' });
+    await open(m, w);
+    mine.chunks.length = 0;
+    await m.purge.forgetUser(G, M1);
+    assert.deepEqual(mine.events(), [{ event: 'bye', data: { reason: 'forgotten' } }]);
+    assert.equal(mine.writableEnded, true);
+    assert.equal(bea.writableEnded, false);
+    assert.equal(staff.writableEnded, false);
+    assert.equal((await m.tk.memberTickets(G, M1)).length, 0, 'and the tickets are gone');
+  });
 
   return cases;
 }
