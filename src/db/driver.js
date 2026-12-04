@@ -67,6 +67,15 @@ export function registerPostgresMigration(version, ddlText) {
   postgresMigrations.push({ version, ddl: ddlText });
 }
 
+/**
+ * Every DDL text registered so far, bootstraps and migrations. For tests and tooling that need to know which
+ * tables Postgres will have (test/migrateScript.test.js), without connecting to it.
+ * @returns {string[]}
+ */
+export function registeredPostgresDdl() {
+  return [...bootstrapStatements, ...postgresMigrations.map((m) => m.ddl)];
+}
+
 // Dynamic import so a pure-SQLite process (every self-hosted deployment,
 // today) never loads the `postgres` package at all — matches the "zero
 // footprint when the flag is off" approach already used by
