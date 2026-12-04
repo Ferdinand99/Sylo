@@ -453,6 +453,68 @@ export function ticketCases(prefix, only) {
     assert.ok((await tk.getMemberTicket(G, 'u1', mine.id)).member_seen_at > 0);
   });
 
+  add('a staff reply is written only when no newer staff reply exists (one statement)', async ({ tk }, G) => {
+    const t = await tk.createWebTicket(G, 'u1', { categoryId: 'c', categoryLabel: 'C' });
+    const first = await tk.addTicketMessage(t.id, { authorId: 'u1', authorKind: 'user', content: 'help' });
+    const a = await tk.addStaffMessageUnlessNewer(t.id, { authorId: 'nova', content: 'one' }, first.id);
+    assert.ok(a.id > first.id);
+    const row = await tk.getTicket(t.id);
+    assert.ok(row.last_staff_at > 0, 'last_staff_at is set like addTicketMessage does');
+    assert.ok(row.last_at >= row.last_staff_at);
+    // seen only the first message: a staff reply came in since
+    assert.equal(
+      await tk.addStaffMessageUnlessNewer(t.id, { authorId: 'bolt', content: 'two' }, first.id),
+      null
+    );
+    assert.equal(await tk.addStaffMessageUnlessNewer(t.id, { authorId: 'bolt', content: 'two' }, 0), null);
+    // seen up to the reply: fine, and a member message or a system line after it is not a collision
+    const b = await tk.addStaffMessageUnlessNewer(t.id, { authorId: 'bolt', content: 'two' }, a.id);
+    assert.ok(b.id > a.id);
+    await tk.addTicketMessage(t.id, { authorId: 'u1', authorKind: 'user', content: 'thanks' });
+    await tk.addTicketMessage(t.id, { authorId: 'nova', authorKind: 'system', content: 'joined' });
+    assert.ok(await tk.addStaffMessageUnlessNewer(t.id, { authorId: 'nova', content: 'three' }, b.id));
+    assert.deepEqual(
+      (await tk.ticketMessages(t.id)).filter((m) => m.author_kind === 'staff').map((m) => m.content),
+      ['one', 'two', 'three']
+    );
+    // nothing is written for a refused one, and another ticket is not looked at
+    const other = await tk.createWebTicket(G, 'u2', { categoryId: 'c', categoryLabel: 'C' });
+    assert.ok(await tk.addStaffMessageUnlessNewer(other.id, { authorId: 'nova', content: 'x' }, 0));
+    // an id past int32 reads as "after every message", and junk as "after none"
+    assert.ok(await tk.addStaffMessageUnlessNewer(other.id, { authorId: 'nova', content: 'y' }, 2 ** 40));
+    assert.equal(
+      await tk.addStaffMessageUnlessNewer(other.id, { authorId: 'nova', content: 'z' }, 'abc'),
+      null
+    );
+    // two at once, same view: exactly one is written
+    const t2 = await tk.createWebTicket(G, 'u3', { categoryId: 'c', categoryLabel: 'C' });
+    const seen = (await tk.addTicketMessage(t2.id, { authorId: 'u3', authorKind: 'user', content: 'hi' })).id;
+    const results = await Promise.all(
+      ['a', 'b', 'c', 'd'].map((c) =>
+        tk.addStaffMessageUnlessNewer(t2.id, { authorId: 'nova', content: c }, seen)
+      )
+    );
+    assert.equal(results.filter(Boolean).length, 1);
+    assert.equal((await tk.ticketMessages(t2.id)).filter((m) => m.author_kind === 'staff').length, 1);
+  });
+
+  add('hasStaffJoined looks for the system line of that person in that ticket only', async ({ tk }, G) => {
+    const t = await tk.createWebTicket(G, 'u1', { categoryId: 'c', categoryLabel: 'C' });
+    const other = await tk.createWebTicket(G, 'u2', { categoryId: 'c', categoryLabel: 'C' });
+    assert.equal(await tk.hasStaffJoined(t.id, 'nova'), false);
+    await tk.addTicketMessage(t.id, { authorId: 'nova', authorKind: 'staff', content: 'joined' });
+    await tk.addTicketMessage(t.id, {
+      authorId: 'nova',
+      authorKind: 'system',
+      content: 'Ticket closed by staff.',
+    });
+    assert.equal(await tk.hasStaffJoined(t.id, 'nova'), false, 'only the system line "joined" counts');
+    await tk.addTicketMessage(t.id, { authorId: 'nova', authorKind: 'system', content: 'joined' });
+    assert.equal(await tk.hasStaffJoined(t.id, 'nova'), true);
+    assert.equal(await tk.hasStaffJoined(t.id, 'bolt'), false);
+    assert.equal(await tk.hasStaffJoined(other.id, 'nova'), false);
+  });
+
   // ---- ticketWeb.js ----
   group = 'web';
 

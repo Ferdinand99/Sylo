@@ -104,6 +104,22 @@ const addMsgStmt = prepare(
 `,
   { returningId: true }
 );
+// A staff reply that is only written when no other staff reply has come in after `seenUpTo`: the check and the
+// insert are one statement, so two staff who answer at the same moment cannot both pass it.
+const addStaffUnlessNewerStmt = prepare(
+  `
+  INSERT INTO ticket_messages (ticket_id, author_id, author_kind, content, attachments, delivered, created_at)
+  SELECT CAST(@ticketId AS INTEGER), CAST(@authorId AS TEXT), 'staff', CAST(@content AS TEXT), CAST(@attachments AS TEXT),
+         CAST(@delivered AS INTEGER), CAST(@now AS BIGINT)
+  WHERE NOT EXISTS (
+    SELECT 1 FROM ticket_messages WHERE ticket_id = @ticketId AND author_kind = 'staff' AND id > @seenUpTo
+  )
+`,
+  { returningId: true }
+);
+const joinedStmt = prepare(
+  "SELECT 1 AS one FROM ticket_messages WHERE ticket_id = ? AND author_kind = 'system' AND author_id = ? AND content = 'joined' LIMIT 1"
+);
 const msgsStmt = prepare('SELECT * FROM ticket_messages WHERE ticket_id = ? ORDER BY created_at, id');
 const msgsAfterStmt = prepare(
   'SELECT * FROM ticket_messages WHERE ticket_id = ? AND id > ? ORDER BY created_at, id'
@@ -201,6 +217,36 @@ export async function addTicketMessage(ticketId, m) {
   if (m.authorKind === 'staff') await touchStaffStmt.run(now, now, ticketId);
   else await touchStmt.run(now, ticketId);
   return { id: Number(info.lastInsertRowid) };
+}
+
+/**
+ * A staff reply, written only if no other staff reply has been added after message `seenUpTo` (the last message the
+ * writer saw). For two staff who answer together: the second gets null and is shown what came in, instead of sending
+ * a reply that ignores the first. Sets last_at and last_staff_at like addTicketMessage.
+ * @param {number} ticketId
+ * @param {{ authorId: string, content?: string, attachments?: string[], delivered?: boolean }} m
+ * @param {number} seenUpTo  a message id (0 when the writer has seen none)
+ * @returns {Promise<{ id: number } | null>} null when a newer staff reply exists
+ */
+export async function addStaffMessageUnlessNewer(ticketId, m, seenUpTo) {
+  const now = Date.now();
+  const info = await addStaffUnlessNewerStmt.run({
+    ticketId,
+    authorId: m.authorId,
+    content: m.content ?? '',
+    attachments: JSON.stringify(m.attachments ?? []),
+    delivered: m.delivered === false ? 0 : 1,
+    now,
+    seenUpTo: afterCursor(seenUpTo),
+  });
+  if (!info.changes) return null;
+  await touchStaffStmt.run(now, now, ticketId);
+  return { id: Number(info.lastInsertRowid) };
+}
+
+/** Has this staff member already "joined" the conversation (a system message from them says so)? */
+export async function hasStaffJoined(ticketId, staffId) {
+  return Boolean(await joinedStmt.get(ticketId, String(staffId)));
 }
 
 export async function closeTicket(ticketId, staffUserId) {

@@ -6,6 +6,8 @@ import { guildKey, guildByKey, platformOfClient, platformOfGuild } from '../../p
 import { config } from '../../config.js';
 import { Events, StringSelectMenuBuilder, ActionRowBuilder } from 'discord.js';
 import { lookupTicketGuilds, canOpenTicketIn, forgetNotMember, ingestUserDM } from '../../modules/tickets.js';
+import { supportLink } from '../../modules/ticketsWeb.js';
+import { escapeMarkdown } from 'discord.js';
 import { registerComponent } from '../lib/components.js';
 import { handleQuestionnaireMessage, looksLikeQuestionnairePrompt } from '../lib/dmQuestionnaire.js';
 import { lateAnswerWindowMs } from '../../modules/applications.js';
@@ -61,6 +63,30 @@ async function lateQuestionnaireAnswer(message) {
   return true;
 }
 
+/**
+ * A DM for servers that have switched DM tickets off and web tickets on: nothing is opened, and the member is told
+ * where to write instead (the link of each server, at most five).
+ * @returns {Promise<boolean>} whether a reply went out
+ */
+async function replyWithWebLinks(message, guilds) {
+  const lines = [];
+  for (const guild of guilds.slice(0, 5)) {
+    const link = await supportLink(guildKey(guild)).catch(() => null);
+    if (link) lines.push(`**${escapeMarkdown(guild.name)}**: ${link}`);
+  }
+  if (!lines.length) return false;
+  await message
+    .reply({
+      content: [
+        `${lines.length === 1 ? 'That server takes' : 'Those servers take'} support requests on a web page, not by DM. Write to the staff here:`,
+        ...lines,
+      ].join('\n'),
+      allowedMentions: { parse: [] },
+    })
+    .catch(() => {});
+  return true;
+}
+
 async function handleDM(message) {
   const payload = {
     content: message.content ?? '',
@@ -69,7 +95,7 @@ async function handleDM(message) {
   if (!payload.content && payload.attachments.length === 0) return;
 
   // Only the servers on the platform this DM arrived on: a user id means nothing on the other one.
-  const { guilds, openGuilds, openComplete, openRemembered, rememberedGuilds, incomplete } =
+  const { guilds, webGuilds, openGuilds, openComplete, openRemembered, rememberedGuilds, incomplete } =
     await lookupTicketGuilds(message.author, message.client);
 
   // The open tickets come from the database, so they are certain. A follow-up goes to the one
@@ -89,6 +115,8 @@ async function handleDM(message) {
     return;
   }
   if (guilds.length === 0) {
+    // DM tickets are off in the servers this member shares with Sylo, but web tickets are on in some.
+    if (webGuilds.length && (await replyWithWebLinks(message, webGuilds))) return;
     await message
       .reply("I'm not set up to take messages for any server you're in right now.")
       .catch(() => {});

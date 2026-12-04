@@ -1,0 +1,736 @@
+// Web tickets: a member opens a conversation with the staff on a page of the dashboard instead of in a DM. A web
+// ticket is a row of the same `tickets` table as a DM ticket (source = 'web'), so staff work from one inbox; this
+// file holds what is different about it. The routes (web/routes/v2Support.js for the member, the tickets router of
+// v2Staff.js for staff) call these functions and add nothing of their own to the rules.
+//
+// The rules that hold for every function that writes:
+//   - A member's write starts from that member's own ticket (getMemberTicket is read again here, so a ticket that
+//     is not theirs, in this server, and a web ticket is "gone" whoever passes it in).
+//   - The rate limits are checked before anything is written or locked (a flood cannot queue up on the database),
+//     and the open-ticket limit is the one inside createWebTicket, not a separate count.
+//   - An image is checked and re-encoded before it gets here (lib/ticketImages.js). Here it is written to disk first,
+//     then the message, then the row that ties them together, and the file is deleted again when a later step fails.
+//   - A staff note is a different table and is never sent to the member's stream or shown to the member.
+//   - After a change, the live hub is told (web/lib/ticketHub.js: ids, never content) and the staff devices and
+//     the notification channel hear about a member's message; those run in the background and never fail a write.
+//
+// Every function that can be refused answers { ok: false, reason, status, error } (status is the HTTP status a route
+// answers with, error a sentence for the person); a collision answers { ok: false, conflict: true, ... } too.
+import { randomBytes } from 'node:crypto';
+import { EmbedBuilder, escapeMarkdown } from 'discord.js';
+import { config } from '../config.js';
+import { log } from '../lib/log.js';
+import { notifyTicketActivity } from '../lib/push.js';
+import { sweepMap } from '../lib/sweepMap.js';
+import { putFile, deleteFiles } from '../lib/ticketFiles.js';
+import { clientOfGuild, guildByKey, guildKey } from '../platform/platformOf.js';
+import { getGuildModule } from '../db/modules.js';
+import {
+  addStaffMessageUnlessNewer,
+  addTicketMessage,
+  closeTicket,
+  createWebTicket,
+  getMemberTicket,
+  getTicket,
+  hasStaffJoined,
+  reopenTicket,
+  setAssignee,
+  setCategory,
+  setWaitingOn,
+  ticketMessages,
+} from '../db/tickets.js';
+import { addFileRow, addNote, afterCursor, tokenFor } from '../db/ticketWeb.js';
+import { hasMemberStream, publishMember, publishStaff } from '../web/lib/ticketHub.js';
+import {
+  CHAT_LIMITS,
+  WEB_LIMITS,
+  categoryLabelOf,
+  cleanEmoji,
+  normaliseWebConfig,
+  systemMessageText,
+} from './lib/ticketsWebConfig.js';
+import { closeTicketWithNotice, notifyStaff } from './tickets.js';
+
+/** What this file calls out to, replaceable by a test (the push relay and the image row). */
+export const _hooks = { notifyActivity: notifyTicketActivity, addFileRow };
+
+export { CHAT_LIMITS, WEB_LIMITS, categoryLabelOf, cleanEmoji, normaliseWebConfig, systemMessageText };
+
+// --- answers --------------------------------------------------------------------------------------------------
+
+const REFUSALS = {
+  disabled: [404, 'Web tickets are not available here.'],
+  category: [400, 'Choose a category.'],
+  empty: [400, 'Write a message first.'],
+  too_long: [400, `A message can be at most ${CHAT_LIMITS.messageMaxLength} characters.`],
+  note_too_long: [400, `A note can be at most ${CHAT_LIMITS.noteMaxLength} characters.`],
+  closed: [409, 'This conversation is solved. Start a new conversation to write again.'],
+  limit: [
+    409,
+    'You have too many open conversations here. Write in one of them, or wait until staff solve one.',
+  ],
+  rate: [429, 'You are sending too fast. Wait a moment and try again.'],
+  gone: [404, 'Not found.'],
+  storage: [503, 'The image could not be saved right now. Try again later.'],
+  not_web: [409, 'This is a message in a DM ticket, which works differently.'],
+  conflict: [409, 'Someone from staff replied while you were writing.'],
+  assignee: [409, 'Someone else changed who has this ticket first.'],
+  not_staff: [400, 'That person is not on the ticket staff of this server.'],
+  bad_status: [400, 'Choose open, waiting or solved.'],
+  dm_closed: [
+    409,
+    'A closed DM ticket cannot be opened again. The member opens a new one by writing to the bot.',
+  ],
+};
+
+/** A refusal: the reason, the HTTP status a route answers with and a sentence for the person. */
+function refuse(reason, extra = {}) {
+  const [status, error] = REFUSALS[reason];
+  return { ok: false, reason, status, error, ...extra };
+}
+
+// --- text ------------------------------------------------------------------------------------------------------
+
+/** The text of a message as stored: no NUL bytes (Postgres refuses them), line ends as \n, trimmed. */
+const cleanText = (value) =>
+  String(value ?? '')
+    .replaceAll('\u0000', '')
+    .replace(/\r\n?/g, '\n')
+    .trim();
+const lengthOf = (s) => [...s].length;
+
+/** The name of a member for staff (the notification channel, the push body): their tag, else their name. */
+const memberTag = (member) =>
+  member?.user?.tag ?? member?.user?.username ?? member?.displayName ?? String(member?.id ?? '');
+
+/** A staff member's own name and avatar: for the member's "joined" and "is typing" lines, when names are on. */
+async function profileOf(guild, id) {
+  const cached = guild?.members?.cache?.get?.(id);
+  const member = cached ?? (await guild?.members?.fetch?.(id).catch(() => null)) ?? null;
+  return {
+    name: member?.displayName ?? member?.user?.globalName ?? member?.user?.username ?? 'Staff',
+    avatar: member?.displayAvatarURL?.({ size: 64, extension: 'png', forceStatic: true }) ?? null,
+  };
+}
+
+/**
+ * How the member sees the staff who wrote in their ticket: a Map from staff id to { name, avatar }. With names off
+ * every id maps to { name: 'Staff', avatar: null } (the id is never shown to the member then). A person who left the
+ * server is "Staff". Pass every staff id of the conversation; at most 25 are looked up.
+ * @param {object} guild
+ * @param {Iterable<string>} ids
+ * @param {boolean} showNames  the server's "Show staff names" setting
+ * @returns {Promise<Map<string, { name: string, avatar: string | null }>>}
+ */
+export async function staffDisplay(guild, ids, showNames) {
+  const unique = [...new Set([...ids].map(String))].slice(0, 25);
+  const out = new Map();
+  if (!showNames) {
+    for (const id of unique) out.set(id, { name: 'Staff', avatar: null });
+    return out;
+  }
+  const profiles = await Promise.all(unique.map((id) => profileOf(guild, id).catch(() => null)));
+  unique.forEach((id, i) => out.set(id, profiles[i] ?? { name: 'Staff', avatar: null }));
+  return out;
+}
+
+// --- limits ----------------------------------------------------------------------------------------------------
+
+/** key -> the times (ms) of the uses that still count. */
+const windows = new Map();
+const LONGEST_WINDOW_MS = 60 * 60_000;
+sweepMap(windows, (list, now) => list.length === 0 || now - list[list.length - 1] > LONGEST_WINDOW_MS);
+
+/** Count one use of `key` if fewer than `limit` happened in the last `windowMs`. Nothing awaits between check and count. */
+function take(key, limit, windowMs) {
+  const now = Date.now();
+  const list = (windows.get(key) ?? []).filter((t) => now - t < windowMs);
+  if (list.length >= limit) {
+    windows.set(key, list);
+    return { ok: false, retryAfterSec: Math.max(1, Math.ceil((windowMs - (now - list[0])) / 1000)) };
+  }
+  list.push(now);
+  windows.set(key, list);
+  return { ok: true };
+}
+
+const peek = (key, limit, windowMs) => {
+  const now = Date.now();
+  return (windows.get(key) ?? []).filter((t) => now - t < windowMs).length < limit;
+};
+
+const IMAGE_WINDOW_MS = 10 * 60_000;
+const imageKey = (key, userId) => `image:${key}:${userId}`;
+
+/** Test hook: forget every counted use. */
+export function _resetLimits() {
+  windows.clear();
+  dmSent.clear();
+  typingAt.clear();
+}
+
+/**
+ * May this member send another image now (10 per ten minutes per server)? Does not count one. A route asks this before
+ * it decodes an upload, so a member at the limit cannot make the server do the decoding work.
+ */
+export function memberMayUploadImage(key, userId) {
+  return peek(imageKey(key, userId), CHAT_LIMITS.memberImagesPerTenMinutes, IMAGE_WINDOW_MS);
+}
+
+// --- settings --------------------------------------------------------------------------------------------------
+
+/**
+ * The settings of web tickets in a server, read when needed (a change in the dashboard takes effect at once).
+ * `on` is true only when the tickets module is on and web tickets are on in it.
+ */
+export async function webSettings(key) {
+  const { enabled, config: cfg } = await getGuildModule(key, 'tickets');
+  const web = normaliseWebConfig(cfg.web);
+  return { on: enabled && web.enabled, moduleOn: enabled, dmEnabled: cfg.dmEnabled !== false, web, cfg };
+}
+
+// --- background work -------------------------------------------------------------------------------------------
+
+/** Notifications that are running now; a request never waits for them (tests do, through flushBackground). */
+const background = new Set();
+function inBackground(work) {
+  const p = Promise.resolve()
+    .then(work)
+    .catch((err) => log.warn('tickets', 'a ticket notification failed:', err?.message ?? err))
+    .finally(() => background.delete(p));
+  background.add(p);
+}
+/** For tests: wait until the notifications started so far have finished. */
+export async function flushBackground() {
+  while (background.size) await Promise.all([...background]);
+}
+
+const ticketUrl = (key, id) =>
+  config.dashboardUrl ? `${config.dashboardUrl}/v2/guilds/${key}/tickets/${id}` : '';
+
+// --- images ----------------------------------------------------------------------------------------------------
+
+/**
+ * Write an image to disk before the message is added, run `work(fileId)`, and delete the file again when `work`
+ * does not end ok (or throws). `work` ties the file to its message with addFileRow.
+ * @param {string} key  the server key
+ * @param {{ buf: Buffer, ext: 'webp' | 'gif' } | undefined} image
+ * @param {(fileId: string | null) => Promise<{ ok: boolean }>} work
+ */
+async function withImage(key, image, work) {
+  if (!image) return work(null);
+  const fileId = randomBytes(16).toString('hex');
+  try {
+    await putFile(key, fileId, image.buf, image.ext);
+  } catch (err) {
+    log.error('tickets', 'a ticket image could not be written:', err?.message ?? err);
+    return refuse('storage');
+  }
+  try {
+    const result = await work(fileId);
+    if (!result.ok) await deleteFiles(key, [fileId]).catch(() => {});
+    return result;
+  } catch (err) {
+    await deleteFiles(key, [fileId]).catch(() => {});
+    throw err;
+  }
+}
+
+/** The row that ties a written file to its message; null (and the caller deletes the file) when the ticket is gone. */
+const tieImage = (key, ticket, fileId, messageId, uploaderId, uploaderKind, image) =>
+  _hooks.addFileRow({
+    id: fileId,
+    ticketId: ticket.id,
+    messageId,
+    guildId: key,
+    uploaderId,
+    uploaderKind,
+    mime: image.mime,
+    bytes: image.buf.length,
+    width: image.width,
+    height: image.height,
+  });
+
+// --- the member's side -----------------------------------------------------------------------------------------
+
+/** What staff devices and the notification channel are told about a member's message. */
+function tellStaff({ guild, key, ticket, member, text, hasImage, isNew }) {
+  const shown = text || (hasImage ? 'Sent an image' : '');
+  // Staff devices with the Sylo app: the same rules and the same relay as for a DM ticket.
+  _hooks.notifyActivity({ guild, ticketId: ticket.id, member: memberTag(member), content: shown, isNew });
+  inBackground(async () => {
+    const { cfg } = await webSettings(key);
+    const url = ticketUrl(key, ticket.id);
+    const link = url ? `\n<${url}>` : '';
+    if (isNew) {
+      const embed =
+        cfg.showMessageInAlert && text
+          ? new EmbedBuilder()
+              .setColor(0x4aa3df)
+              .setDescription(text.length > 1000 ? `${text.slice(0, 1000)}…` : text)
+          : null;
+      await notifyStaff(
+        guild,
+        `🎫 New web ticket #${ticket.id} (${ticket.category_label || 'No category'}) from **${memberTag(member)}** (\`${member.id}\`)${link}`,
+        embed
+      );
+    } else {
+      await notifyStaff(
+        guild,
+        `💬 New reply on web ticket #${ticket.id} from **${memberTag(member)}**${link}`
+      );
+    }
+  });
+}
+
+/** Tell the live streams that a member's message arrived. */
+function publishMemberMessage(key, ticket, messageId, change) {
+  publishStaff(key, 'message', { ticketId: ticket.id, id: messageId });
+  publishStaff(key, 'ticket', { ticketId: ticket.id, change });
+  publishMember(key, ticket.user_id, 'message', { ticketId: ticket.id, id: messageId });
+  publishMember(key, ticket.user_id, 'ticket', { ticketId: ticket.id, status: 'open', waitingOn: 'staff' });
+}
+
+/**
+ * Check the text of a message from a member or staff: the cleaned text, or the refusal.
+ * @returns {{ text: string } | { refusal: object }}
+ */
+function checkMessage(content, hasImage) {
+  const text = cleanText(content);
+  if (lengthOf(text) > CHAT_LIMITS.messageMaxLength) return { refusal: refuse('too_long') };
+  if (!text && !hasImage) return { refusal: refuse('empty') };
+  return { text };
+}
+
+/**
+ * A member opens a conversation: a new web ticket in a category, with its first message (and perhaps an image).
+ * @param {{ guild: object, member: object, categoryId: string, content: string, image?: object }} o
+ *   `member` is the server member (id, and a name or tag); `image` is what ticketImages.js returned.
+ * @returns {Promise<{ ok: true, ticket: object, message: { id: number }, fileId: string | null } | object>}
+ */
+export async function startWebTicket({ guild, member, categoryId, content, image }) {
+  const key = guildKey(guild);
+  const settings = await webSettings(key);
+  if (!settings.on) return refuse('disabled');
+  const category = settings.web.categories.find((c) => c.id === String(categoryId ?? ''));
+  if (!category) return refuse('category');
+  const checked = checkMessage(content, Boolean(image));
+  if (checked.refusal) return checked.refusal;
+
+  // The limits come first: nothing is written, and nothing waits on the database lock, for a member who is past them.
+  const who = `${key}:${member.id}`;
+  const newTicket = take(`new:${who}`, CHAT_LIMITS.memberNewTicketsPerHour, 60 * 60_000);
+  if (!newTicket.ok) return refuse('rate', { retryAfterSec: newTicket.retryAfterSec });
+  const sent = take(`msg:${who}`, CHAT_LIMITS.memberMessagesPerMinute, 60_000);
+  if (!sent.ok) return refuse('rate', { retryAfterSec: sent.retryAfterSec });
+  if (image) {
+    const imageSlot = take(imageKey(key, member.id), CHAT_LIMITS.memberImagesPerTenMinutes, IMAGE_WINDOW_MS);
+    if (!imageSlot.ok) return refuse('rate', { retryAfterSec: imageSlot.retryAfterSec });
+  }
+
+  const result = await withImage(key, image, async (fileId) => {
+    const ticket = await createWebTicket(key, member.id, {
+      categoryId: category.id,
+      categoryLabel: categoryLabelOf(category),
+      maxOpen: settings.web.maxOpenPerMember,
+    });
+    if (!ticket) return refuse('limit', { max: settings.web.maxOpenPerMember });
+    const message = await addTicketMessage(ticket.id, {
+      authorId: member.id,
+      authorKind: 'user',
+      content: checked.text,
+    });
+    if (fileId && !(await tieImage(key, ticket, fileId, message.id, member.id, 'user', image))) {
+      return refuse('gone');
+    }
+    return { ok: true, ticket, message, fileId };
+  });
+  if (!result.ok) return result;
+
+  publishMemberMessage(key, result.ticket, result.message.id, 'created');
+  tellStaff({
+    guild,
+    key,
+    ticket: result.ticket,
+    member,
+    text: checked.text,
+    hasImage: Boolean(image),
+    isNew: true,
+  });
+  return result;
+}
+
+/**
+ * A member writes in one of their conversations (text, an image, or both).
+ * @param {{ ticket: object, member: object, content: string, image?: object }} o
+ *   `ticket` is what getMemberTicket returned for this member; it is read again here against the member and the
+ *   server before anything is written.
+ */
+export async function addMemberMessage({ ticket, member, content, image }) {
+  const key = ticket?.guild_id;
+  const own = key && member?.id ? await getMemberTicket(key, member.id, ticket.id) : undefined;
+  if (!own) return refuse('gone');
+  const settings = await webSettings(key);
+  if (!settings.on) return refuse('disabled');
+  if (own.status !== 'open') return refuse('closed');
+  const checked = checkMessage(content, Boolean(image));
+  if (checked.refusal) return checked.refusal;
+
+  const sent = take(`msg:${key}:${member.id}`, CHAT_LIMITS.memberMessagesPerMinute, 60_000);
+  if (!sent.ok) return refuse('rate', { retryAfterSec: sent.retryAfterSec });
+  if (image) {
+    const slot = take(imageKey(key, member.id), CHAT_LIMITS.memberImagesPerTenMinutes, IMAGE_WINDOW_MS);
+    if (!slot.ok) return refuse('rate', { retryAfterSec: slot.retryAfterSec });
+  }
+
+  const result = await withImage(key, image, async (fileId) => {
+    const message = await addTicketMessage(own.id, {
+      authorId: member.id,
+      authorKind: 'user',
+      content: checked.text,
+    });
+    if (fileId && !(await tieImage(key, own, fileId, message.id, member.id, 'user', image))) {
+      return refuse('gone');
+    }
+    // The member's message puts the ball with staff again.
+    await setWaitingOn(own.id, 'staff');
+    return { ok: true, ticket: { ...own, waiting_on: 'staff' }, message, fileId };
+  });
+  if (!result.ok) return result;
+
+  publishMemberMessage(key, own, result.message.id, 'message');
+  tellStaff({
+    guild: guildByKey(key),
+    key,
+    ticket: own,
+    member,
+    text: checked.text,
+    hasImage: Boolean(image),
+    isNew: false,
+  });
+  return result;
+}
+
+/** At most one "is typing" signal per person and ticket per 3 seconds. */
+const typingAt = new Map();
+sweepMap(typingAt, (t, now) => now - t > 60_000);
+const mayTypeNow = (id) => {
+  const now = Date.now();
+  if (now - (typingAt.get(id) ?? 0) < CHAT_LIMITS.typingEveryMs) return false;
+  typingAt.set(id, now);
+  return true;
+};
+
+/**
+ * The member is typing in a conversation: staff who have the ticket open see "<name> is typing". Only the member's
+ * own web ticket counts, and the signal is limited to one per 3 seconds.
+ * @returns {Promise<{ ok: boolean, sent?: boolean, reason?: string, status?: number }>}
+ */
+export async function memberTyping({ ticket, member }) {
+  const key = ticket?.guild_id;
+  const own = key && member?.id ? await getMemberTicket(key, member.id, ticket.id) : undefined;
+  if (!own) return refuse('gone');
+  if (own.status !== 'open') return { ok: true, sent: false };
+  if (!mayTypeNow(`m:${key}:${own.id}:${member.id}`)) return { ok: true, sent: false };
+  publishStaff(key, 'typing', { ticketId: own.id, side: 'member', name: memberTag(member) });
+  return { ok: true, sent: true };
+}
+
+// --- the staff side --------------------------------------------------------------------------------------------
+
+/** The ticket read again, and only if it is in this server. */
+async function freshTicket(ticket) {
+  if (!ticket?.id || !ticket.guild_id) return undefined;
+  const row = await getTicket(ticket.id);
+  return row && row.guild_id === ticket.guild_id ? row : undefined;
+}
+
+/** Add the "joined" line the first time a staff member takes part in a web ticket. Returns the message, or null. */
+async function announceJoin(ticket, staffId) {
+  if (ticket.source !== 'web' || (await hasStaffJoined(ticket.id, staffId))) return null;
+  const message = await addTicketMessage(ticket.id, {
+    authorId: staffId,
+    authorKind: 'system',
+    content: 'joined',
+  });
+  publishStaff(ticket.guild_id, 'message', { ticketId: ticket.id, id: message.id });
+  publishMember(ticket.guild_id, ticket.user_id, 'message', { ticketId: ticket.id, id: message.id });
+  return message;
+}
+
+/** The state of a web ticket as the member's streams hear it. */
+const publishState = (ticket) => {
+  if (ticket.source !== 'web') return;
+  publishMember(ticket.guild_id, ticket.user_id, 'ticket', {
+    ticketId: ticket.id,
+    status: ticket.status,
+    waitingOn: ticket.waiting_on,
+  });
+};
+
+/**
+ * Staff reply in a web ticket. The reply is visible to the member on their page; no DM carries its text (the member
+ * only gets a short DM with a link, see notifyMemberOfReply).
+ *
+ * `seenUpTo` is the id of the last message the writer saw. When another staff reply came in after it, nothing is
+ * written and the answer is `{ ok: false, conflict: true, status: 409, messages }` with what came in, unless `force`
+ * is set. Without `seenUpTo` there is no check (a client that does not track messages, like the Sylo app).
+ * @param {{ ticket: object, staffId: string, content: string, image?: object, seenUpTo?: number | string, force?: boolean }} o
+ */
+export async function addStaffWebReply({ ticket, staffId, content, image, seenUpTo, force = false }) {
+  const row = await freshTicket(ticket);
+  if (!row) return refuse('gone');
+  if (row.source !== 'web') return refuse('not_web');
+  if (row.status !== 'open') return refuse('closed');
+  const key = row.guild_id;
+  const checked = checkMessage(content, Boolean(image));
+  if (checked.refusal) return checked.refusal;
+  const checkSeen = !force && seenUpTo != null;
+  // Whatever was sent is read as a message id; anything that is not one is "has seen nothing" (the safe side).
+  const seen = afterCursor(seenUpTo);
+
+  const conflict = (messages) => refuse('conflict', { conflict: true, messages });
+  if (checkSeen) {
+    const newer = await ticketMessages(row.id, seen);
+    if (newer.some((m) => m.author_kind === 'staff')) return conflict(newer);
+  }
+
+  const result = await withImage(key, image, async (fileId) => {
+    await announceJoin(row, staffId);
+    const m = { authorId: staffId, content: checked.text };
+    const message = checkSeen
+      ? await addStaffMessageUnlessNewer(row.id, m, seen)
+      : await addTicketMessage(row.id, { ...m, authorKind: 'staff' });
+    if (!message) return conflict(await ticketMessages(row.id, seen));
+    if (fileId && !(await tieImage(key, row, fileId, message.id, staffId, 'staff', image)))
+      return refuse('gone');
+    await setWaitingOn(row.id, 'member');
+    return { ok: true, ticket: { ...row, waiting_on: 'member' }, message, fileId };
+  });
+  if (!result.ok) return result;
+
+  publishStaff(key, 'message', { ticketId: row.id, id: result.message.id });
+  publishStaff(key, 'ticket', { ticketId: row.id, change: 'message' });
+  publishMember(key, row.user_id, 'message', { ticketId: row.id, id: result.message.id });
+  publishState(result.ticket);
+  inBackground(() => notifyMemberOfReply(result.ticket, 'reply'));
+  return result;
+}
+
+/**
+ * Staff write an internal note. Notes are for staff only: a note is stored in its own table and goes to the
+ * staff stream (Inbox and higher), never to the member's.
+ * @param {{ ticket: object, staffId: string, content: string }} o
+ */
+export async function addStaffNote({ ticket, staffId, content }) {
+  const row = await freshTicket(ticket);
+  if (!row) return refuse('gone');
+  const text = cleanText(content);
+  if (!text) return refuse('empty');
+  if (lengthOf(text) > CHAT_LIMITS.noteMaxLength) return refuse('note_too_long');
+  const limited = take(`note:${row.guild_id}:${staffId}`, 30, 60_000);
+  if (!limited.ok) return refuse('rate', { retryAfterSec: limited.retryAfterSec });
+  const note = await addNote(row.id, row.guild_id, String(staffId), text);
+  if (!note) return refuse('gone');
+  publishStaff(row.guild_id, 'note', { ticketId: row.id, id: note.id });
+  return { ok: true, note };
+}
+
+/**
+ * Staff are typing in a web ticket: the member sees "<name> is typing" (a name, or "Staff" with names off) and other
+ * staff with the ticket open see who is writing. At most one signal per person and ticket per 3 seconds.
+ * @returns {Promise<{ ok: boolean, sent?: boolean, reason?: string, status?: number }>}
+ */
+export async function staffTyping({ guild, ticket, staffId }) {
+  const row = await freshTicket(ticket);
+  if (!row) return refuse('gone');
+  const key = row.guild_id;
+  if (!mayTypeNow(`s:${key}:${row.id}:${staffId}`)) return { ok: true, sent: false };
+  const { web } = await webSettings(key);
+  const profile = await profileOf(guild, staffId);
+  if (row.source === 'web' && row.status === 'open') {
+    publishMember(key, row.user_id, 'typing', {
+      ticketId: row.id,
+      name: web.showStaffNames ? profile.name : 'Staff',
+    });
+  }
+  publishStaff(key, 'typing', { ticketId: row.id, side: 'staff', name: profile.name });
+  return { ok: true, sent: true };
+}
+
+/**
+ * Give a ticket to someone, or to nobody (`assigneeId` null). It is a compare-and-set: `expected` is who the writer
+ * believes has it now (null: nobody), and when somebody else changed it first the answer is 409 with the current
+ * assignee and nothing changes. You may assign yourself, or a member who has one of the tickets staff roles.
+ * @param {{ guild: object, ticket: object, actorId: string, assigneeId: string | null, expected: string | null }} o
+ */
+export async function assignTicket({ guild, ticket, actorId, assigneeId, expected }) {
+  const row = await freshTicket(ticket);
+  if (!row || row.guild_id !== guildKey(guild)) return refuse('gone');
+  const next = assigneeId == null || assigneeId === '' ? null : String(assigneeId);
+  if (next !== null) {
+    if (!/^\d{1,25}$/.test(next)) return refuse('not_staff');
+    if (next !== String(actorId) && !(await hasStaffRole(guild, next))) return refuse('not_staff');
+  }
+  const done = await setAssignee(row.id, next, expected == null || expected === '' ? null : String(expected));
+  if (!done) return refuse('assignee', { current: (await getTicket(row.id))?.assignee_id ?? null });
+  if (next !== null) await announceJoin(row, next);
+  publishStaff(row.guild_id, 'ticket', { ticketId: row.id, change: 'assigned' });
+  return { ok: true, ticket: await getTicket(row.id) };
+}
+
+/** Does this member hold one of the tickets module's staff roles? */
+async function hasStaffRole(guild, userId) {
+  const { cfg } = await webSettings(guildKey(guild));
+  const roles = Array.isArray(cfg.staffRoles) ? cfg.staffRoles : [];
+  if (!roles.length) return false;
+  const member =
+    guild.members?.cache?.get?.(userId) ?? (await guild.members?.fetch?.(userId).catch(() => null));
+  return Boolean(member && roles.some((r) => member.roles?.cache?.has?.(r)));
+}
+
+/**
+ * Set the status of a ticket by hand: `open` (waiting on staff; a solved web ticket is opened again), `waiting`
+ * (waiting on the member) or `solved` (the existing close path, with an optional closing message).
+ * @param {{ ticket: object, staffId: string, status: 'open' | 'waiting' | 'solved', content?: string }} o
+ */
+export async function setTicketStatus({ ticket, staffId, status, content }) {
+  const row = await freshTicket(ticket);
+  if (!row) return refuse('gone');
+  if (!['open', 'waiting', 'solved'].includes(status)) return refuse('bad_status');
+  const key = row.guild_id;
+  if (status === 'solved') {
+    if (row.status === 'open') await closeTicketWithNotice(row, staffId, content);
+    return { ok: true, ticket: await getTicket(row.id) };
+  }
+  if (row.status === 'closed') {
+    if (status === 'waiting') return refuse('closed');
+    if (row.source !== 'web') return refuse('dm_closed');
+    if (!(await reopenTicket(row.id))) return refuse('gone');
+    const message = await addTicketMessage(row.id, {
+      authorId: staffId,
+      authorKind: 'system',
+      content: 'reopened',
+    });
+    publishStaff(key, 'message', { ticketId: row.id, id: message.id });
+    publishMember(key, row.user_id, 'message', { ticketId: row.id, id: message.id });
+  } else {
+    await setWaitingOn(row.id, status === 'waiting' ? 'member' : 'staff');
+  }
+  const fresh = await getTicket(row.id);
+  publishStaff(key, 'ticket', { ticketId: row.id, change: 'status' });
+  publishState(fresh);
+  return { ok: true, ticket: fresh };
+}
+
+/**
+ * Move a web ticket to another category (the last write wins).
+ * @param {{ ticket: object, categoryId: string }} o
+ */
+export async function setTicketCategory({ ticket, categoryId }) {
+  const row = await freshTicket(ticket);
+  if (!row) return refuse('gone');
+  if (row.source !== 'web') return refuse('not_web');
+  const { web } = await webSettings(row.guild_id);
+  const category = web.categories.find((c) => c.id === String(categoryId ?? ''));
+  if (!category) return refuse('category');
+  if (!(await setCategory(row.id, { categoryId: category.id, categoryLabel: categoryLabelOf(category) }))) {
+    return refuse('gone');
+  }
+  publishStaff(row.guild_id, 'ticket', { ticketId: row.id, change: 'category' });
+  return { ok: true, ticket: await getTicket(row.id) };
+}
+
+/**
+ * Close a web ticket ("Solved"): the optional closing message is a staff message the member sees on their page, a
+ * system line says it was closed, and the member's streams hear the new status. No transcript is sent: the member has
+ * the conversation on the page. Called through closeTicketWithNotice, the one close path.
+ */
+export async function closeWebTicket(ticket, staffId, closingMessage) {
+  const key = ticket.guild_id;
+  const text = cleanText(closingMessage).slice(0, CHAT_LIMITS.messageMaxLength);
+  if (text) {
+    await announceJoin(ticket, staffId);
+    const message = await addTicketMessage(ticket.id, {
+      authorId: staffId,
+      authorKind: 'staff',
+      content: text,
+      delivered: true,
+    });
+    publishStaff(key, 'message', { ticketId: ticket.id, id: message.id });
+    publishMember(key, ticket.user_id, 'message', { ticketId: ticket.id, id: message.id });
+  }
+  await closeTicket(ticket.id, staffId);
+  await announceClosed(ticket, staffId);
+  const fresh = (await getTicket(ticket.id)) ?? ticket;
+  publishStaff(key, 'ticket', { ticketId: ticket.id, change: 'status' });
+  publishState(fresh);
+  inBackground(() => notifyMemberOfReply(fresh, 'solved'));
+}
+
+// The closing system line, after the ticket is closed (the order the DM path uses).
+async function announceClosed(ticket, staffId) {
+  const message = await addTicketMessage(ticket.id, {
+    authorId: staffId,
+    authorKind: 'system',
+    content: 'Ticket closed by staff.',
+  });
+  publishStaff(ticket.guild_id, 'message', { ticketId: ticket.id, id: message.id });
+  publishMember(ticket.guild_id, ticket.user_id, 'message', { ticketId: ticket.id, id: message.id });
+}
+
+// --- telling the member -----------------------------------------------------------------------------------------
+
+/** ticket id -> when the member was last sent a DM about it. */
+const dmSent = new Map();
+const DM_EVERY_MS = 15 * 60_000;
+sweepMap(dmSent, (t, now) => now - t > DM_EVERY_MS);
+
+/**
+ * DM the member that staff replied (`kind` 'reply') or solved the ticket ('solved'), when the server has "DM the member
+ * when staff reply" on. The DM has no message text, only a link. It is not sent while the member has their page open
+ * (a stream is connected), at most one per ticket every 15 minutes, and a failure is ignored (the page shows "New
+ * reply" anyway).
+ * @param {object} ticket
+ * @param {'reply' | 'solved'} kind
+ * @returns {Promise<boolean>} whether a DM was sent
+ */
+export async function notifyMemberOfReply(ticket, kind) {
+  if (ticket?.source !== 'web') return false;
+  const key = ticket.guild_id;
+  const { on, web } = await webSettings(key);
+  if (!on || !web.dmOnReply || !config.dashboardUrl) return false;
+  if (hasMemberStream(key, ticket.user_id)) return false;
+  const guild = guildByKey(key);
+  if (!guild) return false;
+  const now = Date.now();
+  if (now - (dmSent.get(ticket.id) ?? 0) < DM_EVERY_MS) return false;
+  dmSent.set(ticket.id, now);
+  try {
+    const user = await clientOfGuild(guild)?.users?.fetch?.(ticket.user_id);
+    if (!user) return false;
+    const link = `${config.dashboardUrl}/support/${await tokenFor(key)}/t/${ticket.id}`;
+    const what =
+      kind === 'solved'
+        ? `marked your ticket #${ticket.id} as solved`
+        : `replied to your ticket #${ticket.id}`;
+    await user.send({
+      content: `**${escapeMarkdown(String(guild.name ?? 'The'))}** staff ${what}: ${link}`,
+      allowedMentions: { parse: [] },
+    });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * The address of a server's member page (`<dashboard>/support/<token>`), made on first use; null when the instance has
+ * no DASHBOARD_URL (web tickets cannot work without one).
+ * @param {string} key  the server key
+ * @returns {Promise<string | null>}
+ */
+export async function supportLink(key) {
+  if (!config.dashboardUrl) return null;
+  return `${config.dashboardUrl}/support/${await tokenFor(key)}`;
+}
