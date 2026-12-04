@@ -259,6 +259,30 @@ export function ticketCases(prefix, only) {
     assert.equal((await q('bogus')).length, 4, 'an unknown status is no filter');
   });
 
+  add('listInbox: "active" is open and waiting together, and never a solved ticket', async ({ tk }, G) => {
+    const open = await tk.createWebTicket(G, 'u1', { categoryId: 'c', categoryLabel: 'C' });
+    const waiting = await tk.createWebTicket(G, 'u2', { categoryId: 'c', categoryLabel: 'C' });
+    const solved = await tk.createWebTicket(G, 'u3', { categoryId: 'c', categoryLabel: 'C' });
+    const dm = await tk.createTicket(G, 'u4');
+    await tk.setWaitingOn(waiting.id, 'member');
+    await tk.closeTicket(solved.id, 'mod');
+    const active = await tk.listInbox(G, { status: 'active' }).then(ids);
+    assert.deepEqual(active.sort(), [open.id, waiting.id, dm.id].sort());
+  });
+
+  add('countEarlierTickets: the other tickets in this server, DM and web, any status', async ({ tk }, G) => {
+    const a = await tk.createWebTicket(G, 'u1', { categoryId: 'c', categoryLabel: 'C' });
+    const b = await tk.createWebTicket(G, 'u1', { categoryId: 'c', categoryLabel: 'C' });
+    const dm = await tk.createTicket(G, 'u1');
+    await tk.closeTicket(a.id, 'mod');
+    await tk.createWebTicket(G, 'u2', { categoryId: 'c', categoryLabel: 'C' });
+    await tk.createWebTicket(`${G}-other`, 'u1', { categoryId: 'c', categoryLabel: 'C' });
+    assert.equal(await tk.countEarlierTickets(G, 'u1', dm.id), 2);
+    assert.equal(await tk.countEarlierTickets(G, 'u1', b.id), 2);
+    assert.equal(await tk.countEarlierTickets(G, 'u2', 0), 1);
+    assert.equal(await tk.countEarlierTickets(G, 'nobody', 1), 0);
+  });
+
   add('listInbox: category filter, and the ticket, member and text searches', async ({ tk }, G) => {
     const a = await tk.createWebTicket(G, 'member-1', { categoryId: 'report', categoryLabel: 'Report' });
     const b = await tk.createWebTicket(G, 'member-2', { categoryId: 'help', categoryLabel: 'Help' });

@@ -186,9 +186,11 @@ async function expectLevel(client, level) {
 
 // The only per-server GETs that need more than view. A new one has to be added here on purpose.
 const GETS_ABOVE_VIEW = {
+  'GET /guilds/:guildId/tickets/saved-replies': 'inbox',
   'GET /guilds/:guildId/tickets/:ticketId': 'inbox',
   'GET /guilds/:guildId/tickets/:ticketId/messages': 'inbox',
   'GET /guilds/:guildId/tickets/:ticketId/transcript': 'inbox',
+  'GET /guilds/:guildId/tickets/:ticketId/files/:fileId': 'inbox',
   'GET /guilds/:guildId/applications/submissions/:id': 'inbox',
   'GET /guilds/:guildId/applications/export': 'inbox',
   'GET /guilds/:guildId/export': 'edit',

@@ -420,6 +420,9 @@ const memberMsgsStmt = prepare(`
 const openWebCountStmt = prepare(
   "SELECT COUNT(*) AS n FROM tickets WHERE guild_id = ? AND user_id = ? AND source = 'web' AND status = 'open'"
 );
+const earlierTicketsStmt = prepare(
+  'SELECT COUNT(*) AS n FROM tickets WHERE guild_id = ? AND user_id = ? AND id <> ?'
+);
 const countsStmt = prepare(`
   SELECT COUNT(*) AS n_all,
          SUM(CASE WHEN assignee_id = ? THEN 1 ELSE 0 END) AS n_mine,
@@ -520,8 +523,10 @@ export async function memberTicketMessages(guildId, userId, ticketId, afterId = 
 const clampLimit = (n) => Math.min(500, Math.max(1, Math.floor(Number(n)) || 100));
 
 // Where each status tab looks: Open = open and waiting on staff, Waiting = open and waiting on the member,
-// Solved = closed. Anything else is no filter.
+// Solved = closed. 'active' is both open states together (not a tab: the list of the older clients, which only know
+// "open" and "closed"). Anything else is no filter.
 const STATUS_SQL = {
+  active: "t.status = 'open'",
   open: "t.status = 'open' AND t.waiting_on = 'staff'",
   waiting: "t.status = 'open' AND t.waiting_on = 'member'",
   solved: "t.status = 'closed'",
@@ -553,7 +558,7 @@ function inboxStmt(text) {
  * @param {object} [o]
  * @param {'mine'|'unassigned'|'all'} [o.view]  'mine' needs `me`; default 'all'
  * @param {string} [o.me]  the viewer's platform user id
- * @param {'open'|'waiting'|'solved'} [o.status]  the status tabs (see STATUS_SQL); omitted: every status
+ * @param {'open'|'waiting'|'solved'|'active'} [o.status]  the status tabs (see STATUS_SQL); omitted: every status
  * @param {string} [o.category]  a category id (only web tickets have one)
  * @param {string} [o.q]  a ticket number (with or without #), a member id, and, with `searchContent`, text
  * @param {boolean} [o.searchContent]  also search message and note text. Default false, because the text is content:
@@ -606,6 +611,16 @@ export async function listInbox(
     `SELECT t.*, ${PREVIEW_SQL} FROM tickets t WHERE ${where.join(' AND ')} ORDER BY t.last_at DESC, t.id DESC LIMIT ?`
   ).all(...params);
   return rows.map((row) => withPreview(row, (t) => t.last_at > t.staff_seen_at));
+}
+
+/**
+ * How many other tickets (DM and web, any status) this member has in the server: the "2 earlier tickets" of the
+ * member card in the inbox. Staff side, by the member's id.
+ * @returns {Promise<number>}
+ */
+export async function countEarlierTickets(guildId, userId, exceptTicketId) {
+  const r = await earlierTicketsStmt.get(String(guildId), String(userId), Number(exceptTicketId) || 0);
+  return Number(r?.n) || 0;
 }
 
 /**

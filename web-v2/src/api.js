@@ -19,6 +19,10 @@ export class ApiError extends Error {
     this.deletes = body?.deletes;
     this.deleteCount = body?.deleteCount;
     this.token = body?.token;
+    // Two staff at once (src/web/routes/v2Staff.js): the messages that came in while a reply was written (409), and
+    // who has the ticket now when an assignment lost (409).
+    this.messages = body?.messages;
+    this.current = body?.current;
   }
 }
 
@@ -489,15 +493,63 @@ export const deleteCustomCommand = (guildId, id) =>
 
 // Staff pages: tickets, appeals, moderation (see src/web/routes/v2Staff.js).
 const g = (guildId) => `/api/v2/guilds/${gid(guildId)}`;
-export const getTickets = (guildId) => apiFetch(`${g(guildId)}/tickets`);
-export const getTicket = (guildId, id) => apiFetch(`${g(guildId)}/tickets/${id}`);
-export const pollTicket = (guildId, id, after) =>
-  apiFetch(`${g(guildId)}/tickets/${id}/messages?after=${after}`);
-export const replyToTicket = (guildId, id, content) =>
-  postJson(`${g(guildId)}/tickets/${id}/reply`, { content });
-export const closeTicket = (guildId, id, content) =>
-  postJson(`${g(guildId)}/tickets/${id}/close`, { content });
-export const ticketTranscriptUrl = (guildId, id) => `${g(guildId)}/tickets/${id}/transcript`;
+/** A ticket id for an API path: a whole number of at most 10 digits (it comes from a page address). */
+function tid(id) {
+  const n = String(id ?? '');
+  if (!/^\d{1,10}$/.test(n)) throw new ApiError('Ticket not found', { status: 404 });
+  return n;
+}
+const ticketsBase = (guildId) => `${g(guildId)}/tickets`;
+/** The text of a ticket post, and the one picture of it when there is one (multipart, as the server reads it). */
+function ticketBody({ file = null, ...fields }) {
+  if (!file) return { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(fields) };
+  const form = new FormData();
+  for (const [k, v] of Object.entries(fields)) if (v !== undefined && v !== null) form.append(k, String(v));
+  form.append('file', file, file.name || 'image');
+  return { body: form };
+}
+/** The inbox: DM and web tickets in one list. `filters`: view (mine|unassigned|all), status (open|waiting|solved), category, q. */
+export const getTickets = async (guildId, filters = {}) => {
+  const query = new URLSearchParams();
+  for (const [k, v] of Object.entries(filters)) if (v) query.set(k, String(v));
+  const text = query.toString();
+  return apiFetch(`${ticketsBase(guildId)}${text ? `?${text}` : ''}`);
+};
+export const getTicket = async (guildId, id) => apiFetch(`${ticketsBase(guildId)}/${tid(id)}`);
+/** What came after message `after` and note `notesAfter`. */
+export const pollTicket = async (guildId, id, after = 0, notesAfter = 0) =>
+  apiFetch(
+    `${ticketsBase(guildId)}/${tid(id)}/messages?after=${Number(after) || 0}&notesAfter=${Number(notesAfter) || 0}`
+  );
+/** A staff reply: `seenUpTo` is the last message id the writer saw (a 409 when someone else answered since), `force` sends anyway. */
+export const replyToTicket = async (guildId, id, { content, file, seenUpTo, force } = {}) =>
+  apiFetch(`${ticketsBase(guildId)}/${tid(id)}/reply`, {
+    method: 'POST',
+    ...ticketBody({ content, file, seenUpTo, force: force ? true : undefined }),
+  });
+export const closeTicket = async (guildId, id, content) =>
+  postJson(`${ticketsBase(guildId)}/${tid(id)}/close`, { content });
+export const addTicketNote = async (guildId, id, content) =>
+  postJson(`${ticketsBase(guildId)}/${tid(id)}/notes`, { content });
+/** Give a ticket to someone (or null). `expected` is who the page believes has it now: a 409 when somebody else changed it first. */
+export const assignTicket = async (guildId, id, { assigneeId, expected }) =>
+  postJson(`${ticketsBase(guildId)}/${tid(id)}/assign`, { assigneeId, expected });
+export const setTicketStatus = async (guildId, id, status, content = '') =>
+  postJson(`${ticketsBase(guildId)}/${tid(id)}/status`, { status, content });
+export const setTicketCategory = async (guildId, id, categoryId) =>
+  postJson(`${ticketsBase(guildId)}/${tid(id)}/category`, { categoryId });
+export const sendTicketTyping = async (guildId, id) =>
+  postJson(`${ticketsBase(guildId)}/${tid(id)}/typing`, {});
+export const getSavedReplies = async (guildId) => apiFetch(`${ticketsBase(guildId)}/saved-replies`);
+export const createSavedReply = async (guildId, { title, body }) =>
+  postJson(`${ticketsBase(guildId)}/saved-replies`, { title, body });
+export const updateSavedReply = async (guildId, id, { title, body }) =>
+  postJson(`${ticketsBase(guildId)}/saved-replies/${tid(id)}`, { title, body });
+export const deleteSavedReply = async (guildId, id) =>
+  postJson(`${ticketsBase(guildId)}/saved-replies/${tid(id)}/delete`, {});
+/** Where the live stream of the inbox is (read by supportStream.js). */
+export const ticketStreamUrl = (guildId) => `${ticketsBase(guildId)}/stream`;
+export const ticketTranscriptUrl = (guildId, id) => `${ticketsBase(guildId)}/${tid(id)}/transcript`;
 
 export const getAppealsReview = (guildId) => apiFetch(`${g(guildId)}/appeals`);
 export const decideAppeal = (guildId, id, decision, reason) =>

@@ -29,6 +29,7 @@ const MessageBuilder = lazy(() => import('./pages/MessageBuilder.jsx'));
 const Insights = lazy(() => import('./pages/Insights.jsx'));
 const AppealsReview = lazy(() => import('./pages/AppealsReview.jsx'));
 const TicketsInbox = lazy(() => import('./pages/TicketsInbox.jsx'));
+const InboxEmpty = lazy(() => import('./pages/TicketsInbox.jsx').then((m) => ({ default: m.InboxEmpty })));
 const TicketView = lazy(() => import('./pages/TicketView.jsx'));
 const ModerationHub = lazy(() => import('./pages/ModerationHub.jsx'));
 const AuditLog = lazy(() => import('./pages/AuditLog.jsx'));
@@ -90,8 +91,11 @@ const router = createBrowserRouter(
           <Route path="guilds/:guildId/m/moderation" element={<ToModerationTab tab="actions" />} />
           <Route path="guilds/:guildId/m/logging" element={<ToModerationTab tab="logging" />} />
           <Route path="guilds/:guildId/appeals" element={<AppealsReview />} />
-          <Route path="guilds/:guildId/tickets" element={<TicketsInbox />} />
-          <Route path="guilds/:guildId/tickets/:ticketId" element={<TicketView />} />
+          {/* The inbox is the layout: the list stays while the conversation beside it changes. */}
+          <Route path="guilds/:guildId/tickets" element={<TicketsInbox />}>
+            <Route index element={<InboxEmpty />} />
+            <Route path="guilds/:guildId/tickets/:ticketId" element={<TicketView />} />
+          </Route>
           <Route path="guilds/:guildId/moderation/:tab?" element={<ModerationHub />} />
           <Route path="account" element={<Account />} />
           <Route path="settings" element={<Personalizer />} />

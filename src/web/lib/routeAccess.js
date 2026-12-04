@@ -310,10 +310,23 @@ export const ROUTE_ACCESS = Object.freeze({
 
   // v2Staff.js
   'GET /guilds/:guildId/tickets': 'view',
+  // The live stream of the inbox is View too: what it sends is "something changed" (and, from Inbox up, notes and
+  // typing), never text; the page then reads the content through the routes below, which check the level.
+  'GET /guilds/:guildId/tickets/stream': 'view',
+  'GET /guilds/:guildId/tickets/saved-replies': 'inbox',
+  'POST /guilds/:guildId/tickets/saved-replies': 'inbox',
+  'POST /guilds/:guildId/tickets/saved-replies/:id': 'inbox',
+  'POST /guilds/:guildId/tickets/saved-replies/:id/delete': 'inbox',
   'GET /guilds/:guildId/tickets/:ticketId': 'inbox',
   'GET /guilds/:guildId/tickets/:ticketId/messages': 'inbox',
   'GET /guilds/:guildId/tickets/:ticketId/transcript': 'inbox',
+  'GET /guilds/:guildId/tickets/:ticketId/files/:fileId': 'inbox',
   'POST /guilds/:guildId/tickets/:ticketId/reply': 'inbox',
+  'POST /guilds/:guildId/tickets/:ticketId/notes': 'inbox',
+  'POST /guilds/:guildId/tickets/:ticketId/assign': 'inbox',
+  'POST /guilds/:guildId/tickets/:ticketId/status': 'inbox',
+  'POST /guilds/:guildId/tickets/:ticketId/category': 'inbox',
+  'POST /guilds/:guildId/tickets/:ticketId/typing': 'inbox',
   'POST /guilds/:guildId/tickets/:ticketId/close': 'inbox',
   'GET /guilds/:guildId/appeals': 'view',
   'POST /guilds/:guildId/appeals/:id/decide': 'inbox',
