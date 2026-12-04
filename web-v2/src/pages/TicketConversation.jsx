@@ -163,6 +163,9 @@ export default function TicketConversation() {
   const [assignProblem, setAssignProblem] = useState('');
   const [typing, setTyping] = useState('');
   const [unseen, setUnseen] = useState(false);
+  // Where the details do not fit beside the conversation (a narrow window), they open over it from the header.
+  const [sideOpen, setSideOpen] = useState(false);
+  const sideToggleRef = useRef(null);
   const chatRef = useRef(null);
   const boxRef = useRef(null);
   const fileRef = useRef(null);
@@ -328,6 +331,11 @@ export default function TicketConversation() {
     const reduce = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
     if (el) el.scrollTo({ top: el.scrollHeight, behavior: reduce ? 'auto' : 'smooth' });
     setUnseen(false);
+  }
+
+  function closeSide() {
+    setSideOpen(false);
+    sideToggleRef.current?.focus();
   }
 
   function insertReply(body) {
@@ -527,7 +535,7 @@ export default function TicketConversation() {
       ];
 
   return (
-    <div className="inb-conv">
+    <div className={`inb-conv${sideOpen ? ' is-side-open' : ''}`}>
       <section className="inb-chat" aria-label={`Ticket #${ticket.id}`}>
         <div className="inb-head">
           <Link className="inb-back" to={`/guilds/${guildId}/tickets`}>
@@ -557,6 +565,16 @@ export default function TicketConversation() {
                 </button>
               </AccessLock>
             )}
+            <button
+              ref={sideToggleRef}
+              type="button"
+              className="v2-btn-ghost inb-details-toggle"
+              aria-expanded={sideOpen}
+              aria-controls={`${tabBase}-details`}
+              onClick={() => setSideOpen((open) => !open)}
+            >
+              Details
+            </button>
             <OverflowMenu
               label={`More actions for ticket #${ticket.id}`}
               items={[{ label: 'Copy user ID', onClick: copyUserId }]}
@@ -752,7 +770,17 @@ export default function TicketConversation() {
         ) : null}
       </section>
 
-      <aside className="inb-side" aria-label="Ticket details">
+      <aside
+        id={`${tabBase}-details`}
+        className="inb-side"
+        aria-label="Ticket details"
+        onKeyDown={(e) => {
+          if (e.key === 'Escape' && sideOpen) closeSide();
+        }}
+      >
+        <button type="button" className="v2-btn-ghost inb-small inb-side-close" onClick={closeSide}>
+          Close details
+        </button>
         <div className="inb-card">
           <InboxAvatar id={ticket.userId} name={memberName} src={member?.avatar} size={56} />
           <p className="inb-card-name v2-break">{memberName}</p>

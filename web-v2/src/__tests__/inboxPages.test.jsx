@@ -318,6 +318,25 @@ describe('TicketsInbox', () => {
     );
   });
 
+  it('opens the details from the header where they do not fit beside the conversation, and closes them again', async () => {
+    renderInbox(`/guilds/${GUILD}/tickets/42`);
+    await screen.findByRole('log', { name: 'Conversation' });
+    const toggle = screen.getByRole('button', { name: 'Details' });
+    const side = screen.getByRole('complementary', { name: 'Ticket details' });
+    expect(toggle.getAttribute('aria-controls')).toBe(side.id);
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
+    expect(document.querySelector('.inb-conv.is-side-open')).toBeNull();
+    fireEvent.click(toggle);
+    expect(toggle.getAttribute('aria-expanded')).toBe('true');
+    expect(document.querySelector('.inb-conv.is-side-open')).toBeTruthy();
+    fireEvent.keyDown(within(side).getByRole('combobox', { name: 'Status' }), { key: 'Escape' });
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
+    expect(document.activeElement).toBe(toggle);
+    fireEvent.click(toggle);
+    fireEvent.click(within(side).getByRole('button', { name: 'Close details' }));
+    expect(document.querySelector('.inb-conv.is-side-open')).toBeNull();
+  });
+
   it('shows a prompt on the empty side when no ticket is chosen', async () => {
     renderInbox();
     expect(await screen.findByText('Choose a ticket')).toBeTruthy();
