@@ -34,7 +34,12 @@
   vertical-align: 0.15em;
 }
 
-/* ---- The two-pane inbox: DM and web tickets in one list, the conversation beside it ---------------------- */
+/* ---- The inbox: DM and web tickets in one list, the conversation in the middle, the details on the right ------- */
+/* The dashboard's content column is capped at 900px (styles.css, .v2-page) so settings forms stay readable. The inbox
+   is a working surface with three columns, so its page takes the whole content area instead. */
+.v2-page:has(.inb) {
+  max-width: none;
+}
 .inb {
   --bubble-in: #262628;
   --bubble-in-ink: var(--text);
@@ -43,8 +48,11 @@
   --note-ink: #fde68a;
   --note-line: rgba(250, 204, 21, 0.45);
   --note-fill: rgba(250, 204, 21, 0.08);
+  /* The list and the details keep a width of their own; the conversation takes the rest. */
+  --inb-list-w: clamp(300px, 20vw, 360px);
+  --inb-side-w: clamp(280px, 16vw, 320px);
   display: grid;
-  grid-template-columns: minmax(260px, 340px) minmax(0, 1fr);
+  grid-template-columns: var(--inb-list-w) minmax(0, 1fr);
   margin-top: 14px;
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius);
@@ -77,6 +85,8 @@
   overflow-y: auto;
 }
 .inb-main {
+  display: flex;
+  flex-direction: column;
   min-width: 0;
 }
 .inb-filters {
@@ -165,10 +175,14 @@
 }
 .inb-row-top {
   display: flex;
+  flex-wrap: wrap;
   align-items: baseline;
-  gap: 6px;
+  gap: 2px 6px;
 }
+/* The name takes what the topic and the time leave; when that is too little the topic and the time move to a line of
+   their own, so a long name wraps at its words instead of being squeezed to a few letters per line. */
 .inb-row-name {
+  flex: 1 1 10rem;
   font-weight: 600;
   min-width: 0;
 }
@@ -181,8 +195,25 @@
   color: var(--text-muted);
   font-size: var(--fs-xs);
 }
-.inb-row-time {
+/* The topic and the time stay together on the right, on the name's line or under it. A long topic is cut short on the
+   row (the conversation shows it whole). */
+.inb-row-when {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 100%;
   margin-left: auto;
+}
+.inb-row-cat {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.inb-row-time {
   flex: none;
 }
 .inb-row-preview {
@@ -229,10 +260,10 @@
 }
 .inb-empty {
   display: flex;
+  flex: 1 1 auto;
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  height: 100%;
   min-height: 240px;
   padding: 24px;
   text-align: center;
@@ -244,24 +275,28 @@
 
 /* One conversation: messages and the writing area in the middle, the details on the right. */
 .inb-conv {
+  position: relative;
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 280px;
-  min-height: 100%;
+  flex: 1 1 auto;
+  grid-template-columns: minmax(0, 1fr) var(--inb-side-w);
 }
 .inb-chat {
   display: flex;
   flex-direction: column;
   min-width: 0;
 }
+/* The name and its line take the room; when the column is narrow the buttons drop under them instead of squeezing the
+   text to a letter per line. */
 .inb-head {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 12px;
+  gap: 8px 12px;
   padding: 12px 16px;
   border-bottom: 1px solid var(--border-subtle);
 }
 .inb-head-text {
-  flex: 1 1 auto;
+  flex: 1 1 14rem;
   min-width: 0;
 }
 .inb-title {
@@ -276,6 +311,12 @@
   align-items: center;
   gap: 8px;
   flex: none;
+  margin-left: auto;
+}
+/* Opens the details where they do not fit beside the conversation (see the narrow rules at the end). */
+.inb-details-toggle,
+.inb-side-close {
+  display: none;
 }
 .inb-back {
   display: none;
@@ -285,13 +326,16 @@
 }
 .inb-log-wrap {
   position: relative;
+  display: flex;
+  flex-direction: column;
   flex: 1 1 auto;
+  min-height: 0;
 }
 .inb-log {
   display: flex;
   flex-direction: column;
+  flex: 1 1 auto;
   gap: 10px;
-  height: 100%;
   max-height: 55vh;
   min-height: 220px;
   overflow-y: auto;
@@ -454,6 +498,7 @@
   display: flex;
   flex-direction: column;
   gap: 16px;
+  min-width: 0;
   padding: 16px;
   border-left: 1px solid var(--border-subtle);
 }
@@ -536,19 +581,96 @@
   gap: 6px;
 }
 
-/* Narrow: the details go under the conversation; on a phone the list and the conversation take turns. */
-@media (max-width: 1180px) {
+/* A window with the sidebar beside the page: the inbox is as tall as the window under the top bar and each column
+   scrolls on its own, so the filters stay at the top of the list and the writing area at the bottom of the
+   conversation. The window itself does not scroll (only a very short window falls back to that, via min-height). */
+@media (min-width: 861px) {
+  .v2-page:has(.inb) {
+    display: flex;
+    flex-direction: column;
+    height: calc(100vh - var(--topbar-h));
+    height: calc(100dvh - var(--topbar-h));
+    min-height: 560px;
+    padding-bottom: 20px;
+  }
+  .v2-page:has(.inb) > .v2-enter {
+    display: flex;
+    flex-direction: column;
+    flex: 1 1 auto;
+    min-height: 0;
+  }
   .inb {
-    grid-template-columns: minmax(240px, 300px) minmax(0, 1fr);
+    flex: 1 1 auto;
+    grid-template-rows: minmax(0, 1fr);
+    min-height: 0;
+  }
+  .inb-list {
+    max-height: none;
+    min-height: 0;
+    overflow: hidden;
+  }
+  .inb-filters {
+    flex: none;
+    border-bottom: 1px solid var(--border-subtle);
+  }
+  .inb-rows {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+    padding-top: 8px;
+  }
+  .inb-none {
+    padding-top: 12px;
+  }
+  .inb-main,
+  .inb-conv,
+  .inb-chat {
+    min-height: 0;
+  }
+  .inb-conv {
+    grid-template-rows: minmax(0, 1fr);
+  }
+  .inb-log {
+    max-height: none;
+    min-height: 0;
+  }
+  .inb-side {
+    min-height: 0;
+    overflow-y: auto;
+  }
+}
+
+/* Not room for three columns: the details open over the conversation from a button in its header. */
+@media (max-width: 1239px) {
+  .inb {
+    --inb-list-w: clamp(260px, 26vw, 320px);
   }
   .inb-conv {
     grid-template-columns: minmax(0, 1fr);
   }
+  .inb-head .inb-details-toggle,
+  .inb-side .inb-side-close {
+    display: inline-flex;
+  }
+  .inb-side .inb-side-close {
+    align-self: flex-end;
+  }
   .inb-side {
-    border-left: 0;
-    border-top: 1px solid var(--border-subtle);
+    display: none;
+    position: absolute;
+    inset: 0 0 0 auto;
+    z-index: 5;
+    width: min(var(--inb-side-w), 100%);
+    overflow-y: auto;
+    background: var(--bg-surface);
+    box-shadow: -16px 0 32px -12px rgba(0, 0, 0, 0.45);
+  }
+  .inb-conv.is-side-open .inb-side {
+    display: flex;
   }
 }
+
+/* A phone: the list and the conversation take turns, and the details cover the conversation while open. */
 @media (max-width: 760px) {
   .inb {
     grid-template-columns: minmax(0, 1fr);
@@ -564,8 +686,9 @@
   .inb-back {
     display: inline-flex;
   }
-  .inb-head {
-    flex-wrap: wrap;
+  .inb-side {
+    width: 100%;
+    border-left: 0;
   }
   .inb-msg {
     max-width: 92%;

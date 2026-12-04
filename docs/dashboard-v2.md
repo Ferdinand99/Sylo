@@ -84,8 +84,11 @@ log.
 
 ## The tickets inbox
 
-**Tickets** is one inbox for DM tickets and [web tickets](modules/tickets.md#web-tickets), in two panes (one at a
-time on a phone): the list on the left, the conversation on the right.
+**Tickets** is one inbox for DM tickets and [web tickets](modules/tickets.md#web-tickets) that fills the width of
+the page: the list on the left, the conversation in the middle and the details on the right. The inbox is as tall
+as the window, so the filters stay at the top of the list and the writing box at the bottom of the conversation
+while each column scrolls on its own. In a narrower window the details open over the conversation from a
+**Details** button in its header; on a phone the list and the conversation take turns.
 
 - **The list:** *Mine*, *Unassigned* and *All* with their numbers, a search box (a ticket number or a member ID;
   with Inbox access also the text of messages and notes), status tabs (Open, Waiting on member, Solved) and a
@@ -95,7 +98,7 @@ time on a phone): the list on the left, the conversation on the right.
   pictures (a picture whose file is gone, after a restore, says so). **Internal notes** are yellow, say who wrote
   them and that only staff can see them, and are never shown to the member. The box under it has the tabs
   *Reply*, *Internal note* and *Saved replies* (a saved reply fills the box). Ctrl+Enter sends.
-- **The side:** the member (how long on the server, earlier tickets), **Assigned to**, the status and the
+- **The details:** the member (how long on the server, earlier tickets), **Assigned to**, the status and the
   category, and the saved replies.
 - **Two staff at once:** "Bolt is typing" shows while someone writes. If a colleague replied while you were
   writing, your reply is not sent: a banner shows what they wrote, your text stays in the box, and **Send anyway**

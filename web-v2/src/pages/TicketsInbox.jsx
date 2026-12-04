@@ -83,8 +83,10 @@ function TicketRow({ ticket, guildId, selected }) {
         <span className="inb-row-body">
           <span className="inb-row-top">
             <span className="inb-row-name v2-break">{ticket.user}</span>
-            {ticket.category ? <span className="inb-row-cat">{ticket.category.label}</span> : null}
-            <Time className="inb-row-time" value={ticket.lastAt} relative fallback={ticket.ago} />
+            <span className="inb-row-when">
+              {ticket.category ? <span className="inb-row-cat">{ticket.category.label}</span> : null}
+              <Time className="inb-row-time" value={ticket.lastAt} relative fallback={ticket.ago} />
+            </span>
           </span>
           {text !== null ? (
             <span className="inb-row-preview" title={text}>
