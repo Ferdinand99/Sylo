@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, Navigate, useLocation, useNavigate, useParams } from 'react-router-dom';
 import {
   ApiError,
@@ -78,7 +78,9 @@ export default function SupportChat() {
   const boxRef = useRef(null);
   const fileRef = useRef(null);
 
-  // Load the conversation (from the answer of the post that made it, when we came from the draft).
+  // Load the conversation. When we came from the draft, the answer of the post that made it is shown at once as a
+  // first paint, but it is only a snapshot: a browser keeps the history state across a reload, so it can be old. The
+  // conversation is therefore always fetched, and what comes back replaces the snapshot.
   useEffect(() => {
     setConv(null);
     setGone(false);
@@ -89,11 +91,19 @@ export default function SupportChat() {
     const initial = location.state?.initial;
     if (initial?.ticket?.id === id) {
       setConv({ ticket: initial.ticket, messages: initial.messages, staff: initial.staff });
-      return undefined;
     }
     let live = true;
     getSupportTicket(token, id)
-      .then((out) => live && setConv({ ticket: out.ticket, messages: out.messages, staff: out.staff }))
+      .then(
+        (out) =>
+          live &&
+          // What was fetched is the truth (also for the status); messages that arrived in the meantime stay.
+          setConv((prev) =>
+            prev && prev.ticket.id === id
+              ? merge(prev, out)
+              : { ticket: out.ticket, messages: out.messages, staff: out.staff }
+          )
+      )
       .catch((err) => {
         if (!live) return;
         // Only a 404 means "not here". A busy server (429, 503, 500) or a dropped connection is "try again".
@@ -169,16 +179,18 @@ export default function SupportChat() {
   }, [count]);
 
   // A preview of the chosen picture, freed when it is replaced or removed.
-  const preview = useMemo(
-    () => (file && typeof URL.createObjectURL === 'function' ? URL.createObjectURL(file) : null),
-    [file]
-  );
-  useEffect(
-    () => () => {
-      if (preview) URL.revokeObjectURL?.(preview);
-    },
-    [preview]
-  );
+  const [preview, setPreview] = useState(null);
+  useEffect(() => {
+    if (!file || typeof URL.createObjectURL !== 'function') {
+      setPreview(null);
+      return undefined;
+    }
+    const url = URL.createObjectURL(file);
+    setPreview(url);
+    return () => {
+      URL.revokeObjectURL?.(url);
+    };
+  }, [file]);
 
   // The textarea grows with its text, up to a few lines.
   useEffect(() => {

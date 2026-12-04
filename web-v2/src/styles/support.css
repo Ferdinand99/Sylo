@@ -140,7 +140,8 @@ body.has-look-image .sup-page {
   line-height: 1.2;
   font-weight: 700;
 }
-.sup-h1-small {
+/* Two classes, so the larger phone size of .sup-h1 (in the media query below) does not win over it. */
+.sup-h1.sup-h1-small {
   font-size: 1rem;
   font-weight: 600;
 }

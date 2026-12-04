@@ -2066,12 +2066,17 @@ router.post(
       const { config: stored } = await getGuildModule(key, 'tickets');
       const was = normaliseWebConfig(stored.web, req.guild);
       const config = normaliseTicketsConfigKeeping(req.body, stored, req.guild);
-      if (config.web.enabled && !was.enabled) {
+      // Web tickets need somewhere to put a member's first message: with no category the picker would be empty. So this
+      // holds on every save while they are on (removing the last category is refused), and switching on also needs a
+      // platform that can run them.
+      if (config.web.enabled) {
         const reason =
-          webBlockReason(req.guild) ??
+          (was.enabled ? null : webBlockReason(req.guild)) ??
           (config.web.categories.length
             ? null
-            : 'Add at least one category before you switch web tickets on.');
+            : was.enabled
+              ? 'Web tickets need at least one category. Add another before you remove the last one, or switch web tickets off.'
+              : 'Add at least one category before you switch web tickets on.');
         if (reason) return { error: reason };
       }
       config.staffRoles = withoutEveryone(key, config.staffRoles);

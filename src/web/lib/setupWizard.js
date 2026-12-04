@@ -26,6 +26,7 @@ import { normaliseVerificationConfig, ensureVerifyMessage } from '../../modules/
 import { normaliseModerationConfig } from '../../modules/moderation.js';
 import { LOG_EVENTS } from '../../modules/logging.js';
 import { normaliseTicketsConfig } from '../../modules/tickets.js';
+import { withTicketsLock } from '../../modules/ticketsWeb.js';
 import { normaliseLevelingConfig } from '../../modules/leveling.js';
 import { normaliseStarboard, boardsToRescan, scheduleRescan } from '../../modules/starboard.js';
 import { normaliseSuggestionsConfig } from '../../modules/suggestions.js';
@@ -1125,9 +1126,17 @@ export async function applySetup({ guild, selections, actor, mayChangeChannels =
         change: { before: { modlogChannelId: before }, after: { modlogChannelId: resolved.channelId } },
       });
     } else {
-      const config = spec.build(resolved, { prev, guild });
-      await setGuildModule(guild.id, spec.module, { enabled: true, config });
-      await spec.afterSave?.(guild, config, prev);
+      // The config is built and written in one go. For tickets that is inside the lock of the web ticket settings, from
+      // what is stored when its turn comes: the wizard has been creating roles and channels since `prev` was read, and
+      // a panel published in the dashboard meanwhile (or removed) must be neither dropped nor brought back.
+      const save = async () => {
+        const base =
+          spec.module === 'tickets' ? ((await getGuildModule(guild.id, spec.module)).config ?? {}) : prev;
+        const config = spec.build(resolved, { prev: base, guild });
+        await setGuildModule(guild.id, spec.module, { enabled: true, config });
+        await spec.afterSave?.(guild, config, base);
+      };
+      await (spec.module === 'tickets' ? withTicketsLock(guild.id, save) : save());
       await recordAudit(guild.id, {
         actor,
         action: `module:${spec.module}`,

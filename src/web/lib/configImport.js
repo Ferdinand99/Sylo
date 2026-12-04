@@ -63,6 +63,7 @@ import { normaliseTempRolesConfig } from '../../modules/tempRoles.js';
 import { normaliseTempVoiceConfig } from '../../modules/tempVoice.js';
 import { normaliseTicketsConfigKeeping } from '../../modules/tickets.js';
 import { webBlockReason } from '../../modules/lib/ticketsWebStatus.js';
+import { withTicketsLock } from '../../modules/ticketsWeb.js';
 import { normaliseTwitchConfig } from '../../modules/twitchAlerts.js';
 import { normaliseVerificationConfig, ensureVerifyMessage } from '../../modules/verification.js';
 import { normaliseWelcomeChannelConfig } from '../../modules/welcomeChannel.js';
@@ -637,7 +638,9 @@ async function planModule(guild, entry, { owner = false } = {}) {
     change,
     cleared,
     clearedPaths: paths,
-    todo: { config, enabled, importer, previous: stored },
+    // `cleaned` and `entryEnabled`: so a module whose stored part can change under the import (tickets: the panels the
+    // dashboard publishes) can be worked out again at the moment of writing.
+    todo: { config, enabled, importer, previous: stored, cleaned, entryEnabled: entry.enabled },
   });
 }
 
@@ -748,7 +751,27 @@ async function applyItem(guild, item, actor) {
     return;
   }
   const moduleId = item.key.slice('module:'.length);
-  const wasEnabled = (await getGuildModule(guild.id, moduleId)).enabled;
+  // Web ticket panels are published and removed in the dashboard while an import may be running: for tickets the
+  // config is worked out again from what is stored when this write's turn comes, inside the same lock as those
+  // changes, so a panel published a moment ago is neither dropped nor brought back.
+  if (moduleId === 'tickets') {
+    return withTicketsLock(guild.id, async () => {
+      const now = await getGuildModule(guild.id, moduleId);
+      const previous = isPlain(now.config) ? now.config : {};
+      const fresh = {
+        ...t,
+        config: t.importer.prepare(t.cleaned, previous, guild),
+        enabled: t.entryEnabled ?? now.enabled,
+        previous,
+      };
+      await saveModule(guild, moduleId, fresh, actor, now.enabled);
+    });
+  }
+  await saveModule(guild, moduleId, t, actor, (await getGuildModule(guild.id, moduleId)).enabled);
+}
+
+/** Write one imported module, record it, and do what the module does after a change. */
+async function saveModule(guild, moduleId, t, actor, wasEnabled) {
   // Both go through setGuildModule, so the role-grant guard sees the roles this import would hand out.
   await setGuildModule(guild.id, moduleId, { config: t.config, enabled: t.enabled });
   await recordAudit(guild.id, {

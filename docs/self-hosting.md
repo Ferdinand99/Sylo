@@ -525,8 +525,10 @@ and the Sylo app shows the same to operators (see [mobile-app.md](mobile-app.md#
   time, and the database changes to allow that. After 5.4 has run, going back to 5.3 on the same database fails
   as soon as a member has a DM ticket and a web ticket open (5.3 expects one open ticket per member; on
   PostgreSQL it will not start, on SQLite it would send DMs into web tickets). **To go back, restore the
-  database backup from before the upgrade** (Sylo takes a `sylo-premigrate-vN-*` snapshot first). Pictures sent
-  in web tickets stay in `ticket-files/` and are not part of that backup.
+  database backup from before the upgrade.** On SQLite, Sylo takes a `sylo-premigrate-vN-*` snapshot before
+  it migrates. That snapshot is SQLite only: **on PostgreSQL, make your own `pg_dump` before you upgrade**, since
+  Sylo takes no backup there. Pictures sent in web tickets stay in `ticket-files/` and are not part of either
+  backup.
 - **New: web tickets, off by default.** Nothing changes until an admin switches them on under **Tickets**. See
   [Web tickets](#web-tickets): they need `DASHBOARD_URL`, a dashboard sign-in, and the data folder as a mounted volume.
 - **New: the Presence intent, off by default.** The new Live role module and the **Online

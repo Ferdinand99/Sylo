@@ -950,7 +950,12 @@ export async function publishPanel(guild, { panelId, channelId, text, buttonLabe
       try {
         sent = await channel.send(payload);
       } catch (err) {
-        return panelFail(502, String(err?.message || 'Publishing failed.'));
+        // What the platform said stays in the log; the admin is told what to check, in plain words.
+        log.warn('tickets', `could not publish a web ticket panel: ${err?.message ?? err}`);
+        return panelFail(
+          502,
+          `Sylo could not post the panel. Check that it can see ${channel.name ? `#${channel.name}` : 'that channel'} and has Send Messages and Embed Links there, then try again.`
+        );
       }
       row.messageId = sent.id;
       if (existing?.messageId) {
@@ -971,9 +976,12 @@ export async function publishPanel(guild, { panelId, channelId, text, buttonLabe
 }
 
 /**
- * Take a panel down: delete its message and forget the panel. When the message cannot be deleted (Sylo lacks Manage
- * Messages) the panel stays, so its message is still known and can be removed later.
- * @returns {Promise<{ ok: true } | { ok: false, status: number, error: string }>}
+ * Take a panel down: delete its message and forget the panel. Sylo may delete its own message without any extra
+ * permission, so this fails only on a platform error (the panel then stays, and its message is still known). A message
+ * or a channel that is already gone counts as deleted. A channel Sylo can no longer see (it lost access) cannot be
+ * reached to delete the message: the panel is still removed from the list, with a warning that the message is left
+ * for an admin to delete, so such a panel is never stuck there.
+ * @returns {Promise<{ ok: true, warning?: string } | { ok: false, status: number, error: string }>}
  */
 export async function unpublishPanel(guild, panelId) {
   const key = guildKey(guild);
@@ -981,12 +989,16 @@ export async function unpublishPanel(guild, panelId) {
     const { web } = await webSettings(key);
     const panel = web.panels.find((p) => p.id === String(panelId));
     if (!panel) return panelFail(404, 'That panel does not exist (it may have been removed).');
+    let warning;
     if (panel.messageId) {
       const state = await actOnMessage(guild, panel.channelId, panel.messageId, 'delete');
-      if (state !== 'ok' && state !== 'gone') {
+      if (state === 'denied') {
+        warning =
+          'Sylo can no longer see that channel, so the panel was removed from the list but its message was not deleted. Delete the message yourself.';
+      } else if (state !== 'ok' && state !== 'gone') {
         return panelFail(
           502,
-          'Sylo could not delete the panel message: it needs Manage Messages in that channel. Delete the message yourself, or give Sylo the permission and try again.'
+          'Sylo could not delete the panel message (the platform did not answer). Try again in a moment.'
         );
       }
     }
@@ -995,7 +1007,7 @@ export async function unpublishPanel(guild, panelId) {
       guild,
       web.panels.filter((p) => p.id !== panel.id)
     );
-    return { ok: true };
+    return { ok: true, ...(warning && { warning }) };
   });
 }
 

@@ -106,6 +106,10 @@ test('the member web ticket pages report nothing, since their address holds the 
     `/v2/support/${token}/t/42`,
     `/support/${token}`,
     '/v2/support',
+    // the pages answer in any letter case, so the early return does too
+    `/v2/Support/${token}`,
+    `/V2/SUPPORT/${token}/t/42`,
+    `/Support/${token}`,
   ]) {
     assert.deepEqual(run(path), [], path);
   }

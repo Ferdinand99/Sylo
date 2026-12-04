@@ -18,6 +18,9 @@ import {
   uid,
 } from './helpers/oauthApp.js';
 import { plainProblems } from './helpers/publicViews.js';
+import { mkdtempSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 
 await startOAuthApp();
 
@@ -28,6 +31,7 @@ const { tokenFor, rotateToken } = await import('../src/db/ticketWeb.js');
 const { setPublicLook } = await import('../src/db/publicLook.js');
 const { _clearImageCache, _setImageFetcher } = await import('../src/modules/lib/eventImage.js');
 const { purgeGuild } = await import('../src/db/purge.js');
+const { v2Build } = await import('../src/web/routes/v2Client.js');
 
 const FKEY = `fluxer:${F_GUILD}`;
 const dGuild = runtime.clients.discord.guilds.cache.get(D_GUILD);
@@ -160,6 +164,38 @@ async function signedIn(platform = 'discord') {
   await signIn(b, platform);
   return b;
 }
+
+test('the signed-in pages may preview a chosen picture (blob images); the public and sign-in pages may not', async () => {
+  const stubIndex = join(mkdtempSync(join(tmpdir(), 'sylo-support-shell-')), 'index.html');
+  writeFileSync(stubIndex, '<!doctype html><title>stub shell</title>');
+  const before = [v2Build.exists, v2Build.indexHtml];
+  v2Build.exists = () => true;
+  v2Build.indexHtml = stubIndex;
+  try {
+    const token = await tokenFor(D_GUILD);
+    const b = await signedIn();
+    const imgSrc = async (path, browserOf = b) => {
+      const res = await browserOf.get(path, { headers: { accept: 'text/html' } });
+      assert.equal(res.status, 200, path);
+      const csp = res.headers.get('content-security-policy');
+      return csp.split('; ').find((d) => d.startsWith('img-src '));
+    };
+    const WITH = "img-src 'self' data: https: blob:";
+    const WITHOUT = "img-src 'self' data: https:";
+    // The member's chat (from a draft or a ticket), the dashboard's root and a ticket page of the staff inbox.
+    assert.equal(await imgSrc(`/v2/support/${token}`), WITH);
+    assert.equal(await imgSrc(`/v2/support/${token}/t/42`), WITH);
+    assert.equal(await imgSrc(`/v2/support/${token}/new/abc`), WITH);
+    assert.equal(await imgSrc('/v2/'), WITH);
+    assert.equal(await imgSrc('/v2/guilds/123/tickets/42'), WITH);
+    // Not the public pages, the sign-in page of a visitor, or the pages of the classic dashboard.
+    assert.equal(await imgSrc('/v2/commands'), WITHOUT);
+    assert.equal(await imgSrc('/v2/roadmap'), WITHOUT);
+    assert.equal(await imgSrc(`/support/${token}`, ownBrowser()), WITHOUT);
+  } finally {
+    [v2Build.exists, v2Build.indexHtml] = before;
+  }
+});
 
 test('a signed-in person is sent on to the page in the dashboard, also from a link in a DM', async () => {
   const token = await tokenFor(D_GUILD);
