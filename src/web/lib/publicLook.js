@@ -40,6 +40,13 @@ const SPLASH_SIZE = 2048;
 
 /** The address of a stored picture: guild-scoped and named by its content hash. */
 export const imagePath = (key, hash) => `/look/${slugOf(key)}.${hash}.webp`;
+/**
+ * The addresses of a look on the web ticket pages, which anyone with the link can open before signing in: keyed by
+ * the link's token (which they already hold) and never by the server id, which the link does not reveal.
+ */
+export const supportCssPath = (token, hash) => `/support/${token}/look.${hash}.css`;
+export const supportImagePath = (token, hash) => `/support/${token}/look.${hash}.webp`;
+
 /** The address of a server's look style sheet. */
 export const cssPath = (key, hash) => `/look/${slugOf(key)}.${hash}.css`;
 
@@ -58,9 +65,11 @@ async function activeImage(key, background) {
  * The look a page of this server takes: the style sheet to load, or null when the server chose nothing (the
  * page stays plain Sylo). With a splash background it also starts the daily check, without waiting for it.
  * @param {string} key  the server key
+ * @param {{ token?: string }} [opts]  the link's token, for a page that anyone with the link can open: its addresses then
+ *   hold the token and not the server id
  * @returns {Promise<{ css: string, accent: string, imageUrl: string | null } | null>}
  */
-export async function lookFor(key) {
+export async function lookFor(key, { token } = {}) {
   if (!key) return null;
   let row;
   try {
@@ -75,9 +84,9 @@ export async function lookFor(key) {
   if (!row.accent && !image) return null;
   const hash = lookHash({ accent: row.accent, imageHash: image?.hash });
   return {
-    css: cssPath(key, hash),
+    css: token ? supportCssPath(token, hash) : cssPath(key, hash),
     accent: row.accent,
-    imageUrl: image ? imagePath(key, image.hash) : null,
+    imageUrl: image ? (token ? supportImagePath(token, image.hash) : imagePath(key, image.hash)) : null,
   };
 }
 
@@ -92,12 +101,13 @@ export async function lookRef(key) {
 }
 
 /** The stored look as the style sheet of a request says it: for the route, by the hash in the address. */
-export async function cssFor(key, hash) {
+export async function cssFor(key, hash, { token } = {}) {
   const row = await getPublicLook(key);
   const image = await activeImage(key, row.background);
   if (!row.accent && !image) return null;
   if (lookHash({ accent: row.accent, imageHash: image?.hash }) !== hash) return null;
-  return lookCss({ accent: row.accent, imageUrl: image ? imagePath(key, image.hash) : null });
+  const imageUrl = image ? (token ? supportImagePath(token, image.hash) : imagePath(key, image.hash)) : null;
+  return lookCss({ accent: row.accent, imageUrl });
 }
 
 // --- the invite splash -------------------------------------------------------------------------------------

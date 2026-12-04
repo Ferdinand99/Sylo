@@ -42,7 +42,7 @@ const FLUXER_NOTES = {
   roles: () =>
     'Role menus show their buttons and dropdown options as reactions, with a short legend in the message. Members react to get or drop a role.',
   tickets: () =>
-    'DM tickets work as on Discord. Any button or dropdown in a ticket message is shown as reactions on Fluxer.',
+    'DM tickets work as on Discord. Any button or dropdown in a ticket message is shown as reactions on Fluxer. Web tickets work the same way too: members sign in with Fluxer (this Sylo needs its Fluxer sign-in, and a public dashboard address), and the panel has a link under its text instead of a button, because Fluxer has no buttons yet.',
   'custom-commands': ({ prefix }) =>
     `Fluxer has no slash commands, so a custom command runs from chat as ${prefix}name (extra text fills {args}). The prefix is set per server in Settings. Nothing is registered with Fluxer.`,
 };

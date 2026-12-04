@@ -1,7 +1,8 @@
 // Enforce the per-guild data-retention limits the Tickets and Moderation
 // modules expose:
-//   - transcriptRetentionDays (tickets)  — delete closed modmail tickets and
-//     their messages once they are older than N days.
+//   - transcriptRetentionDays (tickets)  — delete closed tickets (DM and web) and
+//     their messages, internal notes and images (rows and files on disk) once they
+//     are older than N days.
 //   - infractionRetentionDays (moderation) — delete *inactive* cases (soft
 //     deleted with /case delete, or resolved by an unban/untimeout) once they
 //     are older than N days. Active cases and the visible history are never
@@ -24,6 +25,8 @@ import { log } from '../lib/log.js';
 import './tickets.js';
 import './cache.js';
 import { sweepCodes, sweepMappings } from './bridge.js';
+import { allFileIds, deleteOrphanRows, deleteTicketExtras, fileIdsForTickets } from './ticketWeb.js';
+import { deleteFiles, sweepOrphans } from '../lib/ticketFiles.js';
 
 const DAY_MS = 86_400_000;
 const MAX_DAYS = 3650; // 10 years — matches the dashboard input cap
@@ -36,6 +39,7 @@ const oldClosedTickets = prepare(
 );
 const delTicketMsgs = prepare('DELETE FROM ticket_messages WHERE ticket_id = ?');
 const delTicket = prepare('DELETE FROM tickets WHERE id = ?');
+// Image files are found through their rows, so the ids are read before the rows go.
 // Messages whose ticket is gone (left behind by /forget before it took staff replies too):
 // nothing else could ever find them again.
 const delOrphanedTicketMsgs = prepare(
@@ -63,11 +67,17 @@ function retentionDays(configJson, key) {
  * Delete tickets / cases past their guild's configured retention window.
  * @param {number} [now] epoch ms, overridable for tests
  * Also drops ticket messages without a ticket, and game-stats lookups older than 30 days.
- * @returns {{ closedTickets: number, ticketMessages: number, inactiveCases: number, orphanedTicketMessages: number, staleStats: number }}
+ * Web tickets take their notes, image rows and image files with them. Notes and image rows whose ticket is gone, and
+ * image files no row names (older than an hour, so an upload that is being stored is safe), are removed too. An image
+ * row whose file is missing is NOT removed: after a restore the page says "Image no longer available", and a volume
+ * that is not mounted for a moment must not wipe the metadata.
+ * @returns {{ closedTickets: number, ticketMessages: number, ticketNotes: number, ticketFiles: number, inactiveCases: number, orphanedTicketMessages: number, orphanedTicketData: number, orphanFiles: number, staleStats: number }}
  */
 export async function sweepRetention(now = Date.now()) {
   let closedTickets = 0;
   let ticketMessages = 0;
+  let ticketNotes = 0;
+  let ticketFiles = 0;
   let inactiveCases = 0;
 
   for (const row of await ticketCfgRows.all()) {
@@ -75,8 +85,16 @@ export async function sweepRetention(now = Date.now()) {
     if (!days) continue;
     const cutoff = now - days * DAY_MS;
     for (const { id } of await oldClosedTickets.all(row.guild_id, cutoff)) {
+      const fileIds = await fileIdsForTickets([id]);
+      const extras = await deleteTicketExtras(id);
+      ticketNotes += extras.notes;
+      ticketFiles += extras.files;
       ticketMessages += (await delTicketMsgs.run(id)).changes;
       closedTickets += (await delTicket.run(id)).changes;
+      // After the rows: a failure here leaves files nothing names, which the sweep below removes.
+      await deleteFiles(row.guild_id, fileIds).catch((err) =>
+        log.warn('retention', `could not delete ticket images from disk, the sweep will: ${err.message}`)
+      );
     }
   }
 
@@ -87,6 +105,14 @@ export async function sweepRetention(now = Date.now()) {
   }
 
   const orphanedTicketMessages = (await delOrphanedTicketMsgs.run()).changes;
+  const orphans = await deleteOrphanRows();
+  const orphanedTicketData = orphans.notes + orphans.files;
+  let orphanFiles = 0;
+  try {
+    orphanFiles = (await sweepOrphans(await allFileIds())).removed;
+  } catch (err) {
+    log.warn('retention', `sweep of orphaned ticket images failed: ${err.message}`);
+  }
   const staleStats = (await delStaleStats.run(now - STATS_KEEP_MS)).changes;
 
   // The bridge's message map keeps a message for 30 days (edits, deletes and replies follow it that
@@ -95,7 +121,17 @@ export async function sweepRetention(now = Date.now()) {
   await sweepMappings(now);
   await sweepCodes(now);
 
-  const result = { closedTickets, ticketMessages, inactiveCases, orphanedTicketMessages, staleStats };
+  const result = {
+    closedTickets,
+    ticketMessages,
+    ticketNotes,
+    ticketFiles,
+    inactiveCases,
+    orphanedTicketMessages,
+    orphanedTicketData,
+    orphanFiles,
+    staleStats,
+  };
   if (result.closedTickets || result.inactiveCases) {
     log.info(
       'retention',

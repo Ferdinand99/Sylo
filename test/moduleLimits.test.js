@@ -375,7 +375,11 @@ const cases = {
   },
   tickets: {
     normalise: normaliseTicketsConfig,
-    base: {},
+    base: { web: { categories: [{ name: 'x' }], panels: [{ channelId: CHANNEL }] } },
+    value: {
+      'web.categories': (n) => items(n, (i) => ({ name: `c${i}` })),
+      'web.panels': (n) => items(n, () => ({ channelId: CHANNEL })),
+    },
   },
   'twitch-alerts': {
     normalise: normaliseTwitchConfig,

@@ -33,3 +33,664 @@
   margin-left: 10px;
   vertical-align: 0.15em;
 }
+
+/* ---- The inbox: DM and web tickets in one list, the conversation in the middle, the details on the right ------- */
+/* The dashboard's content column is capped at 900px (styles.css, .v2-page) so settings forms stay readable. The inbox
+   is a working surface with three columns, so its page takes the whole content area instead. */
+.v2-page:has(.inb) {
+  max-width: none;
+}
+.inb {
+  --bubble-in: #262628;
+  --bubble-in-ink: var(--text);
+  --bubble-out: #38c8f0;
+  --bubble-out-ink: #0b0b0d;
+  --note-ink: #fde68a;
+  --note-line: rgba(250, 204, 21, 0.45);
+  --note-fill: rgba(250, 204, 21, 0.08);
+  /* The list and the details keep a width of their own; the conversation takes the rest. */
+  --inb-list-w: clamp(300px, 20vw, 360px);
+  --inb-side-w: clamp(280px, 16vw, 320px);
+  display: grid;
+  grid-template-columns: var(--inb-list-w) minmax(0, 1fr);
+  margin-top: 14px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius);
+  background: var(--bg-surface);
+  overflow: hidden;
+  min-height: min(70vh, 720px);
+}
+:root[data-theme='light'] .inb {
+  --bubble-in: #e9e9eb;
+  --bubble-out: #076787;
+  --bubble-out-ink: #fff;
+  --note-ink: #6b4e00;
+  --note-line: rgba(161, 98, 7, 0.55);
+  --note-fill: rgba(250, 204, 21, 0.16);
+}
+.inb-sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
+.inb-list {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  border-right: 1px solid var(--border-subtle);
+  max-height: calc(100vh - 150px);
+  overflow-y: auto;
+}
+.inb-main {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.inb-filters {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px 12px 10px;
+}
+.inb-views {
+  display: flex;
+  gap: 6px;
+}
+.inb-view,
+.inb-chip,
+.inb-tab {
+  min-height: 34px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-muted);
+  font: inherit;
+  font-size: var(--fs-sm);
+  cursor: pointer;
+  touch-action: manipulation;
+}
+.inb-view {
+  flex: 1 1 0;
+  padding: 0 6px;
+}
+.inb-view.is-on,
+.inb-chip.is-on,
+.inb-tab.is-on {
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+  border-color: color-mix(in srgb, var(--accent) 45%, transparent);
+  color: var(--text);
+  font-weight: 600;
+}
+.inb-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.inb-chip {
+  min-height: 30px;
+  padding: 0 10px;
+  border-radius: var(--radius-pill);
+  font-size: var(--fs-xs);
+}
+.inb-search,
+.inb-topic {
+  margin: 0;
+}
+.inb-rows {
+  list-style: none;
+  margin: 0;
+  padding: 0 6px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.inb-none {
+  padding: 0 14px;
+}
+.inb-row {
+  display: flex;
+  gap: 10px;
+  padding: 10px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  color: inherit;
+  text-decoration: none;
+}
+.inb-row:hover {
+  background: var(--bg-surface-2);
+}
+.inb-row.is-selected {
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  border-color: color-mix(in srgb, var(--accent) 35%, transparent);
+}
+.inb-row-body {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+.inb-row-top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 6px;
+}
+/* The name takes what the topic and the time leave; when that is too little the topic and the time move to a line of
+   their own, so a long name wraps at its words instead of being squeezed to a few letters per line. */
+.inb-row-name {
+  flex: 1 1 10rem;
+  font-weight: 600;
+  min-width: 0;
+}
+.inb-row.is-unread .inb-row-name {
+  font-weight: 700;
+}
+.inb-row-cat,
+.inb-row-meta,
+.inb-row-time {
+  color: var(--text-muted);
+  font-size: var(--fs-xs);
+}
+/* The topic and the time stay together on the right, on the name's line or under it. A long topic is cut short on the
+   row (the conversation shows it whole). */
+.inb-row-when {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 100%;
+  margin-left: auto;
+}
+.inb-row-cat {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.inb-row-time {
+  flex: none;
+}
+.inb-row-preview {
+  color: var(--text-muted);
+  font-size: var(--fs-sm);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.inb-row-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.inb-type {
+  padding: 0 6px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--border-strong);
+  font-size: var(--fs-xs);
+  font-weight: 600;
+  color: var(--text);
+}
+.inb-type.is-web {
+  border-color: color-mix(in srgb, var(--accent) 55%, transparent);
+}
+.inb-avatar {
+  position: relative;
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  border-radius: 50%;
+  color: #fff;
+  font-weight: 700;
+  overflow: hidden;
+}
+.inb-avatar img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.inb-empty {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  min-height: 240px;
+  padding: 24px;
+  text-align: center;
+}
+.inb-empty-title {
+  margin: 0 0 4px;
+  font-weight: 600;
+}
+
+/* One conversation: messages and the writing area in the middle, the details on the right. */
+.inb-conv {
+  position: relative;
+  display: grid;
+  flex: 1 1 auto;
+  grid-template-columns: minmax(0, 1fr) var(--inb-side-w);
+}
+.inb-chat {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+/* The name and its line take the room; when the column is narrow the buttons drop under them instead of squeezing the
+   text to a letter per line. */
+.inb-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+.inb-head-text {
+  flex: 1 1 14rem;
+  min-width: 0;
+}
+.inb-title {
+  margin: 0;
+  font-size: var(--fs-lg);
+}
+.inb-sub {
+  margin: 2px 0 0;
+}
+.inb-head-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+  margin-left: auto;
+}
+/* Opens the details where they do not fit beside the conversation (see the narrow rules at the end). */
+.inb-details-toggle,
+.inb-side-close {
+  display: none;
+}
+.inb-back {
+  display: none;
+  color: var(--text-muted);
+  text-decoration: none;
+  white-space: nowrap;
+}
+.inb-log-wrap {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 0;
+}
+.inb-log {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  gap: 10px;
+  max-height: 55vh;
+  min-height: 220px;
+  overflow-y: auto;
+  padding: 16px;
+}
+.inb-day {
+  align-self: center;
+  margin: 6px 0;
+  color: var(--text-muted);
+  font-size: var(--fs-xs);
+  text-align: center;
+}
+.inb-msg {
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+  max-width: min(78%, 36rem);
+  margin: 4px 0;
+}
+.inb-msg.is-staff {
+  margin-left: auto;
+  flex-direction: row-reverse;
+}
+.inb-msg-col {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+.inb-msg.is-staff .inb-msg-col {
+  align-items: flex-end;
+}
+.inb-msg-who,
+.inb-msg-meta {
+  color: var(--text-muted);
+  font-size: var(--fs-xs);
+}
+.inb-bubble {
+  margin: 0;
+  padding: 9px 14px;
+  border-radius: 18px;
+  background: var(--bubble-in);
+  color: var(--bubble-in-ink);
+  line-height: 1.45;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.inb-msg.is-staff .inb-bubble {
+  background: var(--bubble-out);
+  color: var(--bubble-out-ink);
+}
+.inb-picture img {
+  display: block;
+  max-width: min(100%, 320px);
+  height: auto;
+  border-radius: 14px;
+}
+.inb-system {
+  align-self: center;
+  max-width: 90%;
+  color: var(--text-muted);
+  font-size: var(--fs-xs);
+  text-align: center;
+}
+.inb-note {
+  margin: 6px 0;
+  padding: 10px 14px;
+  border: 1px dashed var(--note-line);
+  border-radius: 14px;
+  background: var(--note-fill);
+}
+.inb-note-head {
+  margin: 0 0 4px;
+  color: var(--note-ink);
+  font-size: var(--fs-xs);
+  font-weight: 600;
+}
+.inb-note-body {
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.inb-typing {
+  margin: 0;
+  min-height: 1.4em;
+  padding: 0 16px;
+  color: var(--text-muted);
+  font-size: var(--fs-xs);
+}
+.inb-conflict {
+  margin: 8px 16px;
+  padding: 12px 14px;
+  border: 1px solid var(--warn);
+  border-radius: var(--radius-sm);
+  background: color-mix(in srgb, var(--warn) 10%, transparent);
+}
+.inb-conflict p {
+  margin: 0 0 10px;
+}
+.inb-composer {
+  padding: 10px 16px 16px;
+  border-top: 1px solid var(--border-subtle);
+}
+.inb-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 10px;
+}
+.inb-tab {
+  padding: 0 12px;
+}
+.inb-tab.is-note {
+  border-color: var(--note-line);
+}
+.inb-write {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.inb-write textarea {
+  width: 100%;
+  /* A textarea does not inherit the page's font by itself (the browser gives it a monospace one). */
+  font-family: inherit;
+  min-height: 84px;
+  resize: vertical;
+}
+.inb-file {
+  display: none;
+}
+.inb-preview {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.inb-preview img {
+  max-width: 120px;
+  max-height: 90px;
+  border-radius: 10px;
+}
+.inb-count {
+  margin-left: auto;
+  color: var(--text-muted);
+  font-size: var(--fs-xs);
+}
+.inb-count.is-over,
+.inb-problem {
+  color: var(--danger);
+}
+.inb-problem {
+  margin: 8px 0 0;
+  font-size: var(--fs-sm);
+}
+.inb-small {
+  min-height: 28px;
+  padding: 0 10px;
+  font-size: var(--fs-xs);
+}
+.inb-side {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-width: 0;
+  padding: 16px;
+  border-left: 1px solid var(--border-subtle);
+}
+.inb-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  text-align: center;
+}
+.inb-card-name {
+  margin: 0;
+  font-weight: 600;
+}
+.inb-side-title {
+  margin: 0 0 8px;
+  color: var(--text-muted);
+  font-size: var(--fs-xs);
+  font-weight: 600;
+}
+.inb-side .v2-access-lock {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+/* Saved replies */
+.inb-saved {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.inb-saved-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.inb-saved-item {
+  display: flex;
+  align-items: stretch;
+  gap: 6px;
+}
+.inb-saved-insert {
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  padding: 9px 12px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  background: var(--bg-surface-2);
+  color: var(--text);
+  font: inherit;
+  font-size: var(--fs-sm);
+  text-align: left;
+  cursor: pointer;
+}
+.inb-saved-insert:hover {
+  border-color: var(--border-strong);
+}
+.inb-saved-body {
+  color: var(--text-muted);
+  font-size: var(--fs-xs);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.inb-saved-actions {
+  display: inline-flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.inb-saved-form {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+/* A window with the sidebar beside the page: the inbox is as tall as the window under the top bar and each column
+   scrolls on its own, so the filters stay at the top of the list and the writing area at the bottom of the
+   conversation. The window itself does not scroll (only a very short window falls back to that, via min-height). */
+@media (min-width: 861px) {
+  .v2-page:has(.inb) {
+    display: flex;
+    flex-direction: column;
+    height: calc(100vh - var(--topbar-h));
+    height: calc(100dvh - var(--topbar-h));
+    min-height: 560px;
+    padding-bottom: 20px;
+  }
+  .v2-page:has(.inb) > .v2-enter {
+    display: flex;
+    flex-direction: column;
+    flex: 1 1 auto;
+    min-height: 0;
+  }
+  .inb {
+    flex: 1 1 auto;
+    grid-template-rows: minmax(0, 1fr);
+    min-height: 0;
+  }
+  .inb-list {
+    max-height: none;
+    min-height: 0;
+    overflow: hidden;
+  }
+  .inb-filters {
+    flex: none;
+    border-bottom: 1px solid var(--border-subtle);
+  }
+  .inb-rows {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+    padding-top: 8px;
+  }
+  .inb-none {
+    padding-top: 12px;
+  }
+  .inb-main,
+  .inb-conv,
+  .inb-chat {
+    min-height: 0;
+  }
+  .inb-conv {
+    grid-template-rows: minmax(0, 1fr);
+  }
+  .inb-log {
+    max-height: none;
+    min-height: 0;
+  }
+  .inb-side {
+    min-height: 0;
+    overflow-y: auto;
+  }
+}
+
+/* Not room for three columns: the details open over the conversation from a button in its header. */
+@media (max-width: 1239px) {
+  .inb {
+    --inb-list-w: clamp(260px, 26vw, 320px);
+  }
+  .inb-conv {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .inb-head .inb-details-toggle,
+  .inb-side .inb-side-close {
+    display: inline-flex;
+  }
+  .inb-side .inb-side-close {
+    align-self: flex-end;
+  }
+  .inb-side {
+    display: none;
+    position: absolute;
+    inset: 0 0 0 auto;
+    z-index: 5;
+    width: min(var(--inb-side-w), 100%);
+    overflow-y: auto;
+    background: var(--bg-surface);
+    box-shadow: -16px 0 32px -12px rgba(0, 0, 0, 0.45);
+  }
+  .inb-conv.is-side-open .inb-side {
+    display: flex;
+  }
+}
+
+/* A phone: the list and the conversation take turns, and the details cover the conversation while open. */
+@media (max-width: 760px) {
+  .inb {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .inb.has-selected .inb-list,
+  .inb:not(.has-selected) .inb-main {
+    display: none;
+  }
+  .inb-list {
+    max-height: none;
+    border-right: 0;
+  }
+  .inb-back {
+    display: inline-flex;
+  }
+  .inb-side {
+    width: 100%;
+    border-left: 0;
+  }
+  .inb-msg {
+    max-width: 92%;
+  }
+}
