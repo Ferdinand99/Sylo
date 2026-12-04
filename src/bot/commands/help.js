@@ -39,7 +39,7 @@ export const GROUPS = [
   },
   { name: 'Shop', commands: ['shop', 'buy', 'inventory', 'collection'] },
   { name: 'Community', commands: ['afk', 'birthday', 'quote', 'intro', 'apply', 'application'] },
-  { name: 'Roles', commands: ['temprole'] },
+  { name: 'Roles', commands: ['temprole', 'live'] },
   {
     name: 'Moderation',
     commands: [

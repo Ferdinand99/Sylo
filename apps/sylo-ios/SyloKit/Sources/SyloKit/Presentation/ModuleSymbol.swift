@@ -43,6 +43,7 @@ public enum ModuleSymbol {
         "calendar": "calendar",
         "lightbulb": "lightbulb",
         "hourglass": "hourglass",
+        "radio": "dot.radiowaves.left.and.right",
         "threads": "bubble.left.and.bubble.right",
         "quote": "quote.bubble",
         "id-card": "person.text.rectangle",

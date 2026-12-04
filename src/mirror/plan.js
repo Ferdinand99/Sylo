@@ -22,10 +22,11 @@ import { moduleGrantSites } from '../web/middleware/roleGrants.js';
 
 /**
  * Modules whose settings are never copied: the ones that hold the operator's own keys (ownerOnly), and the bridge,
- * which has link state of its own. Every other module of the registry is copied; a test fails when a new module
- * is neither, so each new module is decided on purpose.
+ * which has link state of its own, and the live role, which Fluxer cannot run (no presence) and whose role is one
+ * Sylo created on Discord. Every other module of the registry is copied; a test fails when a new module is neither,
+ * so each new module is decided on purpose.
  */
-export const NOT_COPIED_MODULES = Object.freeze(['apple-connect', 'bridge']);
+export const NOT_COPIED_MODULES = Object.freeze(['apple-connect', 'bridge', 'live-role']);
 
 /**
  * The settings of one module as they go to Fluxer, with the same checks the dashboard makes when someone saves them:

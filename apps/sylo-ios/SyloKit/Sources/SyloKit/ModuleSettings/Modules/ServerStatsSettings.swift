@@ -28,9 +28,9 @@ public struct ServerStatsPage: ModuleSettingsPage {
     }
 }
 
-/// What a stat channel counts.
+/// What a stat channel counts. `online` (members not offline) needs presence, which only Discord sends.
 public enum ServerStatsStat: String, Codable, Sendable, CaseIterable {
-    case members, humans, bots, roles, channels, boosts
+    case members, humans, bots, roles, channels, boosts, online
 
     public init(from decoder: any Decoder) throws {
         self = ServerStatsStat(rawValue: try decoder.singleValueContainer().decode(String.self)) ?? .members

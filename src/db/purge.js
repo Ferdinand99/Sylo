@@ -67,6 +67,7 @@ import './applications.js';
 import './economy.js';
 import './economyShop.js';
 import './publicLook.js';
+import './liveRole.js';
 import { purgeBridgeGuild } from './bridge.js';
 import { purgeMirrorOf } from './mirror.js';
 
@@ -127,6 +128,7 @@ export const GUILD_TABLES = [
   'collectible_images',
   'guild_public_look',
   'public_look_images',
+  'live_role_optouts',
   // The requests nobody has accepted yet. The links name two servers (guild_a, guild_b), so they go
   // through purgeBridgeGuild() in purgeGuild() below.
   'bridge_codes',
@@ -253,6 +255,8 @@ const userStmts = {
   // The record that they were welcomed, on joining or on a role gain (modules/welcome.js): only the time.
   // It is deleted like the rest of their data, so a later role gain can welcome them again.
   welcomeSent: prepare('DELETE FROM welcome_sent WHERE guild_id = ? AND user_id = ?'),
+  // The live role opt-out (modules/liveRole.js): deleting it opts the member back in.
+  liveRoleOptOut: prepare('DELETE FROM live_role_optouts WHERE guild_id = ? AND user_id = ?'),
   introductionsClear: prepare(
     "UPDATE introductions SET answers = '{}', updated_at = ? WHERE guild_id = ? AND user_id = ?"
   ),
@@ -340,7 +344,7 @@ async function scrubApplicationHistory(guildId, userId) {
  * `names`: the labels the person's dashboard account carries (src/web/lib/legacyDeciderNames.js, only for
  * someone with staff access in the server), for the appeals they decided before Sylo
  * stored who decided by id: those only have the name ("<name> (dashboard)").
- * @returns {{ keptCases: number, leveling: number, tickets: number, ticketMessages: number, appeals: number, afk: number, birthdays: number, giveawayEntries: number, eventSignups: number, eventsHosted: number, suggestionVotes: number, suggestions: number, suggestionDecisions: number, tempRoles: number, tempRoleAdders: number, quotes: number, quotesSaved: number, introductions: number, welcomeSent: number, applications: number, applicationsDecided: number, economyAccounts: number, economyTransactions: number, economyNames: number, economyInventory: number, economyFulfilled: number, invites: number, pollsCreated: number, giveawaysHosted: number, tempVoiceOwned: number, verificationKicks: number, ticketsClosed: number, appealsDecided: number, ticketStaffMessages: number, applicationHistory: number, configHistory: number }}
+ * @returns {{ keptCases: number, leveling: number, tickets: number, ticketMessages: number, appeals: number, afk: number, birthdays: number, giveawayEntries: number, eventSignups: number, eventsHosted: number, suggestionVotes: number, suggestions: number, suggestionDecisions: number, tempRoles: number, tempRoleAdders: number, quotes: number, quotesSaved: number, introductions: number, welcomeSent: number, liveRoleOptOut: number, applications: number, applicationsDecided: number, economyAccounts: number, economyTransactions: number, economyNames: number, economyInventory: number, economyFulfilled: number, invites: number, pollsCreated: number, giveawaysHosted: number, tempVoiceOwned: number, verificationKicks: number, ticketsClosed: number, appealsDecided: number, ticketStaffMessages: number, applicationHistory: number, configHistory: number }}
  */
 // `keepIntroduction`: leave the introduction row (the card message could not be deleted, so the row
 // is what lets it be removed later). `keepTempRoles`: role ids whose temporary-role record stays
@@ -386,6 +390,7 @@ export async function forgetUser(
   if (keepIntroduction) await userStmts.introductionsClear.run(Date.now(), guildId, userId);
   else introductions = (await userStmts.introductions.run(guildId, userId)).changes;
   const welcomeSent = (await userStmts.welcomeSent.run(guildId, userId)).changes;
+  const liveRoleOptOut = (await userStmts.liveRoleOptOut.run(guildId, userId)).changes;
   const keepApps = keepApplicationIds.map(Number).filter(Number.isInteger);
   let applications;
   if (keepApps.length) {
@@ -443,6 +448,7 @@ export async function forgetUser(
     quotesSaved,
     introductions,
     welcomeSent,
+    liveRoleOptOut,
     applications,
     applicationsDecided,
     economyAccounts: economy.account,
@@ -734,6 +740,13 @@ const USER_DATA_SOURCES = [
     order: 'gu',
     countSql: 'SELECT COUNT(*) AS n FROM welcome_sent WHERE guild_id = ? AND user_id = ?',
     rowsSql: 'SELECT guild_id, user_id, sent_at FROM welcome_sent WHERE guild_id = ? AND user_id = ?',
+  },
+  {
+    key: 'liveRoleOptOut',
+    label: 'Live role opt-out (you asked Sylo never to give you the live role here)',
+    order: 'gu',
+    countSql: 'SELECT COUNT(*) AS n FROM live_role_optouts WHERE guild_id = ? AND user_id = ?',
+    rowsSql: 'SELECT guild_id, user_id FROM live_role_optouts WHERE guild_id = ? AND user_id = ?',
   },
   {
     key: 'applications',

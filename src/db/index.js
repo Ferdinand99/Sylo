@@ -1784,6 +1784,18 @@ export const MIGRATIONS = [
       .some((c) => c.name === 'last_error_at');
     if (!has) database.exec('ALTER TABLE mirror_pairs ADD COLUMN last_error_at INTEGER NOT NULL DEFAULT 0;');
   },
+
+  // Live role (src/db/liveRole.js, which bootstraps the same table on Postgres): the members who opted out
+  // with /live optout. Nothing else of the module is stored.
+  (database) => {
+    database.exec(`
+      CREATE TABLE IF NOT EXISTS live_role_optouts (
+        guild_id TEXT NOT NULL,
+        user_id  TEXT NOT NULL,
+        PRIMARY KEY (guild_id, user_id)
+      );
+    `);
+  },
 ];
 
 /** Highest schema version this build knows how to run. */

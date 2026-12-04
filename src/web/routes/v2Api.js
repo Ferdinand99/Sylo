@@ -208,7 +208,14 @@ import {
   normaliseModerationConfig,
   THRESHOLD_ACTIONS,
 } from '../../modules/moderation.js';
-import { normaliseServerStats, STAT_TYPES } from '../../modules/serverStats.js';
+import { normaliseServerStats, statTypesFor } from '../../modules/serverStats.js';
+import {
+  afterLiveRoleChange,
+  createLiveRole,
+  liveRoleInput,
+  normaliseLiveRoleConfig,
+  retireLiveRole,
+} from '../../modules/liveRole.js';
 import { normaliseAutoresponder, AR_MATCH_MODES, AR_PLACEHOLDERS } from '../../modules/autoresponder.js';
 import { normaliseInviteTrackerConfig } from '../../modules/inviteTracker.js';
 import { topInviters, inviterCount, setBonus } from '../../db/inviteTracker.js';
@@ -339,7 +346,7 @@ import {
 } from '../../db/backup.js';
 import { roleRisks, lastRolePrivileges, ROLE_DOCS_URL } from '../../db/dbRole.js';
 import { offsiteBackupStatus } from '../../db/offsiteBackup.js';
-import { BETA_PAGES, MODULES, getModule } from '../../modules/registry.js';
+import { BETA_PAGES, MODULES, getModule, missingIntents, moduleOnPlatform } from '../../modules/registry.js';
 import { timeAgo, formatUptime, formatBytes } from '../lib/format.js';
 import { log } from '../../lib/log.js';
 import { refreshPagePosts } from '../../modules/events.js';
@@ -696,16 +703,24 @@ router.post(
     const ids = [
       ...new Set(
         (Array.isArray(req.body.ids) ? req.body.ids : []).filter(
-          (id) => getModule(id) && (!getModule(id).ownerOnly || isOwner(req))
+          (id) =>
+            getModule(id) &&
+            (!getModule(id).ownerOnly || isOwner(req)) &&
+            moduleOnPlatform(getModule(id), platformOfGuild(req.guild))
         )
       ),
     ];
     const enabled = Boolean(req.body.enabled);
+    // The live role is never switched on without the intents it needs (it would see nobody streaming).
+    if (enabled && ids.includes('live-role') && liveRoleBlocked(req.guild))
+      ids.splice(ids.indexOf('live-role'), 1);
     // Switching modules on brings back what their settings hand out: if the person may not do that for one of
     // them, none is switched on (a half-applied bulk change would be shown wrongly by the page).
     if (enabled) await checkSwitchOn(req.guild.id, ids);
     for (const id of ids) {
+      const wasLiveRole = id === 'live-role' ? await getGuildModule(req.guild.id, id) : null;
       await setGuildModule(req.guild.id, id, { enabled });
+      if (wasLiveRole) liveRoleSwitched(req.guild, wasLiveRole);
       if (id === 'introductions' && !enabled) cancelIntroductionSessions(req.guild.id);
       if (id === 'applications' && !enabled) cancelApplicationSessions(req.guild.id);
       if (id === 'events') {
@@ -740,6 +755,21 @@ router.post(
   })
 );
 
+/** Whether the live role is missing an intent it needs on this server (Discord only; Fluxer is refused anyway). */
+function liveRoleBlocked(guild) {
+  return platformOfGuild(guild) === 'discord' && missingIntents(getModule('live-role')).length > 0;
+}
+
+/**
+ * The live role after its switch moved (see afterLiveRoleChange): switched off, Sylo takes the role off
+ * everyone; switched on, it goes to whoever is streaming now. In the background: the switch answers at once.
+ */
+function liveRoleSwitched(guild, before) {
+  afterLiveRoleChange(guild, { prevConfig: before?.config, prevEnabled: Boolean(before?.enabled) }).catch(
+    (err) => log.warn('live-role', 'the work after the switch failed:', err.message)
+  );
+}
+
 // Toggle a module on/off. Per-module side effects on enable/disable: re-sync custom commands,
 // prime the invite-tracker cache, push/tear down automod's native Discord AutoMod rules.
 router.post(
@@ -748,7 +778,19 @@ router.post(
     const mod = getModule(req.params.moduleId);
     if (!mod) return res.status(404).json({ error: 'Unknown module' });
     const enabled = Boolean(req.body?.enabled);
+    // A module this platform cannot run is never switched on (switching it off is always allowed).
+    if (enabled && !moduleOnPlatform(mod, platformOfGuild(req.guild))) {
+      return res.status(400).json({ error: `${mod.name} is not available on this platform.` });
+    }
+    if (enabled && mod.id === 'live-role' && liveRoleBlocked(req.guild)) {
+      return res.status(400).json({
+        error:
+          'The live role needs the Presence and Server Members intents, which this Sylo does not request.',
+      });
+    }
+    const wasLiveRole = mod.id === 'live-role' ? await getGuildModule(req.guild.id, mod.id) : null;
     await setGuildModule(req.guild.id, mod.id, { enabled });
+    if (wasLiveRole) liveRoleSwitched(req.guild, wasLiveRole);
     // Members in the middle of the questions are told it stopped.
     if (mod.id === 'introductions' && !enabled) cancelIntroductionSessions(req.guild.id);
     if (mod.id === 'applications' && !enabled) cancelApplicationSessions(req.guild.id);
@@ -1411,7 +1453,8 @@ router.get(
     res.json({
       config: normaliseServerStats(cfg),
       voiceChannels: guildVoiceChannels(req.guild),
-      statTypes: STAT_TYPES,
+      // "Online members" needs presence, which Fluxer does not send: it is not offered there.
+      statTypes: statTypesFor(req.guild),
     });
   })
 );
@@ -1430,6 +1473,110 @@ router.post(
       detail: 'settings saved',
     });
     res.json({ config });
+  })
+);
+
+/** The live role as the settings page shows it: its name, or that it was deleted. */
+function liveRoleView(guild, cfg) {
+  if (!cfg.roleId) return null;
+  const role = guild.roles.cache.get(cfg.roleId);
+  return role
+    ? { id: role.id, name: role.name, deleted: false }
+    : { id: cfg.roleId, name: '', deleted: true };
+}
+
+const liveRolePage = (guild, cfg) => ({
+  config: cfg,
+  role: liveRoleView(guild, cfg),
+  channels: guildTextChannels(guild),
+  roles: assignableRoles(guild),
+  // Fluxer sends no presence: the page says so instead of offering settings that do nothing.
+  available: moduleOnPlatform(getModule('live-role'), platformOfGuild(guild)),
+  missingIntents: platformOfGuild(guild) === 'discord' ? missingIntents(getModule('live-role')) : [],
+});
+
+router.get(
+  '/guilds/:guildId/modules/live-role/config',
+  asyncHandler(async (req, res) => {
+    const { config: cfg } = await getGuildModule(req.guild.id, 'live-role');
+    res.json(liveRolePage(req.guild, normaliseLiveRoleConfig(cfg)));
+  })
+);
+
+// The role is one Sylo creates (see modules/liveRole.js): a form can keep it or clear it, never name another.
+router.post(
+  '/guilds/:guildId/modules/live-role/config',
+  asyncHandler(async (req, res) => {
+    const guild = req.guild;
+    if (!moduleOnPlatform(getModule('live-role'), platformOfGuild(guild))) {
+      return res.status(400).json({ error: 'Live role is not available on this platform.' });
+    }
+    const before = await getGuildModule(guild.id, 'live-role');
+    const { config, droppedRole } = liveRoleInput(req.body, before.config);
+    if (droppedRole) {
+      return res
+        .status(400)
+        .json({ error: 'Create the live role with the button: Sylo only uses a role it made.' });
+    }
+    if (config.requiredRoleId && !guild.roles.cache.get(config.requiredRoleId)) config.requiredRoleId = '';
+    if (
+      config.announceChannelId &&
+      !guildTextChannels(guild).some((c) => c.id === config.announceChannelId)
+    ) {
+      config.announceChannelId = '';
+    }
+    await setGuildModule(guild.id, 'live-role', { config });
+    await recordAudit(guild.id, {
+      actor: moderatorDisplayName(req),
+      action: 'module:live-role',
+      detail: 'settings saved',
+    });
+    afterLiveRoleChange(guild, { prevConfig: before.config, prevEnabled: before.enabled }).catch((err) =>
+      log.warn('live-role', 'the work after saving failed:', err.message)
+    );
+    res.json(liveRolePage(guild, config));
+  })
+);
+
+// "Create live role": Sylo makes a plain role at the bottom of the role list and uses it from now on. An earlier
+// live role is deleted when nobody has it; otherwise it comes off everyone and the admin is told to delete it.
+router.post(
+  '/guilds/:guildId/modules/live-role/create-role',
+  platformActionLimit,
+  asyncHandler(async (req, res) => {
+    const guild = req.guild;
+    if (!moduleOnPlatform(getModule('live-role'), platformOfGuild(guild))) {
+      return res.status(400).json({ error: 'Live role is not available on this platform.' });
+    }
+    const before = await getGuildModule(guild.id, 'live-role');
+    const prev = normaliseLiveRoleConfig(before.config);
+    const made = await createLiveRole(guild);
+    if (made.error) return res.status(400).json({ error: made.error });
+    // Only the new role counts as Sylo's from now on: an old one can never be picked again (it may be repurposed).
+    const config = normaliseLiveRoleConfig({
+      ...prev,
+      roleId: made.role.id,
+      createdRoleIds: [made.role.id],
+      paused: '',
+    });
+    try {
+      // The rank rule of the dashboard applies (roleGrants.js): the person may only set up a role below their own.
+      await setGuildModule(guild.id, 'live-role', { config });
+    } catch (err) {
+      await made.role.delete('The live role could not be saved').catch(() => {});
+      throw err;
+    }
+    await recordAudit(guild.id, {
+      actor: moderatorDisplayName(req),
+      action: 'module:live-role',
+      detail: `created the live role @${made.role.name}`,
+    });
+    // The role it replaces: deleted when nobody has it, otherwise kept with a note (and taken off everyone below).
+    const retired = prev.roleId ? await retireLiveRole(guild, prev.roleId) : { note: '' };
+    afterLiveRoleChange(guild, { prevConfig: before.config, prevEnabled: before.enabled }).catch((err) =>
+      log.warn('live-role', 'the work after creating the role failed:', err.message)
+    );
+    res.json({ ...liveRolePage(guild, config), note: retired.note });
   })
 );
 
