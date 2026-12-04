@@ -61,7 +61,8 @@ import { normaliseStickyConfig } from '../../modules/sticky.js';
 import { normaliseSuggestionsConfig } from '../../modules/suggestions.js';
 import { normaliseTempRolesConfig } from '../../modules/tempRoles.js';
 import { normaliseTempVoiceConfig } from '../../modules/tempVoice.js';
-import { normaliseTicketsConfig } from '../../modules/tickets.js';
+import { normaliseTicketsConfigKeeping } from '../../modules/tickets.js';
+import { webBlockReason } from '../../modules/lib/ticketsWebStatus.js';
 import { normaliseTwitchConfig } from '../../modules/twitchAlerts.js';
 import { normaliseVerificationConfig, ensureVerifyMessage } from '../../modules/verification.js';
 import { normaliseWelcomeChannelConfig } from '../../modules/welcomeChannel.js';
@@ -289,8 +290,11 @@ const IMPORTERS = {
   appeals: { prepare: (c) => normaliseAppealsConfig(c) },
   giveaways: { prepare: (c) => normaliseGiveawaysConfig(c) },
   tickets: {
-    prepare: (c, _prev, guild) => {
-      const config = normaliseTicketsConfig(c);
+    // What is stored for web tickets stays (a file from before they existed, or from another server, must not switch
+    // them off or bring that server's panels along): the panels are always this server's own, and web tickets are
+    // switched on by a file only where this instance can run them.
+    prepare: (c, prev, guild) => {
+      const config = normaliseTicketsConfigKeeping(c, prev, guild, { enableWeb: !webBlockReason(guild) });
       config.staffRoles = withoutEveryone(guild.id, config.staffRoles);
       return config;
     },

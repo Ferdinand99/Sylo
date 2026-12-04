@@ -234,6 +234,43 @@ address): Basic auth over plain http sends the password in clear text.
 
 ---
 
+## Web tickets
+
+[Web tickets](modules/tickets.md#web-tickets) (a member chats with staff on a page, from a link in a
+channel) need a few things from the instance. The Tickets settings page checks each one and says what is
+missing; web tickets cannot be switched on until it is there.
+
+- **`DASHBOARD_URL`.** The link in a panel, and in the DM that tells a member about a reply, is
+  `<DASHBOARD_URL>/support/<code>`. Without `DASHBOARD_URL` that link cannot be made: the page refuses
+  to switch web tickets on or to publish a panel, and a DM to the bot (with DM tickets off) cannot be
+  answered with a link. Set it to the public address of the dashboard, as for the login redirects.
+- **Dashboard sign-in** (not open mode). Members sign in to chat, so an instance without a login has no
+  members to know; the page is not available there. A **Fluxer** server also needs `FLUXER_CLIENT_SECRET` (the
+  Fluxer sign-in), a Discord server needs the Discord one.
+- **Where the pictures live.** Pictures sent in tickets are files in `ticket-files/`, **inside the data
+  folder** (the folder of `DATABASE_PATH`, `/app/data` in the image), also when the database is PostgreSQL.
+  **The data folder must be a mounted volume** (the `./data:/app/data` of `docker-compose.yml`): without
+  one the pictures are lost whenever the container is replaced, and the settings page warns when it sees
+  that. Mount it **before** Sylo starts (with an encrypted volume: unlock it first), or pictures written
+  in the meantime go to the folder underneath the mount and are hidden once it is mounted.
+- **Pictures are not in the database backup** (the snapshots, the `pg_dump`, the off-site copies and the
+  config export): back up `ticket-files/` with the rest of the data folder. After a restore from a
+  backup that has no pictures, a ticket's picture place says "Image no longer available"; nothing else is
+  lost. A daily clean-up removes picture files that no database record knows about, so a restore of an
+  older database also tidies the folder.
+- **One process.** The live updates (the connections that tell a page "something changed") and the
+  limits on messages, new tickets and pictures are kept **in the memory of the one Sylo process**: that is how
+  Sylo runs (one process per database). With a second process on the same database (for example behind a
+  load balancer) a page connected to one would not hear changes made through the other (it falls back to
+  asking every 6 seconds), and each process counts the limits on its own. A restart closes the
+  connections, and the pages connect again by themselves.
+- **Limits in memory.** At most 1000 live connections in all, 5 per account (2 for member pages and 3 for the
+  staff inbox: an older tab of the same person is told to ask by itself instead), 2 picture uploads being read
+  at once (the rest are told to try again), and 3 new tickets an hour, 20 messages a minute and 10 pictures per 10
+  minutes for each member and server.
+
+---
+
 ## Behind a reverse proxy
 
 Set `DASHBOARD_URL` to the public URL and proxy to `127.0.0.1:${WEB_PORT}`. Sylo
@@ -410,6 +447,10 @@ move the schema forward; Sylo runs a `quick_check` on boot and logs corruption.
 
 Per-server module config can also be exported as JSON from **General → Backup**.
 
+**Ticket pictures are not in the database.** Pictures sent in [web tickets](modules/tickets.md#web-tickets) are
+files in `ticket-files/` in the data folder, and neither a snapshot, a `pg_dump` nor an off-site copy holds them:
+back that folder up with the rest of the data folder (see [Web tickets](#web-tickets)).
+
 ---
 
 ## Upgrades and rollback
@@ -480,6 +521,14 @@ and the Sylo app shows the same to operators (see [mobile-app.md](mobile-app.md#
 
 ### Upgrading to 5.4
 
+- **Tickets: the upgrade is one way.** Web tickets let a member have a DM ticket and web tickets open at the same
+  time, and the database changes to allow that. After 5.4 has run, going back to 5.3 on the same database fails
+  as soon as a member has a DM ticket and a web ticket open (5.3 expects one open ticket per member; on
+  PostgreSQL it will not start, on SQLite it would send DMs into web tickets). **To go back, restore the
+  database backup from before the upgrade** (Sylo takes a `sylo-premigrate-vN-*` snapshot first). Pictures sent
+  in web tickets stay in `ticket-files/` and are not part of that backup.
+- **New: web tickets, off by default.** Nothing changes until an admin switches them on under **Tickets**. See
+  [Web tickets](#web-tickets): they need `DASHBOARD_URL`, a dashboard sign-in, and the data folder as a mounted volume.
 - **New: the Presence intent, off by default.** The new Live role module and the **Online
   members** server statistic need it. An upgrade changes nothing until you turn it on: switch on
   **Presence Intent** on the Discord Developer Portal (**Bot → Privileged Gateway Intents**), then

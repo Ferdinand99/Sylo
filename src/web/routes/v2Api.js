@@ -117,7 +117,11 @@ import {
   XP_RATES,
   syncRewards,
 } from '../../modules/leveling.js';
-import { normaliseTicketsConfig } from '../../modules/tickets.js';
+import { normaliseTicketsConfigKeeping } from '../../modules/tickets.js';
+import { normaliseWebConfig } from '../../modules/lib/ticketsWebConfig.js';
+import { webBlockReason } from '../../modules/lib/ticketsWebStatus.js';
+import { webInfo, withTicketsLock } from '../../modules/ticketsWeb.js';
+import { closeMemberStreams } from '../lib/ticketHub.js';
 import { levelFromXp } from '../../modules/lib/levels.js';
 import {
   SCHEDULE_PRESETS,
@@ -2026,19 +2030,26 @@ router.post(
   })
 );
 
+// What the settings page shows of the tickets config: the older fields, and the web tickets settings (with the panels as
+// stored: which message each one is is known only here, a client never sends it).
+const ticketsConfigView = (cfg, guild) => ({
+  greeting: cfg.greeting || '',
+  closeMessage: cfg.closeMessage || '',
+  notifyChannel: cfg.notifyChannel || '',
+  staffRoles: Array.isArray(cfg.staffRoles) ? cfg.staffRoles : [],
+  transcriptRetentionDays: Number(cfg.transcriptRetentionDays) || 0,
+  showMessageInAlert: Boolean(cfg.showMessageInAlert),
+  dmEnabled: cfg.dmEnabled !== false,
+  web: normaliseWebConfig(cfg.web, guild),
+});
+
 router.get(
   '/guilds/:guildId/modules/tickets/config',
   asyncHandler(async (req, res) => {
     const { config: cfg } = await getGuildModule(req.guild.id, 'tickets');
     res.json({
-      config: {
-        greeting: cfg.greeting || '',
-        closeMessage: cfg.closeMessage || '',
-        notifyChannel: cfg.notifyChannel || '',
-        staffRoles: Array.isArray(cfg.staffRoles) ? cfg.staffRoles : [],
-        transcriptRetentionDays: Number(cfg.transcriptRetentionDays) || 0,
-        showMessageInAlert: Boolean(cfg.showMessageInAlert),
-      },
+      config: ticketsConfigView(cfg, req.guild),
+      webInfo: await webInfo(req.guild, { editor: requestCan(req, 'edit') }),
       channels: guildTextChannels(req.guild),
       roles: assignableRoles(req.guild),
     });
@@ -2048,15 +2059,37 @@ router.get(
 router.post(
   '/guilds/:guildId/modules/tickets/config',
   asyncHandler(async (req, res) => {
-    const config = normaliseTicketsConfig(req.body);
-    config.staffRoles = withoutEveryone(req.guild.id, config.staffRoles);
-    await setGuildModule(req.guild.id, 'tickets', { config });
-    await recordAudit(req.guild.id, {
+    const key = req.guild.id;
+    // One at a time with the panel and link changes, and read when its turn comes: what is stored for web tickets (the
+    // panels above all) is kept, whatever this body says about it.
+    const result = await withTicketsLock(key, async () => {
+      const { config: stored } = await getGuildModule(key, 'tickets');
+      const was = normaliseWebConfig(stored.web, req.guild);
+      const config = normaliseTicketsConfigKeeping(req.body, stored, req.guild);
+      if (config.web.enabled && !was.enabled) {
+        const reason =
+          webBlockReason(req.guild) ??
+          (config.web.categories.length
+            ? null
+            : 'Add at least one category before you switch web tickets on.');
+        if (reason) return { error: reason };
+      }
+      config.staffRoles = withoutEveryone(key, config.staffRoles);
+      await setGuildModule(key, 'tickets', { config });
+      return { config, was };
+    });
+    if (result.error) return res.status(400).json({ error: result.error });
+    await recordAudit(key, {
       actor: moderatorDisplayName(req),
       action: 'module:tickets',
       detail: 'settings saved',
     });
-    res.json({ config });
+    // Members on the page when it is switched off are told at once, not at the next check.
+    if (result.was.enabled && !result.config.web.enabled) closeMemberStreams(key, 'web_off');
+    res.json({
+      config: ticketsConfigView(result.config, req.guild),
+      webInfo: await webInfo(req.guild, { editor: true }),
+    });
   })
 );
 

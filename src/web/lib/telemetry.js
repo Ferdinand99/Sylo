@@ -62,6 +62,10 @@ export function telemetryScript(settings) {
   const c = JSON.stringify(settings).replace(/</g, '\\u003c');
   return `(function () {
   var c = ${c};
+  // The member's web ticket pages have the server's secret link in their address (/v2/support/<token>): they report
+  // nothing, neither errors nor visits, so that link never leaves the dashboard (the same reason the EJS pages for it
+  // load no script at all).
+  if (/^\\/(v2\\/)?support(\\/|$)/.test(String(window.location && window.location.pathname))) return;
   function load(src, attrs, onload) {
     var s = document.createElement('script');
     s.src = src;
@@ -72,14 +76,30 @@ export function telemetryScript(settings) {
   }
   // A page's address can carry a credential in its query or fragment (the OAuth error page has
   // ?code= and ?state=, verify and appeal links have ?t=). Reports keep the path only.
+  // The secret link of a server's web tickets (support/<32 hex>, under /v2/, /api/v2/ or alone) is a credential too. The
+  // pages that hold it load no script, and the dashboard's links to them are full page loads, so nothing here should ever
+  // see it; this is for the case where something still did (a page that navigated there without a reload).
+  var SUPPORT_TOKEN = /(\\bsupport\\/)[0-9a-f]{32}\\b/gi;
+  function hideToken(t) {
+    return typeof t === 'string' ? t.replace(SUPPORT_TOKEN, '$1:token') : t;
+  }
   function scrubUrl(u) {
     if (typeof u !== 'string' || !u) return u;
     try {
       var x = new URL(u, window.location.href);
-      return x.origin + x.pathname;
+      return hideToken(x.origin + x.pathname);
     } catch (e) {
-      return u.split(/[?#]/)[0];
+      return hideToken(u.split(/[?#]/)[0]);
     }
+  }
+  // Every text of a report, wherever the SDK put it (the message, the transaction, an error's text, a frame's file, a tag).
+  function hideTokenDeep(v, depth) {
+    if (typeof v === 'string') return hideToken(v);
+    if (!v || typeof v !== 'object' || depth > 8) return v;
+    for (var k in v) {
+      if (Object.prototype.hasOwnProperty.call(v, k)) v[k] = hideTokenDeep(v[k], depth + 1);
+    }
+    return v;
   }
   function scrubCrumb(b) {
     if (!b) return b;
@@ -88,8 +108,9 @@ export function telemetryScript(settings) {
       ['url', 'from', 'to'].forEach(function (k) {
         if (typeof d[k] === 'string') d[k] = scrubUrl(d[k]);
       });
+      hideTokenDeep(d, 0);
     }
-    if (typeof b.message === 'string') b.message = b.message.replace(/([?&][^=\\s&#]+=)[^&\\s#]*/g, '$1***');
+    if (typeof b.message === 'string') b.message = hideToken(b.message.replace(/([?&][^=\\s&#]+=)[^&\\s#]*/g, '$1***'));
     return b;
   }
   load('/vendor/sentry.min.js', {}, function () {
@@ -113,14 +134,16 @@ export function telemetryScript(settings) {
         }
         var crumbs = event.breadcrumbs;
         if (crumbs) (Array.isArray(crumbs) ? crumbs : crumbs.values || []).forEach(scrubCrumb);
-        return event;
+        return hideTokenDeep(event, 0);
       },
       initialScope: {
         tags: { component: 'dashboard', dashboard: 'v2' }
       }
     });
   });
-  if (c.visits) load(c.visits.src, { 'data-key': c.visits.key });
+  // Keen Kestrel counts a page view when the address changes without a reload too; it does not count these paths at all
+  // (k.js checks the address at the moment it would send), so a visit to a member page never carries the link.
+  if (c.visits) load(c.visits.src, { 'data-key': c.visits.key, 'data-exclude': '/support/*,/v2/support/*' });
 })();
 `;
 }

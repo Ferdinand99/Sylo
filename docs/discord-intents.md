@@ -38,7 +38,7 @@ Sylo reads the text of normal messages only in servers that turn on these module
 | Auto-moderation | Checks new and edited messages against the server's filters | [automod](modules/automod.md), [honeypot](modules/honeypot.md) |
 | Server logging | Posts edited and deleted messages to the server's log channel | [logging](modules/logging.md) |
 | Counting, auto-responder, starboard | Act on the text of a message | [counting](modules/counting.md), [autoresponder](modules/autoresponder.md), [starboard](modules/starboard.md) |
-| Tickets (modmail) | Keeps the conversation between a member and staff | [tickets](modules/tickets.md) |
+| Tickets (modmail) | Keeps the conversation between a member and staff. A web ticket is written on a web page, not read from a channel, so web tickets use no intent of their own | [tickets](modules/tickets.md) |
 | Quote board | Keeps a message a member chooses to save | [quote board](modules/quote-board.md) |
 | Discord ↔ Fluxer bridge (beta) | Relays messages between two linked channels; for 30 days Sylo keeps only message IDs, a hash and a few short pieces of text (a reply quote, sticker, file and poll text), see the [privacy policy](privacy-policy.md) | [bridge](modules/bridge.md) |
 

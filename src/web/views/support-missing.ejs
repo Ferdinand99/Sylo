@@ -1,0 +1,29 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="robots" content="noindex, nofollow, noarchive" />
+  <title>Sylo — Page unavailable</title>
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+  <script src="/theme.js"></script>
+  <link rel="stylesheet" href="/public.css" />
+</head>
+<body>
+  <%# The one answer for every address that has no support page: an unknown or replaced link, web tickets switched
+      off, a server Sylo is not in. It holds nothing about any server (no name, no icon, no look), and it loads no
+      visit-count script: the address that led here holds the server's secret token, and the stats service must not
+      get it. %>
+  <main class="auth-wrap">
+    <div class="auth-brand">
+      <img src="/favicon.svg" alt="" width="36" height="36" />
+      <span>Sylo</span>
+    </div>
+    <section class="card auth-card">
+      <h1 class="auth-title">No support page here</h1>
+      <p class="muted">There is no support page at this address. The link may be old or mistyped. Ask the server's staff for a new one.</p>
+    </section>
+<%- include('partials/powered', { cls: 'auth-foot' }) %>
+  </main>
+</body>
+</html>

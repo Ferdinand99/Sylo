@@ -1,0 +1,44 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="robots" content="noindex, nofollow, noarchive" />
+  <meta name="referrer" content="no-referrer" />
+  <title>Contact the staff — <%= guildName %></title>
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+  <script src="/theme.js"></script>
+  <link rel="stylesheet" href="/public.css" />
+<%- include('partials/look') %>
+</head>
+<body<%- typeof look !== 'undefined' && look ? (look.imageUrl ? ' class="has-look has-look-image"' : ' class="has-look"') : '' %>>
+  <%# The sign-in page of a server's support address (see routes/support.js). It is shown only for a real address of a
+      server that has web tickets on; everything else gets support-missing. It loads no visit-count script: the
+      address holds the server's secret token, and the stats service must not get it. The server's icon is Sylo's own
+      copy, so the visitor's browser calls nobody but Sylo. %>
+  <main class="auth-wrap">
+    <div class="auth-brand">
+      <img src="/favicon.svg" alt="" width="36" height="36" />
+      <span>Sylo</span>
+    </div>
+    <section class="card auth-card support-card">
+      <div class="support-icon" aria-hidden="true">
+        <%# Initials sit behind the picture: if Sylo cannot fetch the icon, the empty image shows them. %>
+        <span class="support-initials"><%= initials %></span>
+        <% if (icon) { %><img src="<%= icon %>" alt="" width="88" height="88" /><% } %>
+      </div>
+      <p class="muted support-server"><%= guildName %></p>
+      <h1 class="auth-title">Contact the staff</h1>
+      <p class="muted">Ask a question, report something or get help. Your conversation stays between you and the <%= guildName %> staff.</p>
+      <div class="auth-actions">
+        <a class="btn" href="<%= href %>">Sign in with <%= label %></a>
+      </div>
+      <p class="muted small support-note">Sylo gets your name, picture and server list from <%= label %>, like any dashboard sign-in. <a href="<%= privacyUrl %>" rel="noopener noreferrer">How we handle your data</a></p>
+      <% if (dmOnReply) { %>
+        <p class="muted small support-note">When staff reply, Sylo can send you a DM so you don't miss it.</p>
+      <% } %>
+    </section>
+<%- include('partials/powered', { cls: 'auth-foot' }) %>
+  </main>
+</body>
+</html>
