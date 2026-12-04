@@ -183,6 +183,7 @@ beforeEach(() => {
   api.getTickets.mockResolvedValue(list());
   api.getTicket.mockResolvedValue(ticket());
   api.pollTicket.mockResolvedValue({ messages: [], notes: [], status: 'open' });
+  api.sendTicketTyping.mockResolvedValue({ ok: true, sent: true });
   api.getSavedReplies.mockResolvedValue({
     replies: [
       { id: 1, title: 'Thanks', body: "Thanks, we're looking into it" },
@@ -545,7 +546,6 @@ describe('TicketConversation', () => {
     expect(await screen.findByText('Mira is typing…')).toBeTruthy();
     onEvent('typing', { ticketId: 41, side: 'member', name: 'Someone else' });
     expect(screen.queryByText('Someone else is typing…')).toBeNull();
-    api.sendTicketTyping.mockResolvedValue({ ok: true });
     fireEvent.change(box, { target: { value: 'a' } });
     fireEvent.change(box, { target: { value: 'ab' } });
     expect(api.sendTicketTyping).toHaveBeenCalledTimes(1);

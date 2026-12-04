@@ -1289,7 +1289,10 @@ test('staff streams and member streams do not push each other out, and a person 
   for (let i = 0; i < 6; i += 1) tabs.push(await openStream(g('/stream'), p));
   assert.ok(await until(() => tabs[0].events.some((e) => e.event === 'bye')), 'the oldest tab got bye');
   assert.equal(tabs[0].events.find((e) => e.event === 'bye').data.reason, 'replaced');
-  assert.ok(tabs[5].events.every((e) => e.event !== 'bye'), 'the newest tab stays');
+  assert.ok(
+    tabs[5].events.every((e) => e.event !== 'bye'),
+    'the newest tab stays'
+  );
   assert.ok(!member.events.some((e) => e.event === 'bye'), 'the member stream stayed');
   const open = hub._hubStats().streams;
   assert.ok(open >= 2 && open <= 5, `${open} streams for one person, never more than five`);
