@@ -21,10 +21,11 @@
 // Writes need the CSRF token (the global csrf middleware, as for the shop and the application form). The rate limits
 // are checked before anything is written (ticketsWeb.js takes them first, and an upload is refused before it is
 // read when the member is at the limit or the body is over the size cap).
-import { accessRouter, refreshStaleMember } from '../middleware/access.js';
+import { accessRouter, refreshStaleMember, useMiddleware } from '../middleware/access.js';
 import { config as appConfig } from '../../config.js';
 import { clientKey, rateLimit } from '../middleware/rateLimit.js';
 import { asyncHandler } from '../lib/asyncHandler.js';
+import { sweepMap } from '../../lib/sweepMap.js';
 import { guildByKey, guildKey } from '../../platform/platformOf.js';
 import { isPlatformGuildId, splitPlatformGuildId } from '../../lib/platformId.js';
 import { identityFor } from '../lib/accountAuth.js';
@@ -37,6 +38,7 @@ import { ImageError, TICKET_IMAGE, acceptTicketImage, isMultipartRequest } from 
 import {
   CHAT_LIMITS,
   addMemberMessage,
+  memberMayStartTicket,
   memberTyping,
   reserveMemberImage,
   staffDisplay,
@@ -78,10 +80,31 @@ const notFound = (res) => {
   return res.status(404).json({ error: 'Not found' });
 };
 
-/** The member of a server by the person's id: the bot's cache, else one lookup. Bots are never members here. */
+/** `${server}:${person}` -> when a lookup that found no member may be tried again. */
+const notMembers = new Map();
+/** How long "not a member" is remembered: a person who just joined waits at most this long. */
+export const NOT_MEMBER_MS = 30_000;
+sweepMap(notMembers, (until, now) => until <= now, 60_000);
+/** For tests: forget who was found not to be a member. */
+export const _forgetNotMembers = () => notMembers.clear();
+
+/**
+ * The member of a server by the person's id: the bot's cache, else one lookup. Bots are never members here. A lookup that
+ * finds nobody is remembered for a short while, so a signed-in person who is no member cannot make the bot ask the
+ * platform on every one of their requests (240 a minute is the limit of this API).
+ */
 async function memberOf(guild, userId) {
-  const member = guild.members.cache.get(userId) ?? (await guild.members.fetch(userId).catch(() => null));
-  return member && !member.user?.bot ? member : null;
+  const cached = guild.members.cache.get(userId);
+  if (cached) return cached.user?.bot ? null : cached;
+  const id = `${guildKey(guild)}:${userId}`;
+  if ((notMembers.get(id) ?? 0) > Date.now()) return null;
+  const member = await guild.members.fetch(userId).catch(() => null);
+  if (!member || member.user?.bot) {
+    if (notMembers.size >= 10_000) notMembers.clear();
+    notMembers.set(id, Date.now() + NOT_MEMBER_MS);
+    return null;
+  }
+  return member;
 }
 
 /**
@@ -172,14 +195,20 @@ const fileUrl = (token, ticketId, fileId) => `/api/v2/support/${token}/tickets/$
  */
 async function conversation(open, ticket, after = 0) {
   const { key, member, token, settings } = open;
-  // One read of the whole conversation: the page needs the later messages, and the header the staff of all of it.
-  const everyone = await memberTicketMessages(key, member.id, ticket.id, 0);
-  const rows = after > 0 ? everyone.filter((m) => m.id > after) : everyone;
-  const files = await memberTicketFiles(key, member.id, ticket.id);
-  const staffIds = rows.filter((m) => m.author_kind !== 'user').map((m) => m.author_id);
-  const names = await staffDisplay(open.guild, staffIds, settings.web.showStaffNames);
+  const showNames = settings.web.showStaffNames;
+  // A poll asks for what is new, and that is all it reads. One thing needs the whole conversation: with names off a
+  // second "Staff joined the conversation" says nothing, so which of the lines to show depends on the earlier ones.
+  const readFrom = after > 0 && showNames ? after : 0;
+  const read = await memberTicketMessages(key, member.id, ticket.id, readFrom);
+  const rows = after > 0 ? read.filter((m) => m.id > after) : read;
+  const files = rows.length ? await memberTicketFiles(key, member.id, ticket.id) : [];
+  // One look-up of the staff names for everything shown (and for the header).
+  const staffIds = [...new Set(read.filter((m) => m.author_kind !== 'user').map((m) => m.author_id))];
+  const names = await staffDisplay(open.guild, staffIds, showNames);
+  const shownIds = new Set(rows.map((m) => m.id));
   const byMessage = new Map();
   for (const f of files) {
+    if (!shownIds.has(f.message_id)) continue;
     const list = byMessage.get(f.message_id) ?? [];
     list.push({
       id: f.id,
@@ -192,29 +221,36 @@ async function conversation(open, ticket, after = 0) {
   }
   let joinedShown = false;
   const messages = [];
-  for (const m of rows) {
+  for (const m of read) {
     const shown = names.get(m.author_id);
+    const visible = shownIds.has(m.id);
     const base = { id: m.id, createdAt: m.created_at, files: byMessage.get(m.id) ?? [] };
     if (m.author_kind === 'user') {
       // The ticket is the member's own, so every 'user' message is theirs.
-      messages.push({ ...base, kind: 'me', text: m.content });
+      if (visible) messages.push({ ...base, kind: 'me', text: m.content });
     } else if (m.author_kind === 'staff') {
-      messages.push({ ...base, kind: 'staff', text: m.content, name: shown.name, avatar: shown.avatar });
+      if (visible)
+        messages.push({ ...base, kind: 'staff', text: m.content, name: shown.name, avatar: shown.avatar });
     } else {
-      // A system line. With names off, a second "Staff joined the conversation" says nothing, so only one is shown.
-      if (m.content === 'joined' && !settings.web.showStaffNames) {
+      // A system line. With names off, a second "Staff joined the conversation" is left out.
+      if (m.content === 'joined' && !showNames) {
         if (joinedShown) continue;
         joinedShown = true;
       }
-      messages.push({ ...base, kind: 'system', text: systemMessageText(m.content, shown?.name ?? 'Staff') });
+      if (visible) {
+        messages.push({
+          ...base,
+          kind: 'system',
+          text: systemMessageText(m.content, shown?.name ?? 'Staff'),
+        });
+      }
     }
   }
-  // Who has answered, for the header: the staff of the whole conversation, by name and picture. With names off there
-  // is no one to show but "Staff".
-  const answered = [...new Set(everyone.filter((m) => m.author_kind === 'staff').map((m) => m.author_id))];
-  const shownStaff = await staffDisplay(open.guild, answered, settings.web.showStaffNames);
-  const staff = settings.web.showStaffNames
-    ? answered.map((id) => shownStaff.get(id)).filter(Boolean)
+  // Who wrote in what was read, for the header: names and pictures, or just "Staff" with names off. A poll gives the
+  // staff of the new messages, and the page adds them to those it has.
+  const answered = [...new Set(read.filter((m) => m.author_kind === 'staff').map((m) => m.author_id))];
+  const staff = showNames
+    ? answered.map((id) => names.get(id)).filter(Boolean)
     : answered.length
       ? [{ name: 'Staff', avatar: null }]
       : [];
@@ -326,6 +362,19 @@ router.get(
 router.post(
   '/tickets',
   guard(async (req, res, open) => {
+    // A picture is the costly case (it takes a place, is read and decoded): the topic, the hourly limit and the number
+    // of open conversations are checked first, so a member who cannot start one spends neither the allowance nor a place.
+    if (isMultipartRequest(req)) {
+      const early = await memberMayStartTicket({
+        guild: open.guild,
+        member: open.member,
+        categoryId: String(req.query.categoryId ?? ''),
+      });
+      if (early) {
+        req.resume();
+        return refusal(res, early);
+      }
+    }
     const post = await readPost(req, res, open);
     if (post.answered) return undefined;
     const { fields, image } = post;
@@ -454,6 +503,14 @@ router.get(
       }
       return undefined;
     });
+  })
+);
+
+// Everything else under this address (an unknown path, a method the routes do not have) is the same 404 as every other
+// refusal, with the same private headers, so the router's "one answer" holds without exception.
+router.use(
+  useMiddleware(function notFoundHere(_req, res) {
+    return notFound(res);
   })
 );
 

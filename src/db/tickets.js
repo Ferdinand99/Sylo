@@ -130,6 +130,26 @@ export class TicketBusyError extends Error {
 }
 
 /**
+ * Run a write again when it gave up waiting for a ticket's lock (TicketBusyError): for a step that has to happen
+ * after something that is already done (the closing message of a ticket that is closed). Any other error is thrown at
+ * once, and the last busy error is thrown when every try was busy.
+ * @template T
+ * @param {() => Promise<T>} fn
+ * @param {{ tries?: number, waitMs?: number }} [o]
+ * @returns {Promise<T>}
+ */
+export async function retryBusy(fn, { tries = 3, waitMs = 250 } = {}) {
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      return await fn();
+    } catch (err) {
+      if (!(err instanceof TicketBusyError) || attempt >= tries) throw err;
+      await new Promise((resolve) => setTimeout(resolve, waitMs * attempt));
+    }
+  }
+}
+
+/**
  * The start of a locked transaction on Postgres: a bound on how long it may wait for the lock (SET LOCAL, so it ends
  * with the transaction). Every waiter holds a pool connection while it waits, so an unbounded wait for a slow holder
  * could starve the rest of the bot of connections.

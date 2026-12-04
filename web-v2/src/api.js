@@ -319,21 +319,24 @@ function supportBody({ content = '', file = null, ...rest }) {
   form.append('file', file, file.name || 'image');
   return { body: form };
 }
-export const getSupport = (token) => apiFetch(supportBase(token));
-export const startSupportTicket = (token, { categoryId, content, file }) =>
-  apiFetch(`${supportBase(token)}/tickets`, {
+// Async on purpose: a bad token or id is a rejected promise, never a throw inside a React effect.
+export const getSupport = async (token) => apiFetch(supportBase(token));
+export const startSupportTicket = async (token, { categoryId, content, file }) =>
+  // The topic is also in the address, so the server can refuse a request that cannot start a ticket before it reads a picture.
+  apiFetch(`${supportBase(token)}/tickets?categoryId=${encodeURIComponent(String(categoryId ?? ''))}`, {
     method: 'POST',
     ...supportBody({ categoryId, content, file }),
   });
-export const getSupportTicket = (token, id) => apiFetch(`${supportBase(token)}/tickets/${ticketId(id)}`);
-export const getSupportMessages = (token, id, after = 0) =>
+export const getSupportTicket = async (token, id) =>
+  apiFetch(`${supportBase(token)}/tickets/${ticketId(id)}`);
+export const getSupportMessages = async (token, id, after = 0) =>
   apiFetch(`${supportBase(token)}/tickets/${ticketId(id)}/messages?after=${Number(after) || 0}`);
-export const sendSupportMessage = (token, id, { content, file }) =>
+export const sendSupportMessage = async (token, id, { content, file }) =>
   apiFetch(`${supportBase(token)}/tickets/${ticketId(id)}/messages`, {
     method: 'POST',
     ...supportBody({ content, file }),
   });
-export const sendSupportTyping = (token, id) =>
+export const sendSupportTyping = async (token, id) =>
   postJson(`${supportBase(token)}/tickets/${ticketId(id)}/typing`, {});
 /** Where the live stream of the member page is (read by supportStream.js). */
 export const supportStreamUrl = (token) => `${supportBase(token)}/stream`;

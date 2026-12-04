@@ -53,6 +53,10 @@ export const UPLOAD_LIMITS = {
   idleMs: 10_000,
   /** After this long the upload has to be on its way to finish within timeoutMs, or it is cut off (a slow-loris). */
   rateCheckMs: 5000,
+  /** The slowest an upload may go: a body of N bytes has rateCheckMs + max(N, floorBytes) / minBytesPerSec to arrive. */
+  minBytesPerSec: 32 * 1024,
+  /** A declared body smaller than this is judged as this big, so a tiny declared length cannot shrink the deadline to nothing. */
+  floorBytes: 64 * 1024,
   /** After a cut, the connection is closed this long later (the answer needs a moment to leave). */
   dropAfterMs: 1000,
 };
@@ -266,6 +270,16 @@ export async function acceptTicketImage(req, { owner = null, user, beforeRead } 
           cutOff('The upload is too slow. Try again with a smaller image or a better connection.');
         }
       });
+      // An absolute deadline tied to the declared size: the check above only compares the speed so far with the declared
+      // length, so a sender that declares a small body and then drips it would hold its place for the whole minute.
+      const deadlineMs = Math.min(
+        UPLOAD_LIMITS.timeoutMs,
+        UPLOAD_LIMITS.rateCheckMs +
+          (Math.max(expected, UPLOAD_LIMITS.floorBytes) / UPLOAD_LIMITS.minBytesPerSec) * 1000
+      );
+      timer(deadlineMs, () =>
+        cutOff('The upload is too slow. Try again with a smaller image or a better connection.')
+      );
       timer(UPLOAD_LIMITS.timeoutMs, () => cutOff('The upload took too long. Try again.'));
     });
     return await Promise.race([work, tooSlow]);

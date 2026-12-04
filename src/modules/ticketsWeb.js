@@ -30,12 +30,14 @@ import {
   addJoinedLine,
   addTicketMessage,
   closeTicket,
+  countOpenWeb,
   createWebTicket,
   getMemberTicket,
   getTicket,
   postMemberMessage,
   postStaffReply,
   reopenTicket,
+  retryBusy,
   setAssignee,
   setCategory,
   setWaitingOn,
@@ -54,7 +56,7 @@ import {
 import { closeTicketWithNotice, notifyStaff } from './tickets.js';
 
 /** What this file calls out to, replaceable by a test (the push relay and the image row). */
-export const _hooks = { notifyActivity: notifyTicketActivity, addFileRow };
+export const _hooks = { notifyActivity: notifyTicketActivity, addFileRow, addJoinedLine };
 
 export { CHAT_LIMITS, WEB_LIMITS, categoryLabelOf, cleanEmoji, normaliseWebConfig, systemMessageText };
 
@@ -385,6 +387,32 @@ export async function startWebTicket({ guild, member, categoryId, content, image
 }
 
 /**
+ * Could this member start a conversation now? The same refusals as startWebTicket gives for the topic, the hourly limit
+ * and the number of open conversations, but nothing is counted and nothing is written. A route asks before it reads an
+ * upload, so a member who cannot start one does not spend the image allowance or an upload place. `categoryId` is
+ * optional (a client that does not say is judged by the limits alone; startWebTicket checks it again).
+ * @returns {Promise<object | null>}  a refusal, or null when starting looks possible
+ */
+export async function memberMayStartTicket({ guild, member, categoryId }) {
+  const key = guildKey(guild);
+  const settings = await webSettings(key);
+  if (!settings.on) return refuse('disabled');
+  if (categoryId && !settings.web.categories.some((c) => c.id === String(categoryId))) {
+    return refuse('category');
+  }
+  const who = `${key}:${member.id}`;
+  if (!peek(`new:${who}`, CHAT_LIMITS.memberNewTicketsPerHour, 60 * 60_000)) {
+    const list = (windows.get(`new:${who}`) ?? []).filter((t) => Date.now() - t < 60 * 60_000);
+    const wait = list.length ? Math.max(1, Math.ceil((60 * 60_000 - (Date.now() - list[0])) / 1000)) : 1;
+    return refuse('rate', { retryAfterSec: wait });
+  }
+  if ((await countOpenWeb(key, member.id)) >= settings.web.maxOpenPerMember) {
+    return refuse('limit', { max: settings.web.maxOpenPerMember });
+  }
+  return null;
+}
+
+/**
  * A member writes in one of their conversations (text, an image, or both).
  * @param {{ ticket: object, member: object, content: string, image?: object }} o
  *   `ticket` is what getMemberTicket returned for this member; it is read again here against the member and the
@@ -482,7 +510,7 @@ function publishJoined(ticket, id) {
 /** Add the "joined" line the first time a staff member takes part in a web ticket (at most once, also in parallel). */
 async function announceJoin(ticket, staffId) {
   if (ticket.source !== 'web') return null;
-  const id = await addJoinedLine(ticket.id, staffId);
+  const id = await _hooks.addJoinedLine(ticket.id, staffId);
   if (id !== null) publishJoined(ticket, id);
   return id;
 }
@@ -696,7 +724,12 @@ export async function closeWebTicket(ticket, staffId, closingMessage) {
   // The close is the one step that decides: when somebody closed it first, nothing more is written or announced.
   if (!(await closeTicket(ticket.id, staffId))) return;
   if (text) {
-    await announceJoin(ticket, staffId);
+    // The ticket is closed now, and the closing message must not be lost: a "joined" line that is still locked after a
+    // few tries is left out, the message is not.
+    await retryBusy(() => announceJoin(ticket, staffId)).catch((err) => {
+      if (!(err instanceof TicketBusyError)) throw err;
+      log.warn('tickets', `the joined line of closed ticket #${ticket.id} was left out (busy)`);
+    });
     const message = await addTicketMessage(ticket.id, {
       authorId: staffId,
       authorKind: 'staff',

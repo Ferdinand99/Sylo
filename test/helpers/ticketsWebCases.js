@@ -1391,6 +1391,41 @@ export function webCases(prefix) {
     }
   );
 
+  add(
+    'solving with a closing message keeps the message when the "joined" line stays locked',
+    async (m, G) => {
+      const w = await env(m, G);
+      const ticket = (await open(m, w)).ticket;
+      const original = m.web._hooks.addJoinedLine;
+      let tried = 0;
+      m.web._hooks.addJoinedLine = async () => {
+        tried += 1;
+        throw new m.tk.TicketBusyError();
+      };
+      try {
+        const solved = await m.web.setTicketStatus({
+          guildId: G,
+          ticket,
+          staffId: NOVA,
+          status: 'solved',
+          content: 'The last word',
+        });
+        assert.equal(solved.ok, true);
+        assert.equal(solved.ticket.status, 'closed');
+        assert.ok(tried >= 2, 'it was tried again');
+        const msgs = await m.tk.memberTicketMessages(G, M1, ticket.id);
+        assert.ok(
+          msgs.some((x) => x.author_kind === 'staff' && x.content === 'The last word'),
+          'the closing message'
+        );
+        assert.equal(msgs.at(-1).content, 'Ticket closed by staff.');
+        assert.ok(!msgs.some((x) => x.content === 'joined'), 'only the joined line was left out');
+      } finally {
+        m.web._hooks.addJoinedLine = original;
+      }
+    }
+  );
+
   add('category: a web ticket can be moved to a category that exists, a DM ticket cannot', async (m, G) => {
     const w = await env(m, G);
     const { staff } = streams(m, G);

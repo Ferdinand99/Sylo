@@ -8,6 +8,7 @@ import {
   KEEPALIVE_MS,
   MAX_BUFFERED_BYTES,
   MAX_STREAMS,
+  MAX_STREAMS_PER_KIND,
   MAX_STREAMS_PER_OWNER,
   RECHECK_TIMEOUT_MS,
   RETRY_MS,
@@ -60,7 +61,7 @@ test('a member event reaches that member in that server and nobody else', () => 
   subscribe(memberTopic(G, '111'), mine, { owner: 'acc-1' });
   subscribe(memberTopic(G, '111'), mineTab2, { owner: 'acc-1' });
   subscribe(memberTopic(G, '222'), otherMember, { owner: 'acc-2' });
-  subscribe(memberTopic(G2, '111'), otherServer, { owner: 'acc-1' });
+  subscribe(memberTopic(G2, '111'), otherServer, { owner: 'acc-4' });
   subscribe(staffTopic(G), staff, { owner: 'acc-3', level: 'edit' });
 
   assert.equal(publishMember(G, '111', 'message', { ticketId: 7, id: 41 }), 2);
@@ -196,37 +197,38 @@ test('a note and "is typing" reach Inbox and higher, never View; a View stream s
   );
 });
 
-test('four streams per account: a fifth closes the oldest one instead of being refused', () => {
-  assert.equal(MAX_STREAMS_PER_OWNER, 4);
+test('two member streams per account: a third closes the oldest one instead of being refused', () => {
+  assert.deepEqual({ ...MAX_STREAMS_PER_KIND }, { member: 2, staff: 3 });
+  assert.equal(MAX_STREAMS_PER_OWNER, 5, 'both kinds together stay within the five a browser can spare');
   const open = [];
-  for (let i = 0; i < 4; i++) {
+  for (let i = 0; i < 2; i++) {
     const res = fakeRes();
     const un = subscribe(memberTopic(G, '111'), res, { owner: 'acc-1' });
     assert.equal(typeof un, 'function');
     open.push({ res, un });
   }
-  const fifth = fakeRes();
-  assert.equal(typeof subscribe(memberTopic(G, '111'), fifth, { owner: 'acc-1' }), 'function');
-  assert.equal(fifth.status, 200, 'the new stream is open');
+  const third = fakeRes();
+  assert.equal(typeof subscribe(memberTopic(G, '111'), third, { owner: 'acc-1' }), 'function');
+  assert.equal(third.status, 200, 'the new stream is open');
   assert.deepEqual(
     open[0].res.events(),
     [{ event: 'bye', data: { reason: 'replaced' } }],
     'the oldest was told'
   );
   assert.equal(open[0].res.writableEnded, true);
-  for (const { res } of open.slice(1)) assert.equal(res.writableEnded, false, 'the others stay');
-  assert.equal(_hubStats().streams, 4);
+  assert.equal(open[1].res.writableEnded, false, 'the other stays');
+  assert.equal(_hubStats().streams, 2);
   // the account counts across servers and topics, and others are not affected
   assert.equal(typeof subscribe(memberTopic(G, '222'), fakeRes(), { owner: 'acc-2' }), 'function');
   const other = fakeRes();
   assert.equal(typeof subscribe(memberTopic(G2, '111'), other, { owner: 'acc-1' }), 'function');
   assert.equal(open[1].res.writableEnded, true, 'the next oldest of acc-1 made room');
-  assert.equal(_hubStats().streams, 5);
+  assert.equal(_hubStats().streams, 3);
   // a dead connection that never closed does not lock the account out: tabs keep opening
   for (let i = 0; i < 20; i++) {
     assert.equal(typeof subscribe(memberTopic(G, '111'), fakeRes(), { owner: 'acc-1' }), 'function');
   }
-  assert.equal(_hubStats().streams, 5, 'acc-1 never holds more than four');
+  assert.equal(_hubStats().streams, 3, 'acc-1 never holds more than two member streams');
   // maxPerOwner can lower the share for an owner
   const lone = fakeRes();
   subscribe(memberTopic(G, '333'), lone, { owner: 'acc-3', maxPerOwner: 1 });
@@ -235,28 +237,30 @@ test('four streams per account: a fifth closes the oldest one instead of being r
   assert.equal(lone.writableEnded, true);
 });
 
-test('member streams and staff streams of one account have a cap each and do not push each other out', () => {
+test('member streams and staff streams of one account have a cap each, and together never pass five', () => {
   const members = [];
   const inboxes = [];
-  for (let i = 0; i < 4; i++) {
+  for (let i = 0; i < MAX_STREAMS_PER_KIND.member; i++) {
     const m = fakeRes();
     subscribe(memberTopic(G, '444'), m, { owner: 'acc-5' });
     members.push(m);
+  }
+  for (let i = 0; i < MAX_STREAMS_PER_KIND.staff; i++) {
     const st = fakeRes();
     subscribe(staffTopic(G), st, { owner: 'acc-5', level: 'inbox' });
     inboxes.push(st);
   }
-  for (const res of [...members, ...inboxes]) assert.equal(res.writableEnded, false, 'four of each fit');
-  assert.equal(_hubStats().streams, 8);
-  // a fifth inbox tab replaces the oldest inbox tab only
+  for (const res of [...members, ...inboxes]) assert.equal(res.writableEnded, false, 'a full set fits');
+  assert.equal(_hubStats().streams, 5);
+  // one more inbox tab replaces the oldest inbox tab only
   subscribe(staffTopic(G), fakeRes(), { owner: 'acc-5', level: 'inbox' });
   assert.deepEqual(inboxes[0].events(), [{ event: 'bye', data: { reason: 'replaced' } }]);
   for (const res of [...members, ...inboxes.slice(1)]) assert.equal(res.writableEnded, false);
-  // and a fifth member tab replaces the oldest member tab only
+  // and one more member tab replaces the oldest member tab only
   subscribe(memberTopic(G, '444'), fakeRes(), { owner: 'acc-5' });
   assert.deepEqual(members[0].events(), [{ event: 'bye', data: { reason: 'replaced' } }]);
   for (const res of [...members.slice(1), ...inboxes.slice(1)]) assert.equal(res.writableEnded, false);
-  assert.equal(_hubStats().streams, 8);
+  assert.equal(_hubStats().streams, 5, 'never more than five for one account');
 });
 
 test('maxPerOwner must be a whole number of at least 1: NaN does not switch the cap off', () => {
@@ -414,9 +418,9 @@ test('closeUserStreams closes every member stream of one person, in one server o
   const d = fakeRes();
   const staff = fakeRes();
   subscribe(memberTopic(G, '111'), a, { owner: 'a' });
-  subscribe(memberTopic(G2, '111'), b, { owner: 'a' });
+  subscribe(memberTopic(G2, '111'), b, { owner: 'a2' });
   subscribe(memberTopic(G, '1111'), c, { owner: 'c' }); // another user whose id ends the same way
-  subscribe(memberTopic(FG, '111'), d, { owner: 'a' });
+  subscribe(memberTopic(FG, '111'), d, { owner: 'a3' });
   subscribe(staffTopic(G), staff, { owner: 's' });
   assert.equal(closeUserStreams('111', G), 1);
   assert.deepEqual(a.events(), [{ event: 'bye', data: { reason: 'forgotten' } }]);

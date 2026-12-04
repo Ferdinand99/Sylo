@@ -214,7 +214,7 @@ describe('openSupportStream', () => {
     await settle();
     expect(calls.modes.at(-1)).toBe('over');
     expect(calls.polls).toBe(1);
-    await vi.advanceTimersByTimeAsync(60_000);
+    await vi.advanceTimersByTimeAsync(59_000);
     expect(fetchFn).toHaveBeenCalledTimes(1);
     expect(calls.polls).toBe(1);
   });
@@ -226,6 +226,89 @@ describe('openSupportStream', () => {
     expect(calls.polls).toBe(1);
     await vi.advanceTimersByTimeAsync(30_000);
     expect(fetchFn).toHaveBeenCalledTimes(1);
+  });
+
+  it('after "replaced" it keeps polling, and goes live again after a minute when the place is free', async () => {
+    const first = fakeResponse();
+    const second = fakeResponse();
+    const { calls, fetchFn, close } = make([first, second]);
+    await settle();
+    first.push('event: bye\ndata: {"reason":"replaced"}\n\n');
+    await settle();
+    expect(calls.modes.at(-1)).toBe('poll');
+    await vi.advanceTimersByTimeAsync(59_000);
+    expect(fetchFn).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1000);
+    await settle();
+    expect(fetchFn).toHaveBeenCalledTimes(2);
+    expect(calls.modes.at(-1)).toBe('live');
+    expect(calls.open).toBe(2);
+    // Polling stopped: only the live stream is left.
+    const polls = calls.polls;
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(calls.polls).toBe(polls);
+    close();
+  });
+
+  it('a failed try to go live again keeps polling and waits twice as long for the next', async () => {
+    const first = fakeResponse();
+    const { calls, fetchFn, close } = make([
+      first,
+      new Error('offline'),
+      new Error('still offline'),
+      fakeResponse(),
+    ]);
+    await settle();
+    first.push('event: bye\ndata: {"reason":"replaced"}\n\n');
+    await settle();
+    await vi.advanceTimersByTimeAsync(60_000);
+    await settle();
+    expect(fetchFn).toHaveBeenCalledTimes(2);
+    expect(calls.modes.at(-1)).toBe('poll');
+    const before = calls.polls;
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(calls.polls).toBeGreaterThan(before); // polling went on
+    expect(fetchFn).toHaveBeenCalledTimes(2); // and the next try is not yet due (120 s)
+    await vi.advanceTimersByTimeAsync(60_000);
+    await settle();
+    expect(fetchFn).toHaveBeenCalledTimes(3);
+    await vi.advanceTimersByTimeAsync(240_000);
+    await settle();
+    expect(fetchFn).toHaveBeenCalledTimes(4);
+    expect(calls.modes.at(-1)).toBe('live');
+    close();
+  });
+
+  it('after "over" it looks again after a minute: access that came back opens the stream', async () => {
+    const gone = fakeResponse({ status: 404, type: 'application/json' });
+    const back = fakeResponse();
+    const { calls, fetchFn, close } = make([gone, back]);
+    await settle();
+    expect(calls.modes.at(-1)).toBe('over');
+    await vi.advanceTimersByTimeAsync(60_000);
+    await settle();
+    expect(fetchFn).toHaveBeenCalledTimes(2);
+    expect(calls.modes.at(-1)).toBe('live');
+    close();
+  });
+
+  it('does not try to go live while the page is hidden', async () => {
+    const first = fakeResponse();
+    const { fetchFn, calls, close } = make([first, fakeResponse()]);
+    await settle();
+    first.push('event: bye\ndata: {"reason":"replaced"}\n\n');
+    await settle();
+    let state = 'hidden';
+    Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => state });
+    await vi.advanceTimersByTimeAsync(180_000);
+    expect(fetchFn).toHaveBeenCalledTimes(1);
+    state = 'visible';
+    await vi.advanceTimersByTimeAsync(61_000);
+    await settle();
+    expect(fetchFn).toHaveBeenCalledTimes(2);
+    expect(calls.modes.at(-1)).toBe('live');
+    close();
+    delete document.visibilityState;
   });
 
   it('close() stops everything', async () => {

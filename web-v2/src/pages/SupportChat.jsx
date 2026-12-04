@@ -24,7 +24,12 @@ export function merge(prev, next) {
   const byId = new Map(prev.messages.map((m) => [m.id, m]));
   for (const m of next.messages ?? []) byId.set(m.id, m);
   const messages = [...byId.values()].sort((a, b) => a.createdAt - b.createdAt || a.id - b.id);
-  return { ticket: next.ticket ?? prev.ticket, staff: next.staff ?? prev.staff, messages };
+  // A poll gives the staff of the new messages only: they are added to those the header already has.
+  const staff = [...prev.staff];
+  for (const s of next.staff ?? []) {
+    if (!staff.some((x) => x.name === s.name && x.avatar === s.avatar)) staff.push(s);
+  }
+  return { ticket: next.ticket ?? prev.ticket, staff, messages };
 }
 
 /** What to tell the person when a send did not work. A network error is "try again" (nothing is known about it). */
@@ -55,6 +60,8 @@ export default function SupportChat() {
 
   const [conv, setConv] = useState(null);
   const [gone, setGone] = useState(false);
+  const [loadError, setLoadError] = useState(null);
+  const [reloadTick, setReloadTick] = useState(0);
   const [value, setValue] = useState('');
   const [file, setFile] = useState(null);
   const [sending, setSending] = useState(false);
@@ -75,6 +82,7 @@ export default function SupportChat() {
   useEffect(() => {
     setConv(null);
     setGone(false);
+    setLoadError(null);
     setProblem('');
     setTyping('');
     if (draft) return undefined;
@@ -86,13 +94,18 @@ export default function SupportChat() {
     let live = true;
     getSupportTicket(token, id)
       .then((out) => live && setConv({ ticket: out.ticket, messages: out.messages, staff: out.staff }))
-      .catch((err) => live && err instanceof ApiError && setGone(true));
+      .catch((err) => {
+        if (!live) return;
+        // Only a 404 means "not here". A busy server (429, 503, 500) or a dropped connection is "try again".
+        if (err instanceof ApiError && err.status === 404) setGone(true);
+        else setLoadError(err);
+      });
     return () => {
       live = false;
     };
     // location.state is only the hand-over from the draft; the conversation is reloaded when the address changes.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [token, id, draft]);
+  }, [token, id, draft, reloadTick]);
 
   // What came after the last message we know: after a push, when the stream opens, and on every poll.
   const fetchNew = useCallback(async () => {
@@ -177,6 +190,21 @@ export default function SupportChat() {
 
   if (draft && !category) return <Navigate to={`/support/${token}`} replace />;
   if (gone) return <Nothing token={token} />;
+  if (loadError) {
+    return (
+      <div className="sup-nothing" role="alert">
+        <p className="sup-nothing-title">This conversation could not be opened</p>
+        <p className="sup-muted">
+          {loadError instanceof ApiError
+            ? loadError.message
+            : 'The connection dropped. Check your connection and try again.'}
+        </p>
+        <button type="button" className="sup-btn" onClick={() => setReloadTick((n) => n + 1)}>
+          Try again
+        </button>
+      </div>
+    );
+  }
 
   const ticket = conv?.ticket ?? null;
   const solved = ticket?.status === 'closed';
@@ -256,13 +284,21 @@ export default function SupportChat() {
   return (
     <div className="sup-chat">
       <aside className="sup-side" aria-label="Your tickets">
-        <Link
-          className="sup-btn sup-new"
-          to={`/support/${token}`}
-          aria-disabled={limits.openNow >= limits.maxOpenPerMember ? 'true' : undefined}
-        >
-          New ticket
-        </Link>
+        {limits.openNow >= limits.maxOpenPerMember ? (
+          // Not a link that only looks switched off: a disabled button cannot be followed, not even with the keyboard.
+          <button
+            type="button"
+            className="sup-btn sup-new"
+            disabled
+            title="You have as many open conversations as are allowed. Write in one of them, or wait until staff solve one."
+          >
+            New ticket
+          </button>
+        ) : (
+          <Link className="sup-btn sup-new" to={`/support/${token}`}>
+            New ticket
+          </Link>
+        )}
         <h2 className="sup-h2">Your tickets</h2>
         <TicketList tickets={overview.tickets} token={token} current={id} />
       </aside>
@@ -275,8 +311,8 @@ export default function SupportChat() {
           <div className="sup-head-people">
             {staff.length ? (
               <span className="sup-stack" aria-hidden="true">
-                {staff.slice(0, 3).map((s) => (
-                  <Avatar key={s.name} src={s.avatar} name={s.name} size={34} />
+                {staff.slice(0, 3).map((s, i) => (
+                  <Avatar key={`${i}-${s.name}-${s.avatar ?? ''}`} src={s.avatar} name={s.name} size={34} />
                 ))}
               </span>
             ) : draft ? (

@@ -8,12 +8,15 @@
 //   - no byte (not even a heartbeat) for 45 seconds: the connection is dropped and made again after the server's
 //     `retry:` (3 seconds);
 //   - three failures in a row (a refused connection, a drop, a lost heartbeat): polling every 6 seconds (`onPoll`);
-//   - `bye { reason: 'replaced' }`: another tab of this person took the place. Polling, and no reconnect (it would
+//   - `bye { reason: 'replaced' }`: another tab of this person took the place. Polling, and no quick reconnect (it would
 //     push the other tab out, and the two would take turns);
 //   - `bye { reason: 'timeout' | 'error' }`: the server could not tell if the person still has access. Counted as
 //     a failure, and the connection is made again;
 //   - any other `bye` (access is gone, web tickets were switched off, the link was replaced): the stream is over, the
-//     page checks once and shows what the server then says (a "not found" when access is gone).
+//     page checks once and shows what the server then says (a "not found" when access is gone);
+//   - polling and "over" are not forever: the page tries the live connection again after a wait that doubles each time
+//     (a minute, then two, up to ten), and only while the page is visible. A tab that was pushed out by another one
+//     therefore comes back when that one has closed, and a person whose access was restored is not stuck.
 //
 // There is no replay: the page knows which message ids it has, and asks for the rest.
 
@@ -26,6 +29,10 @@ export const STREAM_DEFAULTS = Object.freeze({
   maxFailures: 3,
   /** The poll interval. */
   pollMs: 6000,
+  /** How long polling (or "over") lasts before live is tried again; doubles on each new failure. */
+  liveRetryMs: 60_000,
+  /** The longest wait between two tries of the live connection. */
+  liveRetryMaxMs: 10 * 60_000,
 });
 
 /**
@@ -96,6 +103,8 @@ export function openSupportStream(url, handlers = {}, options = {}) {
   let watchdog = null;
   let retryTimer = null;
   let pollTimer = null;
+  let liveRetryTimer = null;
+  let liveBackoff = o.liveRetryMs;
   let mode = null;
 
   const setMode = (next) => {
@@ -110,19 +119,42 @@ export function openSupportStream(url, handlers = {}, options = {}) {
     watchdog = retryTimer = null;
   };
 
+  /** Try the live connection again after the current wait, if the page is visible then (else look again later). */
+  function scheduleLiveRetry() {
+    if (closed) return;
+    clearTimeout(liveRetryTimer);
+    liveRetryTimer = setTimeout(() => {
+      if (closed) return;
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+        scheduleLiveRetry();
+        return;
+      }
+      liveBackoff = Math.min(liveBackoff * 2, o.liveRetryMaxMs);
+      // One failure of this try sends it back to polling (or "over"); polling goes on until the connection is made.
+      failures = o.maxFailures - 1;
+      connect();
+    }, liveBackoff);
+  }
+
   function startPolling() {
     stopTimers();
     controller?.abort();
     setMode('poll');
+    scheduleLiveRetry();
     if (pollTimer || closed) return;
     pollTimer = setInterval(() => onPoll?.(), o.pollMs);
     onPoll?.();
   }
 
   function fail() {
-    if (closed || mode === 'poll' || mode === 'over') return;
+    if (closed) return;
     stopTimers();
     controller?.abort();
+    // A try of the live connection from polling (or "over") that failed: stay as we were, try again later.
+    if (mode === 'poll' || mode === 'over') {
+      scheduleLiveRetry();
+      return;
+    }
     failures += 1;
     if (failures >= o.maxFailures) {
       startPolling();
@@ -142,9 +174,11 @@ export function openSupportStream(url, handlers = {}, options = {}) {
     stopTimers();
     controller?.abort();
     if (reason === 'replaced') return startPolling();
-    // Access is gone (or the feature was switched off): no more streaming; one check shows what the server says.
+    // Access is gone (or the feature was switched off): no more streaming; one check shows what the server says, and
+    // live is tried again later.
     setMode('over');
     onPoll?.();
+    scheduleLiveRetry();
     return undefined;
   }
 
@@ -167,12 +201,17 @@ export function openSupportStream(url, handlers = {}, options = {}) {
           stopTimers();
           setMode('over');
           onPoll?.();
+          scheduleLiveRetry();
           return;
         }
         fail();
         return;
       }
       failures = 0;
+      liveBackoff = o.liveRetryMs;
+      clearTimeout(liveRetryTimer);
+      clearInterval(pollTimer);
+      pollTimer = null;
       setMode('live');
       onOpen?.();
       const reader = res.body.getReader();
@@ -207,6 +246,7 @@ export function openSupportStream(url, handlers = {}, options = {}) {
   return function close() {
     closed = true;
     stopTimers();
+    clearTimeout(liveRetryTimer);
     clearInterval(pollTimer);
     pollTimer = null;
     controller?.abort();

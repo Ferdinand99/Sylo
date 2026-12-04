@@ -163,8 +163,10 @@ export async function supportShellGuard(req, res, next) {
     if (req.method !== 'GET' || !TOKEN_RE.test(String(token))) return next();
     const key = await guildForToken(token);
     const guild = key ? guildByKey(key) : null;
-    if (guild && signedInOn(req, platformOfGuild(guild))) return next();
     privateHeaders(res);
+    // A signed-in visitor gets the app's page too, with the same private headers: nothing kept, not indexed, and the
+    // address (which holds the secret) not sent along as a referrer.
+    if (guild && signedInOn(req, platformOfGuild(guild))) return next();
     return res.redirect(`/support/${token}`);
   } catch (err) {
     return next(err);

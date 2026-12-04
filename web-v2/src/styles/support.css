@@ -190,9 +190,13 @@ body.has-look-image .sup-page {
 .sup-btn-ghost:hover {
   background: rgba(255, 255, 255, 0.06);
 }
-.sup-btn[aria-disabled='true'] {
+.sup-btn[aria-disabled='true'],
+.sup-btn:disabled {
   opacity: 0.5;
   pointer-events: none;
+}
+.sup-btn:disabled {
+  cursor: not-allowed;
 }
 .sup-panel :focus-visible {
   outline: 2px solid #7dd3fc;
@@ -545,7 +549,7 @@ a.sup-cat:hover {
 
 /* The composer. */
 .sup-compose {
-  padding: 12px 24px 20px;
+  padding: 12px 24px max(20px, env(safe-area-inset-bottom));
   border-top: 1px solid var(--sup-line);
   width: 100%;
   max-width: 860px;
@@ -656,6 +660,9 @@ a.sup-cat:hover {
   .sup-page {
     padding: 0;
     gap: 0;
+    /* the notch side in landscape (viewport-fit=cover) */
+    padding-left: env(safe-area-inset-left);
+    padding-right: env(safe-area-inset-right);
   }
   .sup-panel {
     border-radius: 0;
@@ -715,7 +722,9 @@ a.sup-cat:hover {
     padding-left: 58px;
   }
   .sup-compose {
-    padding: 10px 12px 14px;
+    /* viewport-fit=cover: keep the composer clear of the home indicator and, in landscape, of the notch side */
+    padding: 10px max(12px, env(safe-area-inset-right)) max(14px, env(safe-area-inset-bottom))
+      max(12px, env(safe-area-inset-left));
   }
   .sup-closed {
     padding: 14px 16px 18px;

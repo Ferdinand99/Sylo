@@ -259,6 +259,44 @@ export function ticketCases(prefix, only) {
     assert.equal((await q('bogus')).length, 4, 'an unknown status is no filter');
   });
 
+  add(
+    'retryBusy: tries a busy write again, throws anything else at once, and gives up after the last try',
+    async ({ tk }) => {
+      let calls = 0;
+      const busyTwice = async () => {
+        calls += 1;
+        if (calls < 3) throw new tk.TicketBusyError();
+        return 'done';
+      };
+      assert.equal(await tk.retryBusy(busyTwice, { waitMs: 1 }), 'done');
+      assert.equal(calls, 3);
+      let other = 0;
+      await assert.rejects(
+        tk.retryBusy(
+          async () => {
+            other += 1;
+            throw new Error('disk on fire');
+          },
+          { waitMs: 1 }
+        ),
+        /disk on fire/
+      );
+      assert.equal(other, 1, 'not tried again');
+      let always = 0;
+      await assert.rejects(
+        tk.retryBusy(
+          async () => {
+            always += 1;
+            throw new tk.TicketBusyError();
+          },
+          { tries: 4, waitMs: 1 }
+        ),
+        (err) => err instanceof tk.TicketBusyError
+      );
+      assert.equal(always, 4);
+    }
+  );
+
   add('listInbox: "active" is open and waiting together, and never a solved ticket', async ({ tk }, G) => {
     const open = await tk.createWebTicket(G, 'u1', { categoryId: 'c', categoryLabel: 'C' });
     const waiting = await tk.createWebTicket(G, 'u2', { categoryId: 'c', categoryLabel: 'C' });

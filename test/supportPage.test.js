@@ -208,6 +208,12 @@ test('a signed-out call for a /v2/support page goes back to the support address,
   const me = await signedIn();
   const page = await me.get(`/v2/support/${token}`);
   assert.notEqual(page.status, 302);
+  // The page the dashboard serves carries the private headers too (the address holds the secret).
+  assert.match(page.headers.get('cache-control') ?? '', /no-store/);
+  assert.match(page.headers.get('x-robots-tag') ?? '', /noindex/);
+  assert.equal(page.headers.get('referrer-policy'), 'no-referrer');
+  const deep = await me.get(`/v2/support/${token}/t/7`);
+  assert.match(deep.headers.get('cache-control') ?? '', /no-store/);
 });
 
 test('the login returns to the support address, and only to a path on this site', async () => {

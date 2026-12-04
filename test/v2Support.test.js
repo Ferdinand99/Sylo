@@ -19,6 +19,7 @@ import {
   F_GUILD,
   OTHER_D_GUILD,
   browser,
+  memberFetches,
   profiles,
   setProfiles,
   signIn,
@@ -43,7 +44,7 @@ const web = await import('../src/modules/ticketsWeb.js');
 const hub = await import('../src/web/lib/ticketHub.js');
 const tk = await import('../src/db/tickets.js');
 const { tokenFor, rotateToken } = await import('../src/db/ticketWeb.js');
-const { _streamSettings } = await import('../src/web/routes/v2Support.js');
+const { _forgetNotMembers, _streamSettings } = await import('../src/web/routes/v2Support.js');
 const { purgeGuild } = await import('../src/db/purge.js');
 
 const FKEY = `fluxer:${F_GUILD}`;
@@ -192,6 +193,7 @@ beforeEach(async () => {
   web._resetLimits();
   hub._resetHub();
   _streamSettings.recheckEveryMs = 60_000;
+  _forgetNotMembers();
   for (const key of [D_GUILD, OTHER_D_GUILD, FKEY]) await purgeGuild(key);
   for (const g of [dGuild, oGuild, fGuild]) {
     for (const id of [...g.members.cache.keys()]) if (id !== NOVA && id !== BOLT) g.members.cache.delete(id);
@@ -435,7 +437,8 @@ test('a staff reply shows as "New reply" until the ticket is opened, with the st
   // Opening the ticket marked it seen.
   assert.equal((await (await alice.get(token)).json()).tickets[0].unread, false);
 
-  // After Bolt answers too: both are in the header, and ?after= gives only the newer messages.
+  // After Bolt answers too: ?after= gives only the newer messages, and the staff of those (the page adds them to the
+  // header it has).
   const lastId = view.messages.at(-1).id;
   await staffReply(t, 'And Bolt here', BOLT);
   const more = await (await alice.get(token, `/tickets/${t.id}/messages?after=${lastId}`)).json();
@@ -443,7 +446,10 @@ test('a staff reply shows as "New reply" until the ticket is opened, with the st
     more.messages.map((m) => m.text),
     ['Bolt joined the conversation', 'And Bolt here']
   );
-  assert.deepEqual(more.staff.map((s) => s.name).sort(), ['Bolt', 'Nova']);
+  assert.deepEqual(
+    more.staff.map((s) => s.name),
+    ['Bolt']
+  );
 });
 
 test('with staff names off the member sees "Staff" and no picture, and no staff id anywhere', async () => {
@@ -1018,27 +1024,27 @@ test('a stream closes when the session ends', async () => {
   assert.ok(await until(() => hub._hubStats().streams === 0));
 });
 
-test('a fifth tab replaces the oldest one, and thirty connections a minute is the most', async () => {
+test('a third tab replaces the oldest one, and thirty connections a minute is the most', async () => {
   const alice = await person('Alice');
   const token = await tokenFor(D_GUILD);
   const tabs = [];
-  for (let i = 0; i < 4; i += 1) tabs.push(await openStream(alice, token));
-  await until(() => hub._hubStats().streams === 4);
-  const fifth = await openStream(alice, token);
-  assert.equal(fifth.status, 200);
+  for (let i = 0; i < 2; i += 1) tabs.push(await openStream(alice, token));
+  await until(() => hub._hubStats().streams === 2);
+  const third = await openStream(alice, token);
+  assert.equal(third.status, 200);
   assert.ok(await until(() => tabs[0].events.some((e) => e.event === 'bye' && e.data.reason === 'replaced')));
   assert.ok(await until(() => tabs[0].ended));
   assert.equal(tabs[1].events.length, 0);
-  // another account has its own four, and does not push anybody out
+  // another account has its own two, and does not push anybody out
   const bob = await person('Bob');
   const bobs = [];
-  for (let i = 0; i < 4; i += 1) bobs.push(await openStream(bob, token));
-  await until(() => hub._hubStats().streams === 8);
+  for (let i = 0; i < 2; i += 1) bobs.push(await openStream(bob, token));
+  await until(() => hub._hubStats().streams === 4);
   assert.equal(tabs[1].events.length, 0, 'the first account tabs are untouched');
   for (const b of bobs) assert.equal(b.events.length, 0);
   for (const t of [...bobs]) t.close();
-  for (const t of [...tabs, fifth]) t.close();
-  // Past thirty new connections in a minute: 429 (the five above count).
+  for (const t of [...tabs, third]) t.close();
+  // Past thirty new connections in a minute: 429 (the three above count).
   let refused = null;
   for (let i = 0; i < 30 && !refused; i += 1) {
     const s = await openStream(alice, token);
@@ -1046,4 +1052,144 @@ test('a fifth tab replaces the oldest one, and thirty connections a minute is th
     else s.close();
   }
   assert.ok(refused, 'a 429 within thirty more');
+});
+
+// --- review fixes of the member API -----------------------------------------------------------------------------------------
+
+test('a path or method the API does not have is the same 404 with the same private headers, signed in or not', async () => {
+  const alice = await person('Alice');
+  const token = await tokenFor(D_GUILD);
+  const t = await ticketFor(alice);
+  let n = 0;
+  for (const [method, path] of [
+    ['GET', '/nothing-here'],
+    ['GET', `/tickets/${t.id}/nothing`],
+    ['DELETE', `/tickets/${t.id}`],
+    ['PUT', '/tickets'],
+    ['PATCH', `/tickets/${t.id}/messages`],
+  ]) {
+    // Signed in (a write carries the CSRF token), and signed out (only a read gets this far: a write without a
+    // session has no token and is the 403 every signed-out write gets).
+    const callers = [['alice', alice.b]];
+    if (method === 'GET') callers.push(['anonymous', ownBrowser()]);
+    for (const [who, b] of callers) {
+      const res = await b.get(`/api/v2/support/${token}${path}`, {
+        method,
+        headers: { accept: 'application/json', 'x-csrf-token': alice.csrf },
+      });
+      n += 1;
+      assert.equal(res.status, 404, `${who} ${method} ${path}`);
+      assert.equal(await res.text(), NOT_FOUND);
+      assert.equal(res.headers.get('cache-control'), 'private, no-store');
+      assert.match(res.headers.get('x-robots-tag'), /noindex/);
+    }
+  }
+  assert.equal(n, 7);
+});
+
+test('a person who is no member is looked up once, not on every request', async () => {
+  const carol = await person('Carol', { member: [] });
+  const token = await tokenFor(D_GUILD);
+  const before = memberFetches.filter((id) => id === carol.id).length;
+  for (let i = 0; i < 5; i += 1) assert.equal((await carol.get(token)).status, 404);
+  const lookups = memberFetches.filter((id) => id === carol.id).length - before;
+  assert.equal(lookups, 1, 'one look-up, the rest from the short memory');
+  // After joining (the bot hears of it: the member is in its cache) the page opens at once.
+  addMember(dGuild, carol.id, 'Carol');
+  assert.equal((await carol.get(token)).status, 200);
+  // And the memory ends by itself.
+  const dave = await person('Dave', { member: [] });
+  assert.equal((await dave.get(token)).status, 404);
+  const { NOT_MEMBER_MS } = await import('../src/web/routes/v2Support.js');
+  assert.equal(NOT_MEMBER_MS, 30_000);
+});
+
+test('a picture upload that cannot start a conversation is refused before it is read, and costs no image turn', async () => {
+  const alice = await person('Alice');
+  const token = await tokenFor(D_GUILD);
+  const { report } = await categoryIds(D_GUILD);
+  const png = await makePicture(20, 20, 'png');
+  const start = (query) => {
+    const form = upload(png);
+    form.append('categoryId', report);
+    form.append('content', 'hello');
+    return alice.send(token, `/tickets${query}`, form);
+  };
+  // An unknown topic in the address: 400, nothing read.
+  assert.equal((await start('?categoryId=nope')).status, 400);
+  // At the limit of open conversations: 409 every time, and never a 429 for pictures (no turn was used).
+  await enable(D_GUILD, { web: { maxOpenPerMember: 1 } });
+  assert.equal(
+    (await alice.post(token, '/tickets', { categoryId: (await categoryIds(D_GUILD)).report, content: 'one' }))
+      .status,
+    200
+  );
+  for (let i = 0; i < 12; i += 1) {
+    const res = await start(`?categoryId=${(await categoryIds(D_GUILD)).report}`);
+    assert.equal(res.status, 409, `refused ${i}`);
+  }
+  assert.equal(web.memberMayUploadImage(D_GUILD, alice.id), true, 'the allowance is untouched');
+  assert.equal(filesOnDisk(D_GUILD).length, 0);
+  // The hourly limit of new conversations is checked the same way.
+  web._resetLimits();
+  await enable(D_GUILD, { web: { maxOpenPerMember: 10 } });
+  const cat = (await categoryIds(D_GUILD)).report;
+  const ok = [];
+  for (let i = 0; i < 3; i += 1)
+    ok.push((await alice.post(token, '/tickets', { categoryId: cat, content: `n${i}` })).status);
+  assert.deepEqual(ok, [200, 200, 200]);
+  for (let i = 0; i < 12; i += 1) assert.equal((await start(`?categoryId=${cat}`)).status, 429, `limit ${i}`);
+  assert.equal(web.memberMayUploadImage(D_GUILD, alice.id), true);
+});
+
+test('a poll reads what is new and the staff of the new messages; the page adds them to its header', async () => {
+  const alice = await person('Alice');
+  const token = await tokenFor(D_GUILD);
+  const t = await ticketFor(alice);
+  await staffReply(t, 'first answer', NOVA);
+  const full = await (await alice.get(token, `/tickets/${t.id}`)).json();
+  assert.deepEqual(
+    full.staff.map((s) => s.name),
+    ['Nova']
+  );
+  const lastId = full.messages.at(-1).id;
+  // Nothing new: no messages and no staff (the page keeps its header).
+  const idle = await (await alice.get(token, `/tickets/${t.id}/messages?after=${lastId}`)).json();
+  assert.deepEqual(idle.messages, []);
+  assert.deepEqual(idle.staff, []);
+  // Bolt answers: the poll has Bolt's message and Bolt, and not Nova's earlier ones.
+  await staffReply(t, 'second answer', BOLT);
+  const next = await (await alice.get(token, `/tickets/${t.id}/messages?after=${lastId}`)).json();
+  assert.deepEqual(
+    next.messages.filter((m) => m.kind === 'staff').map((m) => m.text),
+    ['second answer']
+  );
+  assert.ok(next.messages.some((m) => m.kind === 'system' && /Bolt joined/.test(m.text)));
+  assert.deepEqual(
+    next.staff.map((s) => s.name),
+    ['Bolt']
+  );
+  assert.equal(next.ticket.id, t.id);
+});
+
+test('with staff names off a second "Staff joined" is hidden also in a poll, and one Staff shows in the header', async () => {
+  await enable(D_GUILD, { web: { showStaffNames: false } });
+  const alice = await person('Alice');
+  const token = await tokenFor(D_GUILD);
+  const t = await ticketFor(alice);
+  await staffReply(t, 'one', NOVA);
+  const full = await (await alice.get(token, `/tickets/${t.id}`)).json();
+  const lastId = full.messages.at(-1).id;
+  assert.equal(full.messages.filter((m) => m.kind === 'system').length, 1);
+  await staffReply(t, 'two', BOLT);
+  const next = await (await alice.get(token, `/tickets/${t.id}/messages?after=${lastId}`)).json();
+  assert.deepEqual(
+    next.messages.filter((m) => m.kind === 'system'),
+    [],
+    'Bolt joining says nothing more'
+  );
+  assert.deepEqual(next.messages.map((m) => m.text).filter(Boolean), ['two']);
+  assert.deepEqual(next.staff, [{ name: 'Staff', avatar: null }]);
+  const raw = JSON.stringify([full, next]);
+  assert.ok(!raw.includes(NOVA) && !raw.includes(BOLT));
 });

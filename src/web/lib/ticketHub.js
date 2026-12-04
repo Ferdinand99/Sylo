@@ -33,8 +33,14 @@ export const HEARTBEAT_MS = 25_000;
 export const RETRY_MS = 3000;
 /** Streams in the whole process. */
 export const MAX_STREAMS = 1000;
-/** Streams one account may have open (a few tabs). */
-export const MAX_STREAMS_PER_OWNER = 4;
+/** Streams one account may have open of each kind (a few tabs): member pages and inbox pages. */
+export const MAX_STREAMS_PER_KIND = Object.freeze({ member: 2, staff: 3 });
+/**
+ * What one account can hold of both kinds together: 5, because a browser allows six connections per origin on HTTP/1.1
+ * and one has to stay free for the page's own requests. (Each kind has its own cap, so a person's member tabs and their
+ * inbox tabs do not push each other out, and the two caps add up to this.)
+ */
+export const MAX_STREAMS_PER_OWNER = MAX_STREAMS_PER_KIND.member + MAX_STREAMS_PER_KIND.staff;
 /** A stream whose socket holds more unsent bytes than this is not reading: it is closed. */
 export const MAX_BUFFERED_BYTES = 64 * 1024;
 /** A recheck that has not answered after this long counts as "no access" and the stream is closed. */
@@ -273,7 +279,7 @@ export function openSse(res) {
 /**
  * Subscribe a response to a topic. Returns the function that unsubscribes, or null when the process is full
  * (MAX_STREAMS): the caller answers 429 and has not sent anything. When the account (`owner`) already has
- * MAX_STREAMS_PER_OWNER streams of that kind (member or staff), its oldest one of that kind is closed (`bye { reason: 'replaced' }`) and this one takes its place.
+ * its cap of that kind (MAX_STREAMS_PER_KIND), its oldest one of that kind is closed (`bye { reason: 'replaced' }`) and this one takes its place.
  * On success the response is already an event stream (openSse has run), so nothing can be written to it before its
  * headers.
  *
@@ -308,7 +314,7 @@ export function subscribe(
   if (maxPerOwner !== undefined && !(Number.isInteger(maxPerOwner) && maxPerOwner >= 1)) {
     throw new TypeError('ticketHub: maxPerOwner must be a whole number of at least 1');
   }
-  const limit = maxPerOwner ?? MAX_STREAMS_PER_OWNER;
+  const limit = maxPerOwner ?? MAX_STREAMS_PER_KIND[kind];
   // The oldest streams of that kind make room first; a full process is the only refusal.
   const mine = [...(ownerSubs.get(who) ?? [])].filter((x) => x.kind === kind);
   const toClose = mine.slice(0, Math.max(0, mine.length - limit + 1));

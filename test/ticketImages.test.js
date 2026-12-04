@@ -546,14 +546,14 @@ test('a sender that stalls loses its place after 10 seconds, and is answered bef
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const picture = await makePicture(8, 8);
   const stuck = await slowRequest(picture);
-  stuck.req.headers['content-length'] = '10'; // a tiny body: on pace as long as the first bytes came
+  stuck.req.headers['content-length'] = String(200 * 1024); // a body whose deadline (about 11 s) is later than the idle cut
   const pending = acceptTicketImage(stuck.req, { owner: 'g', user: 'slow' });
   const outcome = assert.rejects(
     pending,
     (err) => err instanceof ImageError && err.status === 408 && /stalled/.test(err.message)
   );
   await new Promise((r) => setImmediate(r));
-  stuck.req.write(Buffer.from('--')); // a first bit of the body, then nothing
+  stuck.req.write(Buffer.alloc(20 * 1024)); // enough to be on pace, then nothing
   t.mock.timers.tick(UPLOAD_LIMITS.idleMs - 1);
   assert.equal(_uploadsInFlight().running, 1, 'not yet');
   t.mock.timers.tick(1);
@@ -583,6 +583,27 @@ test('data that keeps coming does not reset the idle timer forever: a trickle is
   t.mock.timers.tick(1000);
   await outcome;
   assert.deepEqual(_uploadsInFlight(), { running: 0, users: [] });
+});
+
+test('a small declared length does not buy a minute: the deadline follows the declared size', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const drip = await slowRequest(await makePicture(8, 8));
+  drip.req.headers['content-length'] = '1000'; // declares 1 KB, so about 7 seconds in all (5 s + the 64 KB floor at 32 KB/s)
+  const pending = acceptTicketImage(drip.req, { owner: 'g', user: 'drip' });
+  const outcome = assert.rejects(
+    pending,
+    (err) => err instanceof ImageError && err.status === 408 && /too slow/.test(err.message)
+  );
+  await new Promise((r) => setImmediate(r));
+  drip.req.write(Buffer.alloc(84)); // enough in the first 5 seconds to pass the pace check (84 x 12 >= 1000)
+  t.mock.timers.tick(UPLOAD_LIMITS.rateCheckMs);
+  assert.equal(_uploadsInFlight().running, 1, 'it passed the pace check');
+  drip.req.write(Buffer.alloc(1)); // and then a byte now and then, which never stalls
+  t.mock.timers.tick(1999);
+  assert.equal(_uploadsInFlight().running, 1, 'not before the deadline');
+  t.mock.timers.tick(1);
+  await outcome;
+  assert.deepEqual(_uploadsInFlight(), { running: 0, users: [] }, 'free after about 7 seconds, not after 60');
 });
 
 test('a sender that is fast enough is not cut off at the rate check, and a small file needs little speed', async (t) => {
