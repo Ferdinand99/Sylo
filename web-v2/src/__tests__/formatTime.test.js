@@ -83,3 +83,16 @@ describe('describeTime', () => {
     expect(describeTime(undefined, opts)).toEqual({ text: '', title: '' });
   });
 });
+
+describe('the default locale', () => {
+  // A Norwegian browser used to give "fre. 11. des." in the English dashboard: every date is English unless a locale is passed.
+  it('is English (British order, 24-hour clock) for every form, whatever the browser language is', () => {
+    const base = { timeZone: 'UTC', now: NOW };
+    const at = Date.UTC(2026, 11, 11, 22, 26);
+    expect(formatDateTime(at, base)).toBe('Fri 11 Dec, 22:26');
+    expect(formatDay(at, base)).toBe('11 Dec');
+    expect(describeTime(at, base).text).toBe('Fri 11 Dec, 22:26');
+    // from about two months out the relative form is the plain date
+    expect(formatRelative(Date.UTC(2026, 8, 1, 12), { now: NOW })).toMatch(/^1 Sep/);
+  });
+});

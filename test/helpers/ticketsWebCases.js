@@ -788,7 +788,8 @@ export function webCases(prefix) {
       t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
       assert.deepEqual(await m.web.memberTyping({ ticket: own, member: w.m1 }), { ok: true, sent: true });
       assert.deepEqual(staff.events(), [
-        { event: 'typing', data: { ticketId: ticket.id, side: 'member', name: 'Ada#0001', staffId: '' } },
+        // the name staff see everywhere in the inbox (not the tag "Ada#0001")
+        { event: 'typing', data: { ticketId: ticket.id, side: 'member', name: 'Ada', staffId: '' } },
       ]);
       assert.equal(
         view.events().filter((e) => e.event === 'typing').length,

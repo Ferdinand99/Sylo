@@ -6,6 +6,8 @@ import './helpers/dashboardUrl.js';
 import test, { afterEach, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { planComponents } from '../src/platform/components.js';
+import { ReactionInteraction } from '../src/bot/framework/ReactionInteraction.js';
+import { routeComponent } from '../src/bot/lib/components.js';
 import { purgeGuild } from '../src/db/purge.js';
 import { _resetQuestionnaires } from '../src/bot/lib/dmQuestionnaire.js';
 import { MAX_FORMS } from '../src/modules/lib/applicationsForm.js';
@@ -49,16 +51,16 @@ const pending = (id = 5) => ({
   rolesPending: [],
 });
 
-test('Accept and Deny are the reactions ✅ and ❌ with the same custom ids as the buttons', () => {
+test('Accept and Deny are the reactions ✅ and 👎 with the same custom ids as the buttons', () => {
   const plan = planComponents(postPayload(pending(5)).components);
   assert.deepEqual(
     plan.actions.map((a) => [a.emoji, a.customId, a.label]),
     [
       ['✅', 'apps:accept:5', 'Accept'],
-      ['❌', 'apps:deny:5', 'Deny'],
+      ['👎', 'apps:deny:5', 'Deny'],
     ]
   );
-  assert.match(plan.text, /✅ Accept\n❌ Deny/);
+  assert.match(plan.text, /✅ Accept\n👎 Deny/);
   assert.deepEqual(
     planComponents(postPayload({ ...pending(5), status: 'accepted' }).components).actions,
     [],
@@ -108,6 +110,42 @@ test('a form that takes both ways offers Answer in DMs as a reaction and the web
   assert.deepEqual(plan.links, [
     { label: 'Open on the web', url: `https://sylo.example.test/apply/${GID}/${formId}` },
   ]);
+});
+
+test('choosing Answer in DMs replaces the question with the answer, and both go away after a short while', async () => {
+  const formId = await makeForm({ fillMode: 'both' });
+  const member = appMember(env, U, { username: 'mira' });
+  dmFor(env, member);
+  const edits = [];
+  let deleted = 0;
+  // The "How do you want to apply?" message that carries the 💬 reaction.
+  const message = {
+    id: '900000000000000001',
+    channelId: CH.panel,
+    channel: env.channels.panel,
+    client: env.client,
+    guild: env.guild,
+    edit: async (payload) => edits.push(payload),
+    delete: async () => {
+      deleted += 1;
+    },
+    reactions: { removeAll: async () => {} },
+  };
+  const interaction = new ReactionInteraction({
+    message,
+    user: member.user,
+    member,
+    action: { kind: 'button', customId: `apps:dm:${formId}` },
+    // The fake server here is keyed as a Discord one; what matters is that the choice is drawn as reactions.
+    platform: 'discord',
+    privateTtlMs: 5,
+  });
+  await routeComponent(interaction);
+  assert.equal(edits.length, 1, 'the choice message itself becomes the answer, no second message');
+  assert.equal(edits[0].content, 'Check your DMs.');
+  assert.equal(env.channels.panel.log.sent.length, 0, 'nothing new is posted in the channel');
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  assert.equal(deleted, 1, 'the answer is removed again');
 });
 
 test('the Fluxer note names the chat commands, the numbered options and what is missing', () => {

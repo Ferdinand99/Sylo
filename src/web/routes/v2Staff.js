@@ -206,6 +206,33 @@ const avatarFrom = (guild, id) =>
 /** The raw server (not the keyed copy) the platform functions of the core want. */
 const rawGuildOf = (req) => guildByKey(req.params.guildId) ?? req.guild;
 
+/**
+ * The display name and picture of people as the inbox shows them, one source for the list, the header, the
+ * messages and the member card: the server member (cached, else fetched, at most `maxFetch` lookups) with
+ * the server nickname and the server picture. Someone not in the server has `null` for both, and the caller
+ * falls back to the tag. Without this the list showed the tag and a letter where the header showed the name
+ * and the picture (a Fluxer member is rarely cached).
+ * @returns {Promise<Map<string, { name: string | null, avatar: string | null }>>}
+ */
+async function memberProfiles(guild, ids, { maxFetch = 40 } = {}) {
+  const out = new Map();
+  let fetches = 0;
+  await Promise.all(
+    [...new Set(ids)].filter(Boolean).map(async (id) => {
+      let member = guild?.members?.cache?.get?.(id) ?? null;
+      if (!member && typeof guild?.members?.fetch === 'function' && fetches < maxFetch) {
+        fetches += 1;
+        member = await guild.members.fetch(id).catch(() => null);
+      }
+      out.set(id, {
+        name: member?.displayName ?? null,
+        avatar: member?.displayAvatarURL?.({ size: 64, extension: 'png', forceStatic: true }) ?? null,
+      });
+    })
+  );
+  return out;
+}
+
 /** The ticket in the URL if it is a whole number that fits the database and is in the server of the address. */
 async function ticketInGuild(req) {
   const raw = String(req.params.ticketId ?? '');
@@ -250,12 +277,14 @@ const categoryOf = (t) =>
   t.category_id || t.category_label ? { id: t.category_id, label: t.category_label } : null;
 
 /** A ticket row for the list: the older fields first, then the new ones. */
-function shapeRow(t, { tags, guild, content }) {
+function shapeRow(t, { tags, guild, content, profiles }) {
+  const name = (id) => profiles?.get(id)?.name ?? nameFrom(guild, tags, id);
   return {
     id: t.id,
     // The display name, as the conversation and the member card show it (not the lower-case username).
-    user: nameFrom(guild, tags, t.user_id),
+    user: name(t.user_id),
     userId: t.user_id,
+    avatar: profiles?.get(t.user_id)?.avatar ?? null,
     preview: content
       ? t.previewKind === 'system'
         ? systemMessageText(t.preview, 'Staff')
@@ -271,7 +300,7 @@ function shapeRow(t, { tags, guild, content }) {
     state: stateOf(t),
     waitingOn: t.waiting_on,
     category: categoryOf(t),
-    assignee: t.assignee_id ? { id: t.assignee_id, name: nameFrom(guild, tags, t.assignee_id) } : null,
+    assignee: t.assignee_id ? { id: t.assignee_id, name: name(t.assignee_id) } : null,
   };
 }
 
@@ -316,7 +345,11 @@ ticketsRouter.get(
       [...[...open, ...closed].flatMap((t) => [t.user_id, t.assignee_id]), me],
       { guild, maxFetch: 60 }
     );
-    const shape = (t) => shapeRow(t, { tags, guild, content });
+    const profiles = await memberProfiles(
+      rawGuildOf(req),
+      [...open, ...closed].flatMap((t) => [t.user_id, t.assignee_id])
+    );
+    const shape = (t) => shapeRow(t, { tags, guild, content, profiles });
     const { web, on } = await webSettings(guild.id);
     res.json({
       open: open.map(shape),
@@ -543,8 +576,12 @@ async function conversationView(req, ticket, { after = 0, notesAfter = 0, card =
     { guild, maxFetch: 40 }
   );
   // The same name the list and the member card use: the server nickname, else the tag.
+  const userProfile = (await memberProfiles(guild, [ticket.user_id], { maxFetch: 1 })).get(ticket.user_id);
   const userTag =
-    guild?.members?.cache?.get?.(ticket.user_id)?.displayName ?? tags.get(ticket.user_id) ?? 'User';
+    userProfile?.name ??
+    guild?.members?.cache?.get?.(ticket.user_id)?.displayName ??
+    tags.get(ticket.user_id) ??
+    'User';
   const byMessage = new Map();
   for (const f of files) {
     const list = byMessage.get(f.message_id) ?? [];
