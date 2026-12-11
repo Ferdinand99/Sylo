@@ -12,6 +12,8 @@
 // none, so only Sylo's in-process scanner enforces automod there.
 // `threads`: thread channels and the thread permissions (SendMessagesInThreads,
 // CreatePublicThreads, CreatePrivateThreads). Fluxer lists threads for 2026.
+// `privateThreads`: private threads (only the members added and moderators see them), which the Applications
+// discussion thread with the applicant needs. Fluxer has no threads at all yet, so none of these either.
 // `slashCommands`: registered application commands (/name). Fluxer has none yet, so a
 // custom command is run from its `!name` chat form instead and nothing is synced.
 // `moveMembers`: moving a member between voice channels from the bot. Fluxer has
@@ -21,14 +23,27 @@
 // and the gateway reports a voice state with no channel — they are connected
 // but invisible to everyone else and to Sylo. Temp voice channels therefore
 // DM the member a join link instead. Re-test before flipping this to true.
+// `presences`: members' online status and activities ("Streaming", "Playing" ...), sent to the bot
+// with the Presence intent. Fluxer sends bots no presence, so the Live role module and the
+// "Online members" server statistic are Discord only.
 export const CAPABILITIES = {
-  discord: { components: true, nativeAutomod: true, threads: true, moveMembers: true, slashCommands: true },
+  discord: {
+    components: true,
+    nativeAutomod: true,
+    threads: true,
+    privateThreads: true,
+    moveMembers: true,
+    slashCommands: true,
+    presences: true,
+  },
   fluxer: {
     components: false,
     nativeAutomod: false,
     threads: false,
+    privateThreads: false,
     moveMembers: false,
     slashCommands: false,
+    presences: false,
   },
 };
 

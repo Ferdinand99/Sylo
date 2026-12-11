@@ -82,6 +82,7 @@ test('every after-save step of the registry is something the route does too', ()
     automod: 'syncGuildAutomod',
     honeypot: 'ensureHoneypotMessages',
     'invite-tracker': 'primeInviteCache',
+    'live-role': 'afterLiveRoleChange',
     rss: 'clearScope',
     verification: 'ensureVerifyMessage',
   };

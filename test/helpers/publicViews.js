@@ -181,6 +181,20 @@ export const SAMPLES = {
     file: 'event-signin.ejs',
     data: { label: 'Discord', href: '/auth/discord/login?next=/events/0123456789abcdef0123456789abcdef' },
   },
+  'support-missing': { file: 'support-missing.ejs', data: {} },
+  'support-signin': {
+    file: 'support-signin.ejs',
+    data: {
+      guildName: 'Pixel Harbor',
+      icon: '/support/0123456789abcdef0123456789abcdef/icon',
+      initials: 'PH',
+      label: 'Discord',
+      href: '/auth/discord/login?next=/support/0123456789abcdef0123456789abcdef',
+      dmOnReply: true,
+      privacyUrl: 'https://example.test/privacy',
+      look: null,
+    },
+  },
   event: { file: 'event.ejs', data: eventPage() },
   'event-cancelled': {
     file: 'event.ejs',

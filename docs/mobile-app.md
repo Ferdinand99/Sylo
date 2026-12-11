@@ -536,6 +536,24 @@ A request above the person's level gets `403` with `access` (their level) and
 
 ---
 
+## Web tickets in the app
+
+[Web tickets](modules/tickets.md#web-tickets) (Sylo 5.4) share the ticket routes with DM tickets, so the app already
+lists them and can answer them. What stays the same: `GET .../tickets` still has `open`, `closed` and
+`contentHidden` with every older field, a ticket's `/messages` and `/close` are unchanged, and `POST
+.../tickets/:id/reply` with a text and no `seenUpTo` is never refused for a collision. A member's message in a web ticket
+sends the same notification as a DM ticket (a picture without text is "Sent an image"). A reply to a web ticket is shown
+on the member's page, not sent as a DM; the limit is 4000 characters for a web ticket and 2000 for a DM ticket. The
+`joined` and `reopened` system lines are sentences in the message list.
+
+**What the app does not do yet (5.4):** the web ticket's new fields are ignored (unknown JSON fields never break the app), so
+the app has no **Web / DM badge**, no category, no assignment (who has it), no status changes ("Waiting on member", reopen),
+no internal notes, no saved replies, no pictures (a picture in a message has no text), no warning when a colleague replied
+at the same moment, no "is typing", and none of the settings (categories, panels, the link). All of these are on the web
+dashboard.
+
+---
+
 ## Notifications
 
 The app can tell a server's staff about new ticket messages: a notification

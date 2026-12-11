@@ -42,6 +42,7 @@ import {
 import { ImageError, processImage, readUpload } from '../../lib/collectibleImage.js';
 import { RARITIES, isRoleItemType } from '../../modules/lib/economyConfig.js';
 import { LIMITS as CEILINGS, checkLimit } from '../../lib/limits.js';
+import { nameIn, resolveProfiles } from '../lib/memberProfiles.js';
 import { economySettings, itemProblem, normaliseItem, normaliseReason } from '../../modules/economy.js';
 import { endRow, grantItem, shopRefusalText, shopRoleRefusal } from '../../modules/lib/shop.js';
 
@@ -91,18 +92,21 @@ async function itemsPayload(guild) {
   return items.map((i) => itemView(i, stats.get(i.id)));
 }
 
-/** A person for the page: the name Sylo knows, and whether they are still here. */
-function personOf(guild, userId) {
+/**
+ * A person for the page: their display name (the id when nobody is found), and whether they are still
+ * here. `people` comes from one resolveProfiles() call for the whole response (see rowViews).
+ */
+function personOf(guild, people, userId) {
   if (!userId) return null;
-  const member = guild.members?.cache?.get?.(userId);
-  return { id: userId, name: member?.displayName ?? userId, inServer: Boolean(member) };
+  return { id: userId, name: nameIn(people, userId), inServer: Boolean(guild.members?.cache?.get?.(userId)) };
 }
 
 /**
  * An inventory row for the page, with the end time of a temp role and whether its item still exists. `items`
- * maps the ids of the server's items to the items.
+ * maps the ids of the server's items to the items; `people` is the result of resolveProfiles() for the people on
+ * the row (use rowViews to do that once for a whole list).
  */
-export async function rowView(guild, row, items) {
+export async function rowView(guild, row, items, people) {
   const item = items.get(row.itemId);
   let expiresAt = null;
   if (row.itemType === 'temp_role' && row.roleId && (row.status === 'active' || row.status === 'pending')) {
@@ -111,7 +115,7 @@ export async function rowView(guild, row, items) {
   return {
     id: row.id,
     userId: row.userId,
-    member: personOf(guild, row.userId),
+    member: personOf(guild, people, row.userId),
     itemId: row.itemId,
     itemName: row.itemName,
     itemType: row.itemType,
@@ -130,7 +134,7 @@ export async function rowView(guild, row, items) {
     status: row.status,
     expiresAt,
     fulfilledAt: row.fulfilledAt,
-    fulfilledBy: personOf(guild, row.fulfilledBy),
+    fulfilledBy: personOf(guild, people, row.fulfilledBy),
     note: row.note,
     createdAt: row.createdAt,
   };
@@ -140,7 +144,19 @@ export async function rowView(guild, row, items) {
 export async function inventoryPayload(guild, userId) {
   const items = new Map((await listItems(guild.id)).map((i) => [i.id, i]));
   const rows = await listInventory(guild.id, userId, 100);
-  return Promise.all(rows.map((r) => rowView(guild, r, items)));
+  return rowViews(guild, rows, items);
+}
+
+/**
+ * Inventory rows for the page. The names of everyone on them are looked up in ONE call (the lookup's cap and
+ * deadline are per call, and the same person is asked for once), never once per row.
+ */
+export async function rowViews(guild, rows, items) {
+  const people = await resolveProfiles(
+    guild,
+    rows.flatMap((r) => [r.userId, r.fulfilledBy])
+  );
+  return Promise.all(rows.map((r) => rowView(guild, r, items, people)));
 }
 
 /**
@@ -505,7 +521,7 @@ router.get(
       page,
       pages: Math.max(1, Math.ceil(total / ACTIVITY_PAGE)),
       total,
-      rows: await Promise.all(rows.map((r) => rowView(guild, r, items))),
+      rows: await rowViews(guild, rows, items),
     });
   })
 );

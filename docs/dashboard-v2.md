@@ -26,7 +26,7 @@ note.
 
 ## What the dashboard shows
 
-- **Sidebar shows only what's turned on.** Instead of listing all 44 modules
+- **Sidebar shows only what's turned on.** Instead of listing all 45 modules
   with an on/off dot, the sidebar lists just the modules enabled for whichever
   server you're looking at, grouped the same way the Dashboard/Overview page
   groups them. Turn a module on from Overview and it appears in the sidebar
@@ -55,6 +55,16 @@ note.
   already set up is left alone unless you tick it. Each module is saved like its
   own settings page saves it and gets its own audit entry, and so does every
   channel or role the wizard makes. It works the same way on Fluxer.
+- **People show by name, not by id.** The author of a suggestion, an applicant, the member of a
+  temporary role, a shop inventory row and a counting penalty show the display name (and, on
+  suggestions, the avatar). Sylo looks in its member cache first, then asks the platform for the
+  member, then (for someone who has left) for the account, and shows the raw id only when nothing
+  could be found. Only a definite "no such member or account" answer is remembered (ten minutes); a
+  temporary error shows the id for that page load only and is asked again on the next one. One page
+  load asks the platform for at most 40 people and waits at most about 2.5 seconds for them, so a
+  long list can fill in over a few loads. Searching temporary roles by name covers the names Sylo
+  already knows; searching by member id always works. The member page of Applications names only
+  members of the server and people who have an application there. Nothing is stored for this.
 - **Mobile gets a real off-canvas menu** (hamburger button, slide-in sidebar)
   below ~860px, rather than the sidebar just disappearing.
 
@@ -81,6 +91,40 @@ imported yet; embed messages, the shop and member data are not in the file at
 all. A step that posts a message (verification, honeypot) or updates AutoMod is
 named in the preview before you confirm. Each import is written to the audit
 log.
+
+## The tickets inbox
+
+**Tickets** is one inbox for DM tickets and [web tickets](modules/tickets.md#web-tickets) that fills the width of
+the page: the list on the left, the conversation in the middle and the details on the right. The inbox is as tall
+as the window, so the filters stay at the top of the list and the writing box at the bottom of the conversation
+while each column scrolls on its own. In a narrower window the details open over the conversation from a
+**Details** button in its header; on a phone the list and the conversation take turns.
+
+- **The list:** *Mine*, *Unassigned* and *All* with their numbers, a search box (a ticket number or a member ID;
+  with Inbox access also the text of messages and notes), status tabs (Open, Waiting on member, Solved) and a
+  filter for the category of web tickets. Each row has the member, the category, the time, the last words and a
+  **Web** or **DM** badge. View access sees the list without the text.
+- **The conversation:** the member's messages on one side and staff's on the other, with day dividers and
+  pictures (a picture whose file is gone, after a restore, says so). **Internal notes** are yellow, say who wrote
+  them and that only staff can see them, and are never shown to the member. The box under it has the tabs
+  *Reply*, *Internal note* and *Saved replies* (a saved reply fills the box). Ctrl+Enter sends.
+- **The details:** the member (how long on the server, earlier tickets), **Assigned to**, the status and the
+  category, and the saved replies.
+- **Two staff at once:** "Bolt is typing" shows while someone writes. If a colleague replied while you were
+  writing, your reply is not sent: a banner shows what they wrote, your text stays in the box, and **Send anyway**
+  sends it. Taking a ticket that somebody else took a moment before is refused and says who has it.
+- **Live:** the inbox hears about new messages, notes and changes over one connection per page and falls back to
+  asking every few seconds; open it in several tabs and an older tab asks by itself instead of holding the
+  connection.
+
+The settings are on the **Tickets** module page (Edit access): DM tickets on or off, web tickets on or off, the
+categories, "DM the member when staff reply", "Show staff names and pictures", open tickets per member, the link
+with **Copy** and **New link**, and the panels (channel, text, button text, **Publish / Update / Remove**). The page
+shows what stands in the way: no `DASHBOARD_URL`, an instance in open mode, a Fluxer server on an instance without
+Fluxer sign-in, a data folder that is not a mounted volume (ticket pictures would be lost), and a panel channel where
+Sylo is missing a permission. The link opens as a plain link in a new tab: a full page load, never a move inside
+the dashboard, because the dashboard's error reports and visit counts must not see the secret part of its address
+(and they are also told to leave it out if they ever do).
 
 ## Public pages
 

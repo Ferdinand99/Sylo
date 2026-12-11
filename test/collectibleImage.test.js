@@ -15,6 +15,7 @@ import {
   _decodeQueue,
   processImage,
   readUpload,
+  readUploadForm,
   sniffImage,
 } from '../src/lib/collectibleImage.js';
 import { imageDimensions } from '../src/lib/imageSize.js';
@@ -282,5 +283,64 @@ test('an upload is read from a multipart request, with the size limited before i
   await assert.rejects(
     () => readUpload(liar),
     (err) => err instanceof ImageError && err.status === 413
+  );
+});
+
+test('a GIF is recognised only when the caller asks for it, and the defaults do not change', async () => {
+  const gif = Buffer.from(
+    '47494638396101000100800000000000ffffff21f90401000000002c00000000010001000002024401003b',
+    'hex'
+  );
+  assert.equal(sniffImage(gif), null, 'by default a GIF is not an image');
+  assert.equal(sniffImage(gif, { gif: true }), 'gif');
+  assert.equal(sniffImage(Buffer.from('GIF87a' + 'x'.repeat(20)), { gif: true }), 'gif');
+  assert.equal(sniffImage(Buffer.from('GIF90a' + 'x'.repeat(20)), { gif: true }), null);
+  assert.equal(sniffImage(await makePicture(8, 8, 'png'), { gif: true }), 'png');
+  await refused(gif, /PNG, JPEG or WebP/);
+});
+
+test('maxBytes raises the size limit of processImage and readUpload, and the message names it', async () => {
+  const picture = await makePicture(16, 16);
+  const padded = Buffer.concat([picture, Buffer.alloc(MAX_UPLOAD_BYTES)]); // just over 2 MB, a real PNG at the front
+  await refused(padded, /larger than 2 MB/, 413);
+  const out = await processImage(padded, { maxBytes: 3 * 1024 * 1024 });
+  assert.equal(out.mime, 'image/webp', 'a caller that allows 3 MB gets past the size check');
+  await assert.rejects(
+    () =>
+      processImage(Buffer.concat([picture, Buffer.alloc(4 * 1024 * 1024)]), { maxBytes: 3 * 1024 * 1024 }),
+    (err) => err instanceof ImageError && err.status === 413 && /larger than 3 MB/.test(err.message)
+  );
+});
+
+test('readUploadForm gives the file and the text fields, readUpload still gives the file alone', async () => {
+  const picture = await makePicture(16, 16);
+  const form = upload(picture);
+  form.append('content', 'hello');
+  const probe = new Response(form);
+  const body = Buffer.from(await probe.arrayBuffer());
+  const make = () => {
+    const req = Readable.from([body]);
+    req.headers = {
+      'content-type': probe.headers.get('content-type'),
+      'content-length': String(body.length),
+    };
+    return req;
+  };
+  const both = await readUploadForm(make());
+  assert.ok(both.buf.equals(picture));
+  assert.deepEqual(both.fields, { content: 'hello' });
+  assert.ok((await readUpload(make())).equals(picture));
+  // the default limit is unchanged: 2 MB
+  const bigForm = upload(Buffer.concat([picture, Buffer.alloc(MAX_UPLOAD_BYTES)]));
+  const bigProbe = new Response(bigForm);
+  const bigBody = Buffer.from(await bigProbe.arrayBuffer());
+  const bigReq = Readable.from([bigBody]);
+  bigReq.headers = {
+    'content-type': bigProbe.headers.get('content-type'),
+    'content-length': String(bigBody.length),
+  };
+  await assert.rejects(
+    () => readUploadForm(bigReq),
+    (err) => err instanceof ImageError && err.status === 413 && /2 MB/.test(err.message)
   );
 });

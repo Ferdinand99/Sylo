@@ -36,6 +36,17 @@ export function imageDimensions(buf) {
 // and every frame, found by hopping over the data sub-blocks (linear, no decoding). Anything the
 // walk does not understand (an unknown block, a truncated block, no frame at all) is null: refused.
 function gifDimensions(buf) {
+  const layout = gifLayout(buf);
+  return layout ? { width: layout.width, height: layout.height } : null;
+}
+
+/**
+ * The extent of a GIF as the walk above finds it, and where the file really ends: `end` is the offset just after the
+ * trailer block, or null when the file has no trailer (it is cut off). Anything after `end` is not part of the GIF.
+ * @returns {{ width: number, height: number, frames: number, end: number | null } | null}
+ */
+export function gifLayout(buf) {
+  if (!Buffer.isBuffer(buf) || buf.length < 14 || buf.toString('ascii', 0, 3) !== 'GIF') return null;
   let width = buf.readUInt16LE(6);
   let height = buf.readUInt16LE(8);
   const flags = buf[10];
@@ -47,9 +58,13 @@ function gifDimensions(buf) {
     return i <= buf.length;
   };
   let frames = 0;
+  let end = null;
   while (i < buf.length) {
     const type = buf[i];
-    if (type === 0x3b) break; // trailer
+    if (type === 0x3b) {
+      end = i + 1; // trailer
+      break;
+    }
     if (type === 0x21) {
       i += 2; // extension introducer and label
       if (!skipSubBlocks()) return null;
@@ -65,7 +80,7 @@ function gifDimensions(buf) {
       return null; // not a block a GIF has
     }
   }
-  return frames > 0 ? { width, height } : null;
+  return frames > 0 ? { width, height, frames, end } : null;
 }
 
 function jpegDimensions(buf) {

@@ -25,6 +25,7 @@ Sylo uses member join, leave and update events and the member list for:
 | Invite tracking | Shows which invite a new member joined through | [invite tracker](modules/invite-tracker.md) |
 | Server stats | Member count channels | [server stats](modules/server-stats.md) |
 | Leveling and economy | Leaderboards that need accurate membership | [leveling](modules/leveling.md), [economy](modules/economy.md) |
+| Applications | Denies a pending application when its member leaves (if the form says so), notes it in the discussion thread, and adds the reviewers' role members to that thread | [applications](modules/applications.md) |
 
 ![Setup wizard in the dashboard](media/setup-wizard.webp)
 
@@ -37,7 +38,7 @@ Sylo reads the text of normal messages only in servers that turn on these module
 | Auto-moderation | Checks new and edited messages against the server's filters | [automod](modules/automod.md), [honeypot](modules/honeypot.md) |
 | Server logging | Posts edited and deleted messages to the server's log channel | [logging](modules/logging.md) |
 | Counting, auto-responder, starboard | Act on the text of a message | [counting](modules/counting.md), [autoresponder](modules/autoresponder.md), [starboard](modules/starboard.md) |
-| Tickets (modmail) | Keeps the conversation between a member and staff | [tickets](modules/tickets.md) |
+| Tickets (modmail) | Keeps the conversation between a member and staff. A web ticket is written on a web page, not read from a channel, so web tickets use no intent of their own | [tickets](modules/tickets.md) |
 | Quote board | Keeps a message a member chooses to save | [quote board](modules/quote-board.md) |
 | Discord ↔ Fluxer bridge (beta) | Relays messages between two linked channels; only message IDs and a hash are kept, for 30 days | [bridge](modules/bridge.md) |
 
@@ -45,15 +46,16 @@ Message content is never sold, shared or used to train AI models.
 
 ## Guild Presences intent
 
-Sylo uses presence updates for two features that are being added in Sylo 5.4:
+Sylo uses presence updates for two features, added in Sylo 5.4:
 
 - **Live role:** while a member is streaming (Discord's "Streaming" activity),
   Sylo gives them a role it created for this purpose and removes it when the
   stream ends. The role sits at the bottom of the role list and has no
   permissions. Admins can limit it to members with a chosen role and can have
   Sylo post when someone goes live. Members can opt out with `/live optout`.
+  See [live role](modules/live-role.md).
 - **Online members counter:** a server stats channel that shows how many
-  members are online.
+  members are online. See [server stats](modules/server-stats.md).
 
 Presence data is processed when an update arrives and is never stored; only
 the list of members who opted out is kept.

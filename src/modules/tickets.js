@@ -8,6 +8,7 @@ import { clampRetentionDays } from './lib/retentionDays.js';
 import { isModuleEnabled, getGuildModule } from '../db/modules.js';
 import { notifyTicketActivity } from '../lib/push.js';
 import { sweepMap } from '../lib/sweepMap.js';
+import { log } from '../lib/log.js';
 import {
   getOpenTicket,
   openTicketGuildKeys,
@@ -15,22 +16,38 @@ import {
   getTicket,
   addTicketMessage,
   closeTicket,
+  markMessageUndelivered,
+  postStaffReply,
+  setWaitingOn,
   ticketMessages,
 } from '../db/tickets.js';
+import { publishStaff } from '../web/lib/ticketHub.js';
+import { WEB_LIMITS, normaliseWebConfig, systemMessageText } from './lib/ticketsWebConfig.js';
 
 /** Setting limits, served to the dashboard (modules/limits.js). */
 export const LIMITS = {
   greeting: { maxLength: 1500 },
   closeMessage: { maxLength: 1500 },
   transcriptRetentionDays: { min: 0, max: 3650 },
+  // The web tickets settings (categories, panels, open tickets per member), in the same dotted form.
+  ...WEB_LIMITS,
 };
 
 /**
  * Coerce a submitted tickets config into the canonical shape. `staffRoles` is cleaned by the
  * caller (it needs the guild, to drop @everyone) and comes back as the plain id list.
+ *
+ * `dmEnabled` (default on) lets members open new DM tickets; `web` holds the settings of web tickets
+ * (modules/lib/ticketsWebConfig.js). A config without them is read as "DM on, web off", so what was saved before web
+ * tickets existed keeps working. A caller that saves only some fields must pass the stored `web` along, or the
+ * web settings are reset.
+ * @param {object} [raw]
+ * @param {object} [guild]  to resolve emoji :shortcodes in the web categories
  */
-export function normaliseTicketsConfig(raw = {}) {
+export function normaliseTicketsConfig(raw = {}, guild) {
   return {
+    dmEnabled: raw.dmEnabled === undefined ? true : Boolean(raw.dmEnabled),
+    web: normaliseWebConfig(raw.web, guild),
     greeting: String(raw.greeting ?? '').slice(0, LIMITS.greeting.maxLength),
     closeMessage: String(raw.closeMessage ?? '').slice(0, LIMITS.closeMessage.maxLength),
     notifyChannel: /^\d{17,20}$/.test(raw.notifyChannel ?? '') ? raw.notifyChannel : '',
@@ -41,6 +58,42 @@ export function normaliseTicketsConfig(raw = {}) {
     ),
     showMessageInAlert: Boolean(raw.showMessageInAlert),
   };
+}
+
+/**
+ * Like normaliseTicketsConfig, for a save that does not come from this server's own settings form (the older route, a
+ * file import, an undo, a copy from another server): what is stored for web tickets is kept, not reset, and the
+ * message ids of the panels never come from `raw`.
+ *
+ *   - `web.panels` is always the stored list. Panels are made, updated and removed by publishing (ticketsWeb.js),
+ *     which is what knows which message each one is; a client, a file from another server or a snapshot cannot say.
+ *   - Fields of `web` that `raw` leaves out keep their stored value. A `raw` with no `web` at all keeps all of it
+ *     (an older client, an older file); `absent: 'default'` reads it as "back to the defaults" instead (the undo of
+ *     the change that first set it).
+ *   - `dmEnabled` follows the same rule.
+ *   - `enableWeb: false` keeps this save from switching web tickets on (this instance cannot run them).
+ * @param {object} raw
+ * @param {object} stored  the config stored now
+ * @param {object} [guild]
+ * @param {{ enableWeb?: boolean, absent?: 'stored' | 'default' }} [opts]
+ */
+export function normaliseTicketsConfigKeeping(
+  raw = {},
+  stored = {},
+  guild,
+  { enableWeb = true, absent = 'stored' } = {}
+) {
+  const out = normaliseTicketsConfig(raw, guild);
+  const kept = normaliseWebConfig(stored?.web, guild);
+  const given =
+    raw.web && typeof raw.web === 'object' && !Array.isArray(raw.web)
+      ? Object.fromEntries(Object.entries(raw.web).filter(([, v]) => v !== undefined))
+      : {};
+  const base = absent === 'stored' ? kept : normaliseWebConfig({}, guild);
+  out.web = normaliseWebConfig({ ...base, ...given, panels: kept.panels }, guild);
+  if (raw.dmEnabled === undefined) out.dmEnabled = absent === 'stored' ? stored?.dmEnabled !== false : true;
+  if (!enableWeb && out.web.enabled && !kept.enabled) out.web.enabled = false;
+  return out;
 }
 
 const TICKET_COLOR = 0x4aa3df;
@@ -95,7 +148,8 @@ export async function buildTextTranscript(ticket) {
   const body = rows.map((m) => {
     const who = m.author_kind === 'user' ? userLabel : m.author_kind === 'staff' ? 'Staff' : 'System';
     const lines = [`[${fmtTs(m.created_at)}] ${who}:`];
-    if (m.content) lines.push(...m.content.split('\n').map((l) => `    ${l}`));
+    const shown = m.author_kind === 'system' ? systemMessageText(m.content) : m.content;
+    if (shown) lines.push(...shown.split('\n').map((l) => `    ${l}`));
     for (const a of m.attachments) lines.push(`    [attachment] ${a}`);
     return lines.join('\n');
   });
@@ -127,7 +181,8 @@ export async function buildTranscript(ticket) {
       const atts = m.attachments.length
         ? `<div class="atts">${m.attachments.map((a) => `<a href="${escHtml(a)}">${escHtml(a)}</a>`).join('<br>')}</div>`
         : '';
-      const content = escHtml(m.content).replace(/\n/g, '<br>');
+      const shown = m.author_kind === 'system' ? systemMessageText(m.content) : m.content;
+      const content = escHtml(shown).replace(/\n/g, '<br>');
       return `<div class="msg ${m.author_kind}"><div class="meta">${who} · ${fmtTs(m.created_at)}</div><div class="content">${content}${atts}</div></div>`;
     })
     .join('\n');
@@ -311,8 +366,20 @@ async function probeMember(guild, userId, { ttl = NOT_MEMBER_TTL_MS } = {}) {
   }
 }
 
+/**
+ * What the tickets module of a server takes: `on` (the module is on), `dm` (members may open new DM tickets: on
+ * unless "DM tickets" is switched off) and `web` (web tickets are on). An open DM ticket continues whatever `dm` says.
+ */
+export async function ticketIntake(key) {
+  const { enabled, config: cfg } = await getGuildModule(key, 'tickets');
+  return { on: enabled, dm: enabled && cfg.dmEnabled !== false, web: enabled && Boolean(cfg.web?.enabled) };
+}
+
 async function findTicketGuilds(user, client) {
   const found = [];
+  // Servers where this member is, tickets are on and new DM tickets are off, but web tickets are on: a DM there is
+  // answered with the web link instead of opening a ticket.
+  const webOnly = [];
   const openGuilds = [];
   const byKey = new Map();
   for (const guild of client ? [...client.guilds.cache.values()] : allGuilds())
@@ -358,7 +425,9 @@ async function findTicketGuilds(user, client) {
   for (const [key, guild] of byKey) {
     if (handled.has(key)) continue;
     if (cachedMember(guild, user.id)) {
-      if (await isModuleEnabled(key, 'tickets')) found.push(guild);
+      const intake = await ticketIntake(key);
+      if (intake.dm) found.push(guild);
+      else if (intake.web) webOnly.push(guild);
       continue;
     }
     if (memberCacheComplete(guild)) continue;
@@ -378,32 +447,42 @@ async function findTicketGuilds(user, client) {
   let probes = 0;
   let incomplete = !openComplete;
   for (const guild of toProbe) {
-    if (!(await isModuleEnabled(guildKey(guild), 'tickets'))) continue;
+    // A server that takes neither DM tickets nor web tickets is not worth a lookup.
+    const intake = await ticketIntake(guildKey(guild));
+    if (!intake.dm && !intake.web) continue;
     if (probes >= MEMBER_PROBES_PER_DM || !takeProbe(user.id)) {
       incomplete = true;
       break;
     }
     probes++;
     const isMember = await probeMember(guild, user.id);
-    if (isMember) found.push(guild);
+    if (isMember) (intake.dm ? found : webOnly).push(guild);
     else if (isMember === null) incomplete = true;
   }
 
   if (found.length) {
     foundBefore.set(user.id, { guilds: new Set(found.map(guildKey)), at: Date.now() });
   }
-  return { guilds: found, openGuilds, openComplete, openRemembered, rememberedGuilds, incomplete };
+  return {
+    guilds: found,
+    webGuilds: webOnly,
+    openGuilds,
+    openComplete,
+    openRemembered,
+    rememberedGuilds,
+    incomplete,
+  };
 }
 
 /**
- * Where can this sender open or continue a ticket? `guilds`: servers with tickets on that the user
- * is a member of; `openGuilds`: those where the user has an open ticket, and `openComplete`: that
+ * Where can this sender open or continue a ticket? `guilds`: servers with tickets on and new DM tickets allowed that
+ * the user is a member of; `webGuilds`: servers they are a member of that take web tickets but no new DM tickets; `openGuilds`: those where the user has an open ticket, and `openComplete`: that
  * list is certain; `openRemembered`: an open ticket server was skipped on the strength of an
  * earlier answer ("left"), not a fresh one, and `rememberedGuilds` are those servers; `incomplete`: some servers could not be checked yet (the caps), so `guilds` may
  * be missing some. Pass the client the DM arrived on to look only at that platform's servers.
  * A complete answer for one user is reused for a few seconds, so a burst of DMs does the work
  * once; an incomplete one is not reused, so a retry makes progress.
- * @returns {Promise<{ guilds: import('discord.js').Guild[], openGuilds: import('discord.js').Guild[], openComplete: boolean, openRemembered: boolean, rememberedGuilds: import('discord.js').Guild[], incomplete: boolean }>}
+ * @returns {Promise<{ guilds: import('discord.js').Guild[], webGuilds: import('discord.js').Guild[], openGuilds: import('discord.js').Guild[], openComplete: boolean, openRemembered: boolean, rememberedGuilds: import('discord.js').Guild[], incomplete: boolean }>}
  */
 export function lookupTicketGuilds(user, client) {
   const key = `${client ? platformOfClient(client) : 'all'}|${user.id}`;
@@ -427,9 +506,18 @@ export function lookupTicketGuilds(user, client) {
  * Can this user open a ticket in this one server (tickets on, user a member)? Cheap: the member
  * cache, or the DM lookup that just ran, or one fetch. The server was one the bot offered in a
  * menu a moment ago, so that one fetch is not counted against the shared budget.
+ * `forWeb`: the question is whether the member may be pointed to the server's web tickets (they are a member and web
+ * tickets are on), not whether a DM ticket may be opened there.
  */
-export async function canOpenTicketIn(user, guild) {
-  if (!(await isModuleEnabled(guildKey(guild), 'tickets'))) return false;
+export async function canOpenTicketIn(user, guild, { forWeb = false } = {}) {
+  const intake = await ticketIntake(guildKey(guild));
+  if (!intake.on) return false;
+  if (forWeb) {
+    if (!intake.web) return false;
+  } else if (!intake.dm && !(await getOpenTicket(guildKey(guild), user.id))) {
+    // With DM tickets off a new one is not opened; an open DM ticket goes on.
+    return false;
+  }
   if (cachedMember(guild, user.id)) return true;
   const recent = lookups.get(`${platformOfClient(guild.client)}|${user.id}`);
   if (recent && Date.now() - recent.at < LOOKUP_REUSE_MS) {
@@ -451,7 +539,8 @@ export async function canOpenTicketIn(user, guild) {
 
 const ALERT_MESSAGE_MAX = 1000;
 
-async function notifyStaff(guild, text, embed) {
+/** Post a line (and perhaps an embed) in the tickets notification channel of a server, if one is set. */
+export async function notifyStaff(guild, text, embed) {
   const cfg = (await getGuildModule(guildKey(guild), 'tickets')).config;
   if (!cfg.notifyChannel) return;
   const ch =
@@ -476,12 +565,16 @@ export async function ingestUserDM(guild, user, payload) {
   const cfg = (await getGuildModule(guildKey(guild), 'tickets')).config;
   const { ticket, created: isNew } = await openOrCreateTicket(guildKey(guild), user.id);
 
-  await addTicketMessage(ticket.id, {
+  const { id: messageId } = await addTicketMessage(ticket.id, {
     authorId: user.id,
     authorKind: 'user',
     content: payload.content ?? '',
     attachments: payload.attachments ?? [],
   });
+  // The member's message puts the ball with staff, and the open inbox hears about it.
+  await setWaitingOn(ticket.id, 'staff');
+  publishStaff(guildKey(guild), 'message', { ticketId: ticket.id, id: messageId });
+  publishStaff(guildKey(guild), 'ticket', { ticketId: ticket.id, change: isNew ? 'created' : 'message' });
   // Staff devices with the Sylo app. Not awaited, and it never throws: a slow or failing push
   // must not hold up the member's DM.
   notifyTicketActivity({
@@ -530,11 +623,33 @@ export async function ingestUserDM(guild, user, payload) {
 }
 
 /**
- * DM an anonymous staff reply to the ticket user and record it.
- * @returns {Promise<{ delivered: boolean }>}
+ * DM an anonymous staff reply to the ticket user and record it. The reply is written first, in the ticket's lock and
+ * with the check that no other staff reply came in after `seenUpTo` (the last message the writer saw; null skips it), so
+ * two staff answering at once cannot both pass; the DM is sent after that, and a DM that fails marks the row as not
+ * delivered.
+ * @param {object} ticket
+ * @param {string} staffUserId
+ * @param {string} content
+ * @param {{ seenUpTo?: number | string | null }} [opts]
+ * @returns {Promise<{ delivered: boolean, conflict?: true, gone?: true }>}
  */
-export async function relayStaffReply(ticket, staffUserId, content) {
+export async function relayStaffReply(ticket, staffUserId, content, { seenUpTo = null } = {}) {
+  // A web ticket has no DM with the text in it: the reply is on the member's page (modules/ticketsWeb.js).
+  if (ticket.source === 'web') {
+    const { addStaffWebReply } = await import('./ticketsWeb.js');
+    const reply = await addStaffWebReply({ guildId: ticket.guild_id, ticket, staffId: staffUserId, content });
+    return { delivered: reply.ok };
+  }
   const guild = guildByKey(ticket.guild_id);
+  const written = await postStaffReply(ticket.id, {
+    authorId: staffUserId,
+    content,
+    seenUpTo,
+    requireOpen: false,
+  });
+  if (written.conflict) return { delivered: false, conflict: true };
+  if (written.gone) return { delivered: false, gone: true };
+  const { id } = written;
   const user = await clientOfGuild(guild)
     .users.fetch(ticket.user_id)
     .catch(() => null);
@@ -553,7 +668,9 @@ export async function relayStaffReply(ticket, staffUserId, content) {
       delivered = false;
     }
   }
-  await addTicketMessage(ticket.id, { authorId: staffUserId, authorKind: 'staff', content, delivered });
+  if (!delivered) await markMessageUndelivered(id);
+  publishStaff(ticket.guild_id, 'message', { ticketId: ticket.id, id });
+  publishStaff(ticket.guild_id, 'ticket', { ticketId: ticket.id, change: 'message' });
   return { delivered };
 }
 
@@ -565,6 +682,11 @@ export async function relayStaffReply(ticket, staffUserId, content) {
  * @param {string} [closingMessage]
  */
 export async function closeTicketWithNotice(ticket, staffUserId, closingMessage) {
+  // A web ticket is closed on the member's page, not by a DM with a transcript (modules/ticketsWeb.js).
+  if (ticket.source === 'web') {
+    const { closeWebTicket } = await import('./ticketsWeb.js');
+    return closeWebTicket(ticket, staffUserId, closingMessage);
+  }
   const guild = guildByKey(ticket.guild_id);
   const cfg = (await getGuildModule(ticket.guild_id, 'tickets')).config;
   const user = await clientOfGuild(guild)
@@ -573,7 +695,9 @@ export async function closeTicketWithNotice(ticket, staffUserId, closingMessage)
 
   const text = (closingMessage ?? '').trim();
 
-  // Record the closing message + close now, so the transcript includes them.
+  // The close decides, once: when somebody closed the ticket first there is nothing more to write or send. The closing
+  // message and the line that says so are written right after it, so the transcript includes them.
+  if (!(await closeTicket(ticket.id, staffUserId))) return;
   if (text) {
     await addTicketMessage(ticket.id, {
       authorId: staffUserId,
@@ -582,33 +706,43 @@ export async function closeTicketWithNotice(ticket, staffUserId, closingMessage)
       delivered: true,
     });
   }
-  await closeTicket(ticket.id, staffUserId);
   await addTicketMessage(ticket.id, {
     authorId: staffUserId,
     authorKind: 'system',
     content: 'Ticket closed by staff.',
   });
+  publishStaff(ticket.guild_id, 'ticket', { ticketId: ticket.id, change: 'status' });
 
   if (user) {
-    const embed = new EmbedBuilder().setColor(0x8b95a1);
-    if (text) {
-      embed.setAuthor({ name: `Staff reply · ${guild?.name ?? 'server'}` }).setDescription(text);
-      embed.setFooter({
-        text: 'This ticket is now closed. Message again to open a new one. A transcript is attached.',
-      });
-    } else {
-      embed.setDescription(
-        `${fill(cfg.closeMessage || DEFAULT_CLOSE, guild)}\n\nA transcript of this conversation is attached.`
-      );
-    }
+    // What the DM says about the transcript must be true: the sentence is there only when the file went with it.
+    const closingEmbed = (withTranscript) => {
+      const embed = new EmbedBuilder().setColor(0x8b95a1);
+      if (text) {
+        embed.setAuthor({ name: `Staff reply · ${guild?.name ?? 'server'}` }).setDescription(text);
+        embed.setFooter({
+          text: `This ticket is now closed. Message again to open a new one.${withTranscript ? ' A transcript is attached.' : ''}`,
+        });
+      } else {
+        embed.setDescription(
+          `${fill(cfg.closeMessage || DEFAULT_CLOSE, guild)}${withTranscript ? '\n\nA transcript of this conversation is attached.' : ''}`
+        );
+      }
+      return embed;
+    };
     const transcript = await buildTextTranscript((await getTicket(ticket.id)) ?? ticket);
     try {
       await user.send({
-        embeds: [embed],
+        embeds: [closingEmbed(true)],
         files: [new AttachmentBuilder(Buffer.from(transcript.text, 'utf8'), { name: transcript.filename })],
       });
-    } catch {
-      await user.send({ embeds: [embed] }).catch(() => {}); // retry without the file
+    } catch (err) {
+      // Retry without the file, and without the sentence about it. The reason is logged: it was swallowed
+      // before, so a member who got no file left nothing to find out why.
+      log.warn(
+        'tickets',
+        `could not DM the transcript of ticket #${ticket.id}, sending the closing message without it: ${err?.message ?? err}`
+      );
+      await user.send({ embeds: [closingEmbed(false)] }).catch(() => {});
     }
   }
 }
