@@ -15,6 +15,9 @@ import { clearCommandPrefixCache } from './guildSettings.js';
 import { eraseMember } from './economy.js';
 import { eraseInventory } from './economyShop.js';
 import './collectibleImages.js';
+import { memberFileIds } from './ticketWeb.js';
+import { deleteFiles, deleteGuildFiles } from '../lib/ticketFiles.js';
+import { closeUserStreams } from '../web/lib/ticketHub.js';
 
 // This file owns no table of its own — every DELETE below targets a table
 // bootstrapped by its owning file. But `registerPostgresBootstrap()` only
@@ -67,6 +70,7 @@ import './applications.js';
 import './economy.js';
 import './economyShop.js';
 import './publicLook.js';
+import './liveRole.js';
 import { purgeBridgeGuild } from './bridge.js';
 import { purgeMirrorOf } from './mirror.js';
 
@@ -119,6 +123,7 @@ export const GUILD_TABLES = [
   'applications_forms',
   'applications_submissions',
   'applications_cooldowns',
+  'applications_panels',
   'economy_accounts',
   'economy_transactions',
   'economy_cooldowns',
@@ -127,6 +132,12 @@ export const GUILD_TABLES = [
   'collectible_images',
   'guild_public_look',
   'public_look_images',
+  'live_role_optouts',
+  // Web tickets: the notes, the image rows (the files are deleted in purgeGuild), the saved replies and the link token.
+  'ticket_notes',
+  'ticket_files',
+  'ticket_saved_replies',
+  'ticket_web_tokens',
   // The requests nobody has accepted yet. The links name two servers (guild_a, guild_b), so they go
   // through purgeBridgeGuild() in purgeGuild() below.
   'bridge_codes',
@@ -162,6 +173,20 @@ export function onBeforePurge(fn) {
   beforePurge.push(fn);
 }
 
+/**
+ * Delete image files from disk. The rows that named them are already gone, so a failure here must not stop the
+ * purge or the /forget: it is logged, and the files, which no row knows any more, are removed by the daily sweep of
+ * orphaned files (retention.js).
+ */
+async function deleteTicketImages(guildId, remove) {
+  try {
+    return await remove();
+  } catch (err) {
+    log.warn('purge', `could not delete ticket images of ${guildId} from disk, the daily sweep will:`, err);
+    return 0;
+  }
+}
+
 /** Remove all of a guild's stored data. */
 export async function purgeGuild(guildId) {
   for (const fn of beforePurge) {
@@ -177,6 +202,7 @@ export async function purgeGuild(guildId) {
   await eventParticipantStmt.run(guildId); // before `guild_events`, which the subquery reads
   await suggestionVoteStmt.run(guildId); // before `guild_suggestions`, which the subquery reads
   for (const stmt of simpleStmts) await stmt.run(guildId);
+  await deleteTicketImages(guildId, () => deleteGuildFiles(guildId)); // the image files of the tickets just deleted
   await purgeBridgeGuild(guildId); // the links this server is in (on either side) and their message maps
   // A mirror pair belongs to two servers, so it has no guild_id column: every pair this server is part of
   // goes, with its id map and queue (the server on the other side keeps what Sylo made there).
@@ -198,6 +224,16 @@ const userStmts = {
     WHERE ticket_id IN (SELECT id FROM tickets WHERE guild_id = ? AND user_id = ?)
   `),
   tickets: prepare('DELETE FROM tickets WHERE guild_id = ? AND user_id = ?'),
+  // Web tickets: what hangs off the member's tickets besides the messages. Before the tickets themselves are
+  // deleted, because the subquery reads them.
+  ticketNotes: prepare(`
+    DELETE FROM ticket_notes
+    WHERE ticket_id IN (SELECT id FROM tickets WHERE guild_id = ? AND user_id = ?)
+  `),
+  ticketFiles: prepare(`
+    DELETE FROM ticket_files
+    WHERE ticket_id IN (SELECT id FROM tickets WHERE guild_id = ? AND user_id = ?)
+  `),
   appeals: prepare('DELETE FROM appeals WHERE guild_id = ? AND user_id = ?'),
   afk: prepare('DELETE FROM afk WHERE guild_id = ? AND user_id = ?'),
   birthdays: prepare('DELETE FROM birthdays WHERE guild_id = ? AND user_id = ?'),
@@ -253,6 +289,8 @@ const userStmts = {
   // The record that they were welcomed, on joining or on a role gain (modules/welcome.js): only the time.
   // It is deleted like the rest of their data, so a later role gain can welcome them again.
   welcomeSent: prepare('DELETE FROM welcome_sent WHERE guild_id = ? AND user_id = ?'),
+  // The live role opt-out (modules/liveRole.js): deleting it opts the member back in.
+  liveRoleOptOut: prepare('DELETE FROM live_role_optouts WHERE guild_id = ? AND user_id = ?'),
   introductionsClear: prepare(
     "UPDATE introductions SET answers = '{}', updated_at = ? WHERE guild_id = ? AND user_id = ?"
   ),
@@ -285,6 +323,16 @@ const userStmts = {
     WHERE author_kind IN ('staff', 'system') AND author_id = ?
       AND ticket_id IN (SELECT id FROM tickets WHERE guild_id = ?)
   `),
+  // Staff side of web tickets: the name comes off what staff wrote or took, the content stays with the ticket. The
+  // columns are NOT NULL except the assignee, so an empty string stands for "nobody".
+  ticketNotesAuthored: prepare("UPDATE ticket_notes SET author_id = '' WHERE guild_id = ? AND author_id = ?"),
+  ticketsAssigned: prepare('UPDATE tickets SET assignee_id = NULL WHERE guild_id = ? AND assignee_id = ?'),
+  savedRepliesCreated: prepare(
+    "UPDATE ticket_saved_replies SET created_by = '' WHERE guild_id = ? AND created_by = ?"
+  ),
+  ticketFilesUploaded: prepare(
+    "UPDATE ticket_files SET uploader_id = '' WHERE guild_id = ? AND uploader_kind = 'staff' AND uploader_id = ?"
+  ),
   // The history of an application names who did what by id. Only the rows whose history mentions the id.
   applicationHistoryOf: prepare(
     'SELECT id, history FROM applications_submissions WHERE guild_id = ? AND history LIKE ?'
@@ -340,7 +388,7 @@ async function scrubApplicationHistory(guildId, userId) {
  * `names`: the labels the person's dashboard account carries (src/web/lib/legacyDeciderNames.js, only for
  * someone with staff access in the server), for the appeals they decided before Sylo
  * stored who decided by id: those only have the name ("<name> (dashboard)").
- * @returns {{ keptCases: number, leveling: number, tickets: number, ticketMessages: number, appeals: number, afk: number, birthdays: number, giveawayEntries: number, eventSignups: number, eventsHosted: number, suggestionVotes: number, suggestions: number, suggestionDecisions: number, tempRoles: number, tempRoleAdders: number, quotes: number, quotesSaved: number, introductions: number, welcomeSent: number, applications: number, applicationsDecided: number, economyAccounts: number, economyTransactions: number, economyNames: number, economyInventory: number, economyFulfilled: number, invites: number, pollsCreated: number, giveawaysHosted: number, tempVoiceOwned: number, verificationKicks: number, ticketsClosed: number, appealsDecided: number, ticketStaffMessages: number, applicationHistory: number, configHistory: number }}
+ * @returns {{ keptCases: number, leveling: number, tickets: number, ticketMessages: number, appeals: number, afk: number, birthdays: number, giveawayEntries: number, eventSignups: number, eventsHosted: number, suggestionVotes: number, suggestions: number, suggestionDecisions: number, tempRoles: number, tempRoleAdders: number, quotes: number, quotesSaved: number, introductions: number, welcomeSent: number, liveRoleOptOut: number, applications: number, applicationsDecided: number, economyAccounts: number, economyTransactions: number, economyNames: number, economyInventory: number, economyFulfilled: number, invites: number, pollsCreated: number, giveawaysHosted: number, tempVoiceOwned: number, verificationKicks: number, ticketsClosed: number, appealsDecided: number, ticketStaffMessages: number, ticketNotes: number, ticketFiles: number, ticketNotesAuthored: number, ticketsAssigned: number, savedRepliesCreated: number, ticketFilesUploaded: number, applicationHistory: number, configHistory: number }}
  */
 // `keepIntroduction`: leave the introduction row (the card message could not be deleted, so the row
 // is what lets it be removed later). `keepTempRoles`: role ids whose temporary-role record stays
@@ -358,8 +406,15 @@ export async function forgetUser(
     (await userStmts.leveling.run(guildId, userId)).changes +
     (await userStmts.levelingPeriods.run(guildId, userId)).changes;
   await userStmts.counting.run(guildId, userId);
+  // The image files are found through the rows, so the ids are read first and the files go after the rows.
+  const ticketFileIds = await memberFileIds(guildId, userId);
+  const ticketNotes = (await userStmts.ticketNotes.run(guildId, userId)).changes;
+  const ticketFiles = (await userStmts.ticketFiles.run(guildId, userId)).changes;
   const ticketMsgs = (await userStmts.ticketMsgs.run(guildId, userId)).changes;
   const tickets = (await userStmts.tickets.run(guildId, userId)).changes;
+  await deleteTicketImages(guildId, () => deleteFiles(guildId, ticketFileIds));
+  // A page of theirs that is open stops being told about tickets that no longer exist.
+  closeUserStreams(userId, guildId);
   const appeals = (await userStmts.appeals.run(guildId, userId)).changes;
   const afk = (await userStmts.afk.run(guildId, userId)).changes;
   const birthdays = (await userStmts.birthdays.run(guildId, userId)).changes;
@@ -386,6 +441,7 @@ export async function forgetUser(
   if (keepIntroduction) await userStmts.introductionsClear.run(Date.now(), guildId, userId);
   else introductions = (await userStmts.introductions.run(guildId, userId)).changes;
   const welcomeSent = (await userStmts.welcomeSent.run(guildId, userId)).changes;
+  const liveRoleOptOut = (await userStmts.liveRoleOptOut.run(guildId, userId)).changes;
   const keepApps = keepApplicationIds.map(Number).filter(Number.isInteger);
   let applications;
   if (keepApps.length) {
@@ -420,6 +476,10 @@ export async function forgetUser(
     appealsDecided += (await userStmts.appealsDecided.run(guildId, userId, `${name} (dashboard)`)).changes;
   }
   const ticketStaffMessages = (await userStmts.ticketStaffMessages.run(userId, guildId)).changes;
+  const ticketNotesAuthored = (await userStmts.ticketNotesAuthored.run(guildId, userId)).changes;
+  const ticketsAssigned = (await userStmts.ticketsAssigned.run(guildId, userId)).changes;
+  const savedRepliesCreated = (await userStmts.savedRepliesCreated.run(guildId, userId)).changes;
+  const ticketFilesUploaded = (await userStmts.ticketFilesUploaded.run(guildId, userId)).changes;
   const applicationHistory = await scrubApplicationHistory(guildId, userId);
   // A saved setting in the change history can name the member (who an auto-reaction targets): the id comes out.
   const configHistory = await scrubMemberFromHistory(guildId, userId);
@@ -428,6 +488,8 @@ export async function forgetUser(
     leveling,
     tickets,
     ticketMessages: ticketMsgs,
+    ticketNotes,
+    ticketFiles,
     appeals,
     afk,
     birthdays,
@@ -443,6 +505,7 @@ export async function forgetUser(
     quotesSaved,
     introductions,
     welcomeSent,
+    liveRoleOptOut,
     applications,
     applicationsDecided,
     economyAccounts: economy.account,
@@ -458,6 +521,10 @@ export async function forgetUser(
     ticketsClosed,
     appealsDecided,
     ticketStaffMessages,
+    ticketNotesAuthored,
+    ticketsAssigned,
+    savedRepliesCreated,
+    ticketFilesUploaded,
     applicationHistory,
     configHistory,
   };
@@ -534,22 +601,42 @@ const USER_DATA_SOURCES = [
   },
   {
     key: 'tickets',
-    label: 'Modmail tickets they opened',
+    label: 'Tickets they opened (DM and web)',
     order: 'gu',
     countSql: 'SELECT COUNT(*) AS n FROM tickets WHERE guild_id = ? AND user_id = ?',
-    // Not closed_by: which staff member closed it is that person's data, not the member's.
+    // Not closed_by or assignee_id: which staff member closed or took it is that person's data, not the member's.
     rowsSql:
-      'SELECT id, guild_id, user_id, status, created_at, last_at, closed_at, staff_seen_at FROM tickets WHERE guild_id = ? AND user_id = ? ORDER BY id',
+      'SELECT id, guild_id, user_id, status, source, category_label, waiting_on, created_at, last_at, closed_at, staff_seen_at, last_staff_at, member_seen_at FROM tickets WHERE guild_id = ? AND user_id = ? ORDER BY id',
   },
   {
     key: 'ticketMessages',
-    label: 'Messages in their modmail tickets',
+    label: 'Messages in their tickets (DM and web)',
     order: 'gu',
     countSql:
       'SELECT COUNT(*) AS n FROM ticket_messages WHERE ticket_id IN (SELECT id FROM tickets WHERE guild_id = ? AND user_id = ?)',
     // Staff replies are part of the member's conversation, but not who on the staff wrote them.
     rowsSql:
       "SELECT id, ticket_id, CASE WHEN author_kind = 'user' THEN author_id ELSE NULL END AS author_id, author_kind, content, attachments, created_at FROM ticket_messages WHERE ticket_id IN (SELECT id FROM tickets WHERE guild_id = ? AND user_id = ?) ORDER BY id",
+  },
+  {
+    key: 'ticketFiles',
+    label: 'Images in their tickets',
+    order: 'gu',
+    countSql:
+      'SELECT COUNT(*) AS n FROM ticket_files WHERE ticket_id IN (SELECT id FROM tickets WHERE guild_id = ? AND user_id = ?)',
+    // What is known about each image, not the image itself, and not who uploaded it if that was staff.
+    rowsSql:
+      'SELECT id, ticket_id, message_id, mime, bytes, width, height, created_at FROM ticket_files WHERE ticket_id IN (SELECT id FROM tickets WHERE guild_id = ? AND user_id = ?) ORDER BY created_at, id',
+  },
+  {
+    key: 'ticketNotes',
+    label: 'Internal staff notes on their tickets',
+    order: 'gu',
+    countSql:
+      'SELECT COUNT(*) AS n FROM ticket_notes WHERE ticket_id IN (SELECT id FROM tickets WHERE guild_id = ? AND user_id = ?)',
+    // When, not what: a note is staff's, written about the member. Neither its text nor who wrote it is included.
+    rowsSql:
+      'SELECT id, ticket_id, created_at FROM ticket_notes WHERE ticket_id IN (SELECT id FROM tickets WHERE guild_id = ? AND user_id = ?) ORDER BY id',
   },
   {
     key: 'appeals',
@@ -691,6 +778,39 @@ const USER_DATA_SOURCES = [
       "SELECT id, ticket_id, created_at FROM ticket_messages WHERE author_kind IN ('staff', 'system') AND author_id = ? AND ticket_id IN (SELECT id FROM tickets WHERE guild_id = ?) ORDER BY id",
   },
   {
+    key: 'ticketNotesAuthored',
+    label: 'Internal ticket notes they wrote as staff (/forget drops the name)',
+    order: 'gu',
+    countSql: 'SELECT COUNT(*) AS n FROM ticket_notes WHERE guild_id = ? AND author_id = ?',
+    // When, not what: the text belongs to the ticket of the member it is about.
+    rowsSql:
+      'SELECT id, ticket_id, created_at FROM ticket_notes WHERE guild_id = ? AND author_id = ? ORDER BY id',
+  },
+  {
+    key: 'ticketsAssigned',
+    label: 'Tickets assigned to them as staff (/forget drops the name)',
+    order: 'gu',
+    countSql: 'SELECT COUNT(*) AS n FROM tickets WHERE guild_id = ? AND assignee_id = ?',
+    rowsSql: 'SELECT id, status, last_at FROM tickets WHERE guild_id = ? AND assignee_id = ? ORDER BY id',
+  },
+  {
+    key: 'savedRepliesCreated',
+    label: 'Saved ticket replies they created as staff (/forget drops the name)',
+    order: 'gu',
+    countSql: 'SELECT COUNT(*) AS n FROM ticket_saved_replies WHERE guild_id = ? AND created_by = ?',
+    rowsSql:
+      'SELECT id, created_at, updated_at FROM ticket_saved_replies WHERE guild_id = ? AND created_by = ? ORDER BY id',
+  },
+  {
+    key: 'ticketFilesUploaded',
+    label: 'Images they sent in tickets as staff (/forget drops the name)',
+    order: 'gu',
+    countSql:
+      "SELECT COUNT(*) AS n FROM ticket_files WHERE guild_id = ? AND uploader_kind = 'staff' AND uploader_id = ?",
+    rowsSql:
+      "SELECT id, ticket_id, created_at FROM ticket_files WHERE guild_id = ? AND uploader_kind = 'staff' AND uploader_id = ? ORDER BY id",
+  },
+  {
     key: 'tempRoles',
     label: 'Temporary roles waiting to be taken back (/forget drops the record, the role stays)',
     order: 'gu',
@@ -734,6 +854,13 @@ const USER_DATA_SOURCES = [
     order: 'gu',
     countSql: 'SELECT COUNT(*) AS n FROM welcome_sent WHERE guild_id = ? AND user_id = ?',
     rowsSql: 'SELECT guild_id, user_id, sent_at FROM welcome_sent WHERE guild_id = ? AND user_id = ?',
+  },
+  {
+    key: 'liveRoleOptOut',
+    label: 'Live role opt-out (you asked Sylo never to give you the live role here)',
+    order: 'gu',
+    countSql: 'SELECT COUNT(*) AS n FROM live_role_optouts WHERE guild_id = ? AND user_id = ?',
+    rowsSql: 'SELECT guild_id, user_id FROM live_role_optouts WHERE guild_id = ? AND user_id = ?',
   },
   {
     key: 'applications',

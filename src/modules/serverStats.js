@@ -1,8 +1,9 @@
 // Server statistics: keeps chosen voice channels named with a live count
 // (e.g. "Members: 1,234"). Not event-driven — a slow refresh loop, because
 // Discord rate-limits channel renames hard (~2 per 10 minutes per channel).
-import { allGuilds, allClientsReady, guildKey } from '../platform/platformOf.js';
+import { allGuilds, allClientsReady, guildKey, guildSupports } from '../platform/platformOf.js';
 import { getGuildModule } from '../db/modules.js';
+import { config as appConfig } from '../config.js';
 import { log } from '../lib/log.js';
 import { every } from './schedule.js';
 
@@ -14,10 +15,38 @@ export const STAT_TYPES = [
   ['roles', 'Roles'],
   ['channels', 'Channels'],
   ['boosts', 'Server boosts'],
+  ['online', 'Online members'],
 ];
 
 const VALID = new Set(STAT_TYPES.map(([t]) => t));
 const NEEDS_MEMBERS = new Set(['humans', 'bots']);
+/**
+ * Stats that need members' presence (the Presence intent, Discord only). On a server or a Sylo without it
+ * the channel is left as it is rather than renamed to a wrong 0.
+ */
+export const NEEDS_PRESENCE = new Set(['online']);
+
+/** Whether a stat type can be counted on this server now (see NEEDS_PRESENCE). */
+export function statAvailable(guild, type) {
+  return !NEEDS_PRESENCE.has(type) || (appConfig.intentGuildPresences && guildSupports(guild, 'presences'));
+}
+
+/** The stat types the dashboard offers for this server: no "Online members" on Fluxer. */
+export function statTypesFor(guild) {
+  return STAT_TYPES.filter(([t]) => !NEEDS_PRESENCE.has(t) || guildSupports(guild, 'presences'));
+}
+
+/**
+ * Members whose status is not offline (online, idle or do not disturb), from the presences Discord sends
+ * with the Presence intent. Counted from the cache at refresh time; nothing is stored.
+ */
+export function onlineCount(guild) {
+  let n = 0;
+  for (const p of guild.presences?.cache?.values?.() ?? []) {
+    if (p?.status && p.status !== 'offline' && p.status !== 'invisible') n += 1;
+  }
+  return n;
+}
 
 // Discord rate-limits channel renames to ~2 per 10 minutes per channel, so a
 // sustained refresh faster than every 5 minutes just builds a 429 backlog.
@@ -56,7 +85,7 @@ export function normaliseServerStats(raw = {}) {
   };
 }
 
-function computeCount(guild, type, members) {
+export function computeCount(guild, type, members) {
   switch (type) {
     case 'members':
       return guild.memberCount ?? 0;
@@ -70,18 +99,21 @@ function computeCount(guild, type, members) {
       return members ? members.filter((m) => !m.user.bot).size : (guild.memberCount ?? 0);
     case 'bots':
       return members ? members.filter((m) => m.user.bot).size : 0;
+    case 'online':
+      return onlineCount(guild);
     default:
       return 0;
   }
 }
 
-async function refreshGuild(guild, cfg) {
+export async function refreshGuild(guild, cfg) {
   let members = null;
   if (cfg.channels.some((c) => NEEDS_MEMBERS.has(c.type))) {
     members = await guild.members.fetch().catch(() => null);
   }
 
   for (const stat of cfg.channels) {
+    if (!statAvailable(guild, stat.type)) continue;
     const channel = guild.channels.cache.get(stat.channelId);
     if (!channel?.manageable) continue;
     const count = computeCount(guild, stat.type, members).toLocaleString('en');

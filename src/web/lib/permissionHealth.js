@@ -18,7 +18,7 @@ import { listScheduled } from '../../db/scheduledMessages.js';
 import { listCleanupSchedules } from '../../db/channelCleanup.js';
 import { listGithubWatches } from '../../db/githubWatches.js';
 import { listItems } from '../../db/economyShop.js';
-import { listForms } from '../../db/applications.js';
+import { listForms, listPanels } from '../../db/applications.js';
 import { bridgeProblems, bridgedChannels } from '../../modules/bridge.js';
 import { guildSupports, platformOfGuild, rawGuildId } from '../../platform/platformOf.js';
 import { healthFor } from '../../lib/healthCache.js';
@@ -55,6 +55,8 @@ const LABELS = {
   MoveMembers: 'Move Members',
   Connect: 'Connect',
   CreatePublicThreads: 'Create Public Threads',
+  CreatePrivateThreads: 'Create Private Threads',
+  ManageThreads: 'Manage Threads',
   SendMessagesInThreads: 'Send Messages in Threads',
   MentionEveryone: 'Mention Everyone',
 };
@@ -210,6 +212,15 @@ export const NEEDS = {
         : give(r?.roleId, 'An auto-react role', 'roleId'),
     ]),
   ],
+  // The live role is given and taken; the post is plain text with a link.
+  'live-role': (cfg) => [
+    give(cfg.roleId, 'The live role', 'roleId'),
+    post(cfg.announceChannelId, 'The live announcement channel', {
+      optional: true,
+      embed: false,
+      field: 'announceChannelId',
+    }),
+  ],
   'auto-threads': (cfg, _x, guild) =>
     // Thread permissions do not exist on every platform: where they do not, there is nothing to check.
     guildSupports(guild, 'threads')
@@ -270,8 +281,13 @@ export const NEEDS = {
     post(cfg.channelId, 'The introductions channel', { extra: ['ReadMessageHistory'], field: 'channelId' }),
     post(cfg.promptChannelId, 'The prompt channel', { optional: true, field: 'promptChannelId' }),
   ],
-  applications: (cfg, x) => [
-    post(cfg.panelChannelId, 'The panel channel', { optional: true, field: 'panelChannelId' }),
+  applications: (_cfg, x, guild) => [
+    ...arr(x.panels).map((p, i) =>
+      post(p?.channelId, `The channel of ${p?.title ? `the panel "${p.title}"` : `panel ${i + 1}`}`, {
+        optional: true,
+        field: 'channelId',
+      })
+    ),
     ...arr(x.forms)
       .filter((f) => f.enabled)
       .flatMap((f) => {
@@ -280,6 +296,15 @@ export const NEEDS = {
         const more = { extra: ['ReadMessageHistory'] };
         return [
           post(c.pendingChannelId, `The staff channel of "${name}"`, more),
+          // The private discussion thread with the applicant (Discord only; Fluxer has no thread permissions).
+          c.applicantThread && guildSupports(guild, 'privateThreads')
+            ? inChannel(
+                c.applicantThreadChannelId,
+                `The discussion thread channel of "${name}"`,
+                ['ViewChannel', 'SendMessagesInThreads', 'CreatePrivateThreads', 'ManageThreads'],
+                { field: 'applicantThreadChannelId' }
+              )
+            : null,
           post(c.acceptedChannelId, `The accepted channel of "${name}"`, { ...more, optional: true }),
           post(c.deniedChannelId, `The denied channel of "${name}"`, { ...more, optional: true }),
           give(c.pendingRoleId, `The pending role of "${name}"`, 'pendingRoleId'),
@@ -450,7 +475,7 @@ export const NEEDS = {
 const EXTRAS = {
   moderation: async (guildId) => ({ settings: await getGuildSettings(guildId) }),
   economy: async (guildId) => ({ shopItems: await listItems(guildId) }),
-  applications: async (guildId) => ({ forms: await listForms(guildId) }),
+  applications: async (guildId) => ({ forms: await listForms(guildId), panels: await listPanels(guildId) }),
   'channel-cleanup': async (guildId) => ({ cleanup: await listCleanupSchedules(guildId) }),
   reminders: async (guildId) => ({ reminders: await listScheduled(guildId) }),
   github: async (guildId) => ({ githubWatches: await listGithubWatches(guildId) }),

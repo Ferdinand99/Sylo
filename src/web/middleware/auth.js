@@ -43,7 +43,7 @@ import { enabledProviders, fluxerOrigins, providers, adminGuildIdsFromOAuth } fr
 import { buildBotInvites } from '../lib/botInvites.js';
 import { adminKeysOf, identityFor, isOperator, primaryUserId, sessionUserLabel } from '../lib/accountAuth.js';
 import { refreshAfterJoins, refreshAccountGuilds } from '../lib/guildListRefresh.js';
-import { clientKey, rateLimit } from './rateLimit.js';
+import { clientKey, isBuiltAsset, rateLimit } from './rateLimit.js';
 import { hasValidCsrfToken } from './csrf.js';
 import { log } from '../../lib/log.js';
 
@@ -536,7 +536,7 @@ export function mountAuth(app) {
   // login again: the bot keeps it current from its own events (src/bot/lib/adminSnapshot.js),
   // and once it is older than GUILDS_TTL_MS access is checked live (requireGuildAccess, access.js).
   // Rate-limited because the view setup below runs ahead of every other limiter in the chain.
-  app.use(rateLimit({ windowMs: 60_000, max: 120 }));
+  app.use(rateLimit({ windowMs: 60_000, max: 120, skip: isBuiltAsset }));
 
   // What the few server-rendered pages (login, mobile sign-in, errors) use. No database work:
   // the dashboard reads its own data through /api/v2.

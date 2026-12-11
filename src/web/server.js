@@ -10,7 +10,7 @@ import { RoleGrantError } from './middleware/roleGrants.js';
 import { config } from '../config.js';
 import { log } from '../lib/log.js';
 import { mountAuth, requireAuth } from './middleware/auth.js';
-import { rateLimit } from './middleware/rateLimit.js';
+import { assetLimit, isBuiltAsset, rateLimit } from './middleware/rateLimit.js';
 import { csrf } from './middleware/csrf.js';
 import { classicRedirect } from './middleware/classicRedirect.js';
 import { ownerOnlyModules } from './middleware/ownerOnlyModules.js';
@@ -28,6 +28,8 @@ import collectibleImageRouter from './routes/collectibleImage.js';
 import publicLookRouter from './routes/publicLook.js';
 import verifyRouter from './routes/verify.js';
 import appealRouter from './routes/appeal.js';
+import supportRouter, { supportShellGuard } from './routes/support.js';
+import supportApiRouter, { supportApiLimit } from './routes/v2Support.js';
 import githubWebhookRouter from './routes/githubWebhook.js';
 import youtubeWebhookRouter from './routes/youtubeWebhook.js';
 import { websubBase, websubEnabled } from '../modules/youtubeWebsub.js';
@@ -151,6 +153,11 @@ export function centralErrorHandler(err, req, res, _next) {
     }
     return res.status(status).render('error', { title: heading, heading, message: err.message });
   }
+  // A write to a web ticket that gave up waiting for the ticket's lock: "busy, try again", not a server fault.
+  if (err?.name === 'TicketBusyError') {
+    res.set('Retry-After', '2');
+    return res.status(503).json({ error: err.message, reason: 'busy' });
+  }
   // A request the client got wrong, not a server fault: a body over the cap (413) or one that
   // does not parse (400), from the body parsers. Anyone can send these, so they must not reach
   // log.error (dev-log channel, operators' phones, /health): answer and move on.
@@ -233,7 +240,8 @@ export function createApp() {
   // limiter behind them would never count it. Generous for normal clicking, but stops a stuck
   // script, a flood of junk requests or a compromised session from hammering config saves,
   // backups or "send as bot". Unauthenticated traffic is capped too, not just signed-in sessions.
-  app.use(rateLimit({ windowMs: 60_000, max: 300 }));
+  app.use(assetLimit);
+  app.use(rateLimit({ windowMs: 60_000, max: 300, skip: isBuiltAsset }));
   app.use(express.urlencoded({ extended: false, limit: '256kb' }));
   app.use(express.json({ limit: '256kb' }));
   // Express 5 leaves req.body undefined for a request without a body; handlers read fields.
@@ -275,6 +283,12 @@ export function createApp() {
   app.use('/verify', rateLimit({ windowMs: 60_000, max: 20 }), verifyRouter);
   app.use('/appeal', rateLimit({ windowMs: 60_000, max: 15 }), appealRouter);
   app.use('/roadmap', rateLimit({ windowMs: 60_000, max: 60 }), roadmapRouter);
+  // Web tickets: the address a member opens (/support/<token>: the sign-in page, the not-found page and the server's
+  // icon) and the API behind the member's pages. Both sit ahead of the sign-in wall on purpose: a visitor who is not
+  // signed in is answered by these (the sign-in page, or the same 404 as everyone who may not use them), not by the
+  // general sign-in. Every check is in the routes (routes/support.js, routes/v2Support.js).
+  app.use('/support', rateLimit({ windowMs: 60_000, max: 40 }), supportRouter);
+  app.use('/api/v2/support/:token', supportApiLimit, supportApiRouter);
   // The dashboard's public data (command list, roadmap): read-only, limited like the other public
   // pages. Only /api/v2/public is public; the rest of /api/v2 is mounted after requireAuth.
   app.use('/api/v2/public', rateLimit({ windowMs: 60_000, max: 60 }), v2PublicRouter);
@@ -282,6 +296,9 @@ export function createApp() {
   // The new dashboard's built files and its two public pages (/v2/commands, /v2/roadmap), which
   // work without a session. Every other /v2 path is mounted after requireAuth, below.
   app.use('/v2', v2PublicClientRouter);
+  // The member's web ticket pages: a visitor who is not signed in goes back to /support/<token>, not to the
+  // general sign-in.
+  app.use('/v2/support/:token', supportShellGuard);
   // Everything below requires a signed-in user when auth is enabled.
   app.use(requireAuth);
   app.get('/', (req, res) => res.redirect('/v2'));

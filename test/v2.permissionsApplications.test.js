@@ -12,7 +12,7 @@ await startOAuthApp();
 
 const { listAudit } = await import('../src/db/audit.js');
 const { getGuildModule } = await import('../src/db/modules.js');
-const { listForms, listSubmissions } = await import('../src/db/applications.js');
+const { listForms, listPanels, listSubmissions } = await import('../src/db/applications.js');
 
 const WRITES = (g) => [
   [`/guilds/${g}/modules/applications/config`, { retentionDays: 30 }],
@@ -22,6 +22,11 @@ const WRITES = (g) => [
   [`/guilds/${g}/applications/forms/reorder`, { ids: [1] }],
   [`/guilds/${g}/applications/panel/publish`, { channelId: SNOWFLAKE }],
   [`/guilds/${g}/applications/panel/unpublish`, {}],
+  [`/guilds/${g}/applications/panels`, { channelId: SNOWFLAKE }],
+  [`/guilds/${g}/applications/panels/1`, { title: 'Staff' }],
+  [`/guilds/${g}/applications/panels/1/publish`, {}],
+  [`/guilds/${g}/applications/panels/1/unpublish`, {}],
+  [`/guilds/${g}/applications/panels/1/delete`, {}],
   [`/guilds/${g}/applications/submissions/1/decide`, { action: 'accept' }],
   [`/guilds/${g}/applications/submissions/1/retry-roles`, {}],
   [`/guilds/${g}/applications/submissions/1/delete`, {}],
@@ -43,6 +48,7 @@ async function assertUntouched(note) {
       `${note}: settings stay empty`
     );
     assert.deepEqual(await listForms(g), [], `${note}: no forms`);
+    assert.deepEqual(await listPanels(g), [], `${note}: no panels`);
     assert.equal((await listSubmissions({ guildId: g })).total, 0, `${note}: no submissions`);
   }
 }

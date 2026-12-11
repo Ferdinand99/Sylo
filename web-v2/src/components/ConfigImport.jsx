@@ -5,6 +5,7 @@ import Callout from './Callout.jsx';
 import ConfigDiff from './ConfigDiff.jsx';
 import { confirmDialog } from './ConfirmDialog.jsx';
 import { notify } from '../notify.js';
+import { UI_LOCALE } from '../formatTime.js';
 import '../styles/p6-import.css';
 
 // The server refuses a request body larger than this; saying so here saves the upload.
@@ -18,7 +19,7 @@ const STATUS = {
 
 const when = (iso) => {
   const d = iso ? new Date(iso) : null;
-  return d && !Number.isNaN(d.getTime()) ? d.toLocaleDateString() : null;
+  return d && !Number.isNaN(d.getTime()) ? d.toLocaleDateString(UI_LOCALE) : null;
 };
 
 /**
