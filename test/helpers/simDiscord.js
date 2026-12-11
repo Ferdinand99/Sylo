@@ -326,6 +326,7 @@ export class SimDiscord {
    * @returns {Promise<{ interaction: object, replies: object[], text: string, ephemeral: boolean }>}
    */
   async slash(name, { sub = null, group = null, options = {}, ...base }) {
+    this._checkLikeDiscord(name, sub, group, options);
     const interaction = this._interaction(base, {
       commandName: name,
       options: slashOptions({ sub, group, options }),
@@ -334,6 +335,35 @@ export class SimDiscord {
     const from = this.replies.length;
     await this.emit(Events.InteractionCreate, interaction);
     return this._answer(interaction, from);
+  }
+
+  /**
+   * What Discord itself refuses before a command ever reaches the bot: an unknown command, a missing required option
+   * and a text beyond the option's length. A test that sends one of these is wrong, so it throws.
+   */
+  _checkLikeDiscord(name, sub, group, options) {
+    const command = this.client.commands?.get(name);
+    if (!command) throw new Error(`Discord has no command /${name} registered`);
+    let declared = command.data.toJSON().options ?? [];
+    for (const step of [group, sub].filter(Boolean)) {
+      const found = declared.find((o) => o.name === step);
+      if (!found) throw new Error(`/${name} has no ${step}`);
+      declared = found.options ?? [];
+    }
+    for (const option of declared) {
+      const value = options[option.name];
+      if (option.required && (value === undefined || value === null)) {
+        throw new Error(`Discord requires the option "${option.name}" of /${name}`);
+      }
+      if (typeof value === 'string') {
+        if (option.max_length !== undefined && value.length > option.max_length) {
+          throw new Error(`Discord refuses "${option.name}" of /${name}: ${value.length} characters, max_length is ${option.max_length}`);
+        }
+        if (option.min_length !== undefined && value.length < option.min_length) {
+          throw new Error(`Discord refuses "${option.name}" of /${name}: min_length is ${option.min_length}`);
+        }
+      }
+    }
   }
 
   /** Somebody presses a button, or picks from a menu (`values`), on one of the bot's messages. */
