@@ -33,7 +33,13 @@ const fetched = [];
 const person = (id, name) => ({
   id,
   displayName: name,
-  user: { id, username: name.toLowerCase(), globalName: name, bot: false, displayAvatarURL: () => `https://cdn.example/${id}.png` },
+  user: {
+    id,
+    username: name.toLowerCase(),
+    globalName: name,
+    bot: false,
+    displayAvatarURL: () => `https://cdn.example/${id}.png`,
+  },
   roles: { cache: new Map() },
   permissions: { has: () => false },
   displayAvatarURL: () => `https://cdn.example/${id}.png`,
@@ -56,7 +62,11 @@ before(async () => {
   app.guild.members.fetch = async (id) => {
     fetched.push(`member:${id}`);
     if (id === BEA) return bea;
-    if (id === ADA) return app.guild.members.cache.get(ADA) ?? Promise.reject(Object.assign(new Error('Unknown Member'), { code: 10007 }));
+    if (id === ADA)
+      return (
+        app.guild.members.cache.get(ADA) ??
+        Promise.reject(Object.assign(new Error('Unknown Member'), { code: 10007 }))
+      );
     throw Object.assign(new Error('Unknown Member'), { code: 10007 });
   };
   app.client.users.fetch = async (id) => {
@@ -86,7 +96,13 @@ after(async () => {
 const list = async () => (await (await api.get('/modules/suggestions/list')).json()).suggestions;
 const byText = (rows, text) => rows.find((r) => r.text === text);
 const suggest = (id, member, options) =>
-  sim.slash('suggest', { guild: app.guild, member, user: member.user, channel: app.guild.channels.cache.get(CH.general), options });
+  sim.slash('suggest', {
+    guild: app.guild,
+    member,
+    user: member.user,
+    channel: app.guild.channels.cache.get(CH.general),
+    options,
+  });
 
 test('a long suggestion with line breaks reaches the dashboard in full, with the title, the author and the vote buttons', async () => {
   const ada = app.guild.members.cache.get(ADA);

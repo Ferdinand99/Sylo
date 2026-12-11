@@ -271,10 +271,17 @@ async function apply(form, member) {
   await sim.settle();
   const post = sim
     .calls('message.send')
-    .filter((c) => c.channelId === CH.general && componentsOf(c.payload).some((b) => /^apps:accept:/.test(b.custom_id)))
+    .filter(
+      (c) =>
+        c.channelId === CH.general && componentsOf(c.payload).some((b) => /^apps:accept:/.test(b.custom_id))
+    )
     .at(-1);
   assert.ok(post, 'the application is posted for staff');
-  return Number(componentsOf(post.payload).find((b) => /^apps:accept:/.test(b.custom_id)).custom_id.split(':')[2]);
+  return Number(
+    componentsOf(post.payload)
+      .find((b) => /^apps:accept:/.test(b.custom_id))
+      .custom_id.split(':')[2]
+  );
 }
 
 test('an applicant goes through the DM questions; staff get the post and a private discussion thread opens', async () => {
@@ -335,17 +342,28 @@ test('Remove applicant and Add applicant work for staff, not for the applicant',
   const triedIn = await sim.press(`apps:chatin:${id}`, { guild: app.guild, member: mira, user: mira.user });
   assert.match(triedIn.text, /staff/i);
 
-  await sim.press(`apps:chatout:${id}`, { guild: app.guild, member: staff, user: staff.user, permissions: staff.permissions });
+  await sim.press(`apps:chatout:${id}`, {
+    guild: app.guild,
+    member: staff,
+    user: staff.user,
+    permissions: staff.permissions,
+  });
   assert.equal(discussion.members.ids.has(mira.id), false, 'staff took the applicant out');
   assert.equal(
-    sim.calls('thread.member.remove').filter((c) => c.threadId === discussion.id && c.userId === mira.id).length,
+    sim.calls('thread.member.remove').filter((c) => c.threadId === discussion.id && c.userId === mira.id)
+      .length,
     1
   );
   assert.ok(
     discussion.sent.some((p) => /removed/i.test(textOf(p))),
     'the thread says what happened'
   );
-  await sim.press(`apps:chatin:${id}`, { guild: app.guild, member: staff, user: staff.user, permissions: staff.permissions });
+  await sim.press(`apps:chatin:${id}`, {
+    guild: app.guild,
+    member: staff,
+    user: staff.user,
+    permissions: staff.permissions,
+  });
   assert.equal(discussion.members.ids.has(mira.id), true, 'and back in again');
 });
 
@@ -358,12 +376,22 @@ test('accept: the role comes, the applicant is told, the post loses its buttons 
 
   // The applicant cannot decide on their own application.
   sim.clear();
-  const own = await sim.press(`apps:accept:${id}`, { guild: app.guild, member: mira, user: mira.user, permissions: mira.permissions });
+  const own = await sim.press(`apps:accept:${id}`, {
+    guild: app.guild,
+    member: mira,
+    user: mira.user,
+    permissions: mira.permissions,
+  });
   assert.match(own.text, /Only staff/i);
   assert.equal(sim.calls('role.add').length, 0);
   assert.equal((await getSubmission(GUILD, id)).status, 'pending');
 
-  await sim.press(`apps:accept:${id}`, { guild: app.guild, member: staff, user: staff.user, permissions: staff.permissions });
+  await sim.press(`apps:accept:${id}`, {
+    guild: app.guild,
+    member: staff,
+    user: staff.user,
+    permissions: staff.permissions,
+  });
   await sim.settle();
   const decided = await getSubmission(GUILD, id);
   assert.equal(decided.status, 'accepted');
@@ -388,7 +416,12 @@ test('accept: the role comes, the applicant is told, the post loses its buttons 
     'the post no longer offers Accept and Deny'
   );
   // The same application cannot be decided twice.
-  const twice = await sim.press(`apps:deny:${id}`, { guild: app.guild, member: staff, user: staff.user, permissions: staff.permissions });
+  const twice = await sim.press(`apps:deny:${id}`, {
+    guild: app.guild,
+    member: staff,
+    user: staff.user,
+    permissions: staff.permissions,
+  });
   assert.match(twice.text, /already accepted/i);
 });
 
@@ -399,11 +432,19 @@ test('deny: no role, the applicant is told, and the thread is closed', async () 
   const sub = await getSubmission(GUILD, id);
   const discussion = app.guild.channels.cache.get(sub.chatThreadId);
   sim.clear();
-  await sim.press(`apps:deny:${id}`, { guild: app.guild, member: staff, user: staff.user, permissions: staff.permissions });
+  await sim.press(`apps:deny:${id}`, {
+    guild: app.guild,
+    member: staff,
+    user: staff.user,
+    permissions: staff.permissions,
+  });
   await sim.settle();
   assert.equal((await getSubmission(GUILD, id)).status, 'denied');
   assert.equal(sim.calls('role.add').length, 0);
-  assert.match(textOf(sim.calls('dm.send').find((c) => c.userId === nils.id).payload), /denied|not accepted|sorry/i);
+  assert.match(
+    textOf(sim.calls('dm.send').find((c) => c.userId === nils.id).payload),
+    /denied|not accepted|sorry/i
+  );
   assert.equal(discussion.locked && discussion.archived, true);
   assert.ok(discussion.sent.some((p) => /denied/i.test(textOf(p))));
 });
@@ -422,7 +463,9 @@ test('an applicant who cannot write in threads there: staff are warned on the po
     );
     const view = await json(await api.get(`/applications/submissions/${id}`));
     assert.ok(
-      view.submission.history.some((h) => h.action === 'chat_failed' && /Send Messages in Threads/.test(h.note)),
+      view.submission.history.some(
+        (h) => h.action === 'chat_failed' && /Send Messages in Threads/.test(h.note)
+      ),
       'and in the history the dashboard shows'
     );
   } finally {

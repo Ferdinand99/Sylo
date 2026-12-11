@@ -94,15 +94,17 @@ export class SimDiscord {
     if (this._booted) return this;
     const emitter = new EventEmitter();
     emitter.setMaxListeners(0);
-    const track = (fn) => (...args) => {
-      this._activity += 1;
-      const result = fn(...args);
-      if (result && typeof result.then === 'function') {
-        const p = result.finally(() => this._inflight.delete(p));
-        this._inflight.add(p);
-      }
-      return result;
-    };
+    const track =
+      (fn) =>
+      (...args) => {
+        this._activity += 1;
+        const result = fn(...args);
+        if (result && typeof result.then === 'function') {
+          const p = result.finally(() => this._inflight.delete(p));
+          this._inflight.add(p);
+        }
+        return result;
+      };
     const client = this.client;
     client.on = (name, fn) => emitter.on(name, track(fn));
     client.once = (name, fn) => emitter.once(name, track(fn));
@@ -131,6 +133,18 @@ export class SimDiscord {
       last = now;
     }
     throw new Error('the simulated bot never went quiet');
+  }
+
+  /**
+   * Wait until `ready()` is true (polled with real timers, so it works while the clock is faked). For work that
+   * nothing awaits, like a scheduled tick: wait for its effect instead of a quiet moment.
+   */
+  async waitFor(ready, { what = 'the bot to do it', timeout = 10_000 } = {}) {
+    for (let waited = 0; waited < timeout; waited += 20) {
+      if (ready()) return;
+      await sleep(20);
+    }
+    if (!ready()) throw new Error(`gave up waiting for ${what}`);
   }
 
   /** Emit a gateway event and wait until the bot is done with it. */
@@ -197,7 +211,10 @@ export class SimDiscord {
     this.tap(thread, 'delete', 'thread.delete', () => ({ threadId: thread.id }));
     if (thread.members) {
       this.tap(thread.members, 'add', 'thread.member.add', (userId) => ({ threadId: thread.id, userId }));
-      this.tap(thread.members, 'remove', 'thread.member.remove', (userId) => ({ threadId: thread.id, userId }));
+      this.tap(thread.members, 'remove', 'thread.member.remove', (userId) => ({
+        threadId: thread.id,
+        userId,
+      }));
     }
     return thread;
   }
@@ -205,9 +222,17 @@ export class SimDiscord {
   /** Record a channel's posts, message edits and deletes, and the threads it opens. */
   watchChannel(channel) {
     this.tap(channel, 'send', 'message.send', (payload) => ({ channelId: channel.id, payload }));
-    this.tap(channel, 'setName', 'channel.rename', (to) => ({ channelId: channel.id, from: channel.name, to }));
+    this.tap(channel, 'setName', 'channel.rename', (to) => ({
+      channelId: channel.id,
+      from: channel.name,
+      to,
+    }));
     if (channel.messages) {
-      this.tap(channel.messages, 'edit', 'message.edit', (id, payload) => ({ channelId: channel.id, id, payload }));
+      this.tap(channel.messages, 'edit', 'message.edit', (id, payload) => ({
+        channelId: channel.id,
+        id,
+        payload,
+      }));
       this.tap(channel.messages, 'delete', 'message.delete', (id) => ({ channelId: channel.id, id }));
     }
     if (channel.threads?.create && !channel.threads.create._simTapped) {
@@ -268,7 +293,7 @@ export class SimDiscord {
     channel.send = async (payload) => {
       const message = await send(payload);
       message.startThread = async (opts) => {
-        const thread = this._thread(guild, channel, opts, 'message');
+        const thread = this._thread(guild, channel, opts);
         this.record('thread.create', { channelId: channel.id, opts, from: 'message', threadId: thread.id });
         return thread;
       };
@@ -278,7 +303,7 @@ export class SimDiscord {
       made: [],
       create: async (opts) => {
         if (channel.createFails) throw channel.createFails;
-        const thread = this._thread(guild, channel, opts, 'channel');
+        const thread = this._thread(guild, channel, opts);
         return thread;
       },
     };
@@ -288,7 +313,7 @@ export class SimDiscord {
   }
 
   /** A thread: who is in it, its messages, locked and archived. */
-  _thread(guild, parent, opts, from) {
+  _thread(guild, parent, opts) {
     this._threadSeq = (this._threadSeq ?? 0) + 1;
     const thread = {
       id: `2${String(parent.id).slice(1, 9)}${String(this._threadSeq).padStart(9, '0')}`,
@@ -440,7 +465,9 @@ export class SimDiscord {
       }
       if (typeof value === 'string') {
         if (option.max_length !== undefined && value.length > option.max_length) {
-          throw new Error(`Discord refuses "${option.name}" of /${name}: ${value.length} characters, max_length is ${option.max_length}`);
+          throw new Error(
+            `Discord refuses "${option.name}" of /${name}: ${value.length} characters, max_length is ${option.max_length}`
+          );
         }
         if (option.min_length !== undefined && value.length < option.min_length) {
           throw new Error(`Discord refuses "${option.name}" of /${name}: min_length is ${option.min_length}`);

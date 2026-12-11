@@ -201,7 +201,11 @@ test('a restart while members streamed and stopped: the first pass puts the role
   assert.equal(w.has(stillLive, w.live), true);
   assert.equal(w.has(alreadyOk, w.live), true);
   assert.equal(w.has(stopped, w.live), false);
-  assert.equal(w.has(offlineHolder, w.live), false, 'a holder Sylo had not loaded is found through the member list');
+  assert.equal(
+    w.has(offlineHolder, w.live),
+    false,
+    'a holder Sylo had not loaded is found through the member list'
+  );
   assert.equal(w.has(quiet, w.live), false);
   assert.equal(w.fetches.all, 1, 'the member list is loaded once');
 
@@ -237,13 +241,17 @@ test(`a pass changes at most ${MAX_CHANGES_PER_PASS} roles: the rest follows in 
   try {
     const w = await setup();
     const total = MAX_CHANGES_PER_PASS + 20;
-    for (let i = 0; i < total; i += 1) w.addMember(`Streamer ${i}`, { presence: { activities: [streaming()] } });
+    for (let i = 0; i < total; i += 1)
+      w.addMember(`Streamer ${i}`, { presence: { activities: [streaming()] } });
     await queueReconcile(w.guild, { force: true });
     const adds = roleCalls(w.sim, 'role.add');
     assert.equal(adds.length, total, 'everybody has it in the end');
     assert.equal(new Set(adds.map((c) => c.userId)).size, total, 'nobody twice');
     const pause = adds[MAX_CHANGES_PER_PASS].at - adds[MAX_CHANGES_PER_PASS - 1].at;
-    assert.ok(pause >= 50, `the second pass started ${pause} ms after the first, behind the other servers in the queue`);
+    assert.ok(
+      pause >= 50,
+      `the second pass started ${pause} ms after the first, behind the other servers in the queue`
+    );
   } finally {
     _setChangeGapMs(0);
   }
@@ -258,7 +266,10 @@ test('role changes are spaced out: Sylo waits between two changes so Discord nev
     const times = roleCalls(w.sim, 'role.add').map((c) => c.at);
     assert.equal(times.length, 5);
     for (let i = 1; i < times.length; i += 1) {
-      assert.ok(times[i] - times[i - 1] >= 20, `change ${i} came ${times[i] - times[i - 1]} ms after the one before`);
+      assert.ok(
+        times[i] - times[i - 1] >= 20,
+        `change ${i} came ${times[i] - times[i - 1]} ms after the one before`
+      );
     }
   } finally {
     _setChangeGapMs(0);
@@ -291,7 +302,11 @@ test('the "is live" post: once per half hour for the same member, even if the st
   await w.sim.presence(w, ada, { activities: [streaming()] });
   await w.sim.presence(w, ada, { activities: [] });
   await w.sim.presence(w, ada, { activities: [streaming()] });
-  assert.equal(w.sim.calls('message.send').length, 1, 'a dropped and restarted stream is not announced twice');
+  assert.equal(
+    w.sim.calls('message.send').length,
+    1,
+    'a dropped and restarted stream is not announced twice'
+  );
   assert.equal(roleCalls(w.sim, 'role.add').length, 2, 'the role itself follows the stream');
   mock.timers.tick(ANNOUNCE_COOLDOWN_MS + 1000);
   await w.sim.presence(w, ada, { activities: [] });
@@ -335,6 +350,7 @@ test('"Online members": renamed from the presences on the first tick, then at th
   startSchedules();
   try {
     mock.timers.tick(60_000); // the first tick, a minute after start
+    await sim.waitFor(() => sim.calls('channel.rename').length > 0, { what: 'the first rename' });
     await sim.settle();
     assert.deepEqual(
       sim.calls('channel.rename').map((c) => c.to),
@@ -344,13 +360,18 @@ test('"Online members": renamed from the presences on the first tick, then at th
 
     // Three more members come online, but this server's interval (10 minutes) is not over: no rename yet.
     sim.clear();
-    for (const m of members.slice(2)) await sim.emit(Events.PresenceUpdate, null, w.setPresence(m, { status: 'online' }));
+    for (const m of members.slice(2))
+      await sim.emit(Events.PresenceUpdate, null, w.setPresence(m, { status: 'online' }));
     mock.timers.tick(60_000 * 5);
-    await sim.settle();
-    assert.deepEqual(sim.calls('channel.rename'), [], 'throttled: Discord allows two renames per ten minutes');
+    await sim.settle({ quiet: 250 });
+    assert.deepEqual(
+      sim.calls('channel.rename'),
+      [],
+      'throttled: Discord allows two renames per ten minutes'
+    );
 
     mock.timers.tick(60_000 * 5);
-    await sim.settle();
+    await sim.waitFor(() => sim.calls('channel.rename').length > 0, { what: 'the second rename' });
     assert.deepEqual(
       sim.calls('channel.rename').map((c) => c.to),
       ['Online: 5']
@@ -359,13 +380,14 @@ test('"Online members": renamed from the presences on the first tick, then at th
     // Nothing changed at the next due tick: no rename at all.
     sim.clear();
     mock.timers.tick(60_000 * 10);
-    await sim.settle();
+    await sim.settle({ quiet: 250 });
     assert.deepEqual(sim.calls('channel.rename'), []);
 
     // Members go offline: the number follows at the next due tick.
-    for (const m of members.slice(0, 3)) await sim.emit(Events.PresenceUpdate, null, w.setPresence(m, { status: 'offline' }));
+    for (const m of members.slice(0, 3))
+      await sim.emit(Events.PresenceUpdate, null, w.setPresence(m, { status: 'offline' }));
     mock.timers.tick(60_000 * 10);
-    await sim.settle();
+    await sim.waitFor(() => sim.calls('channel.rename').length > 0, { what: 'the third rename' });
     assert.deepEqual(
       sim.calls('channel.rename').map((c) => c.to),
       ['Online: 2']

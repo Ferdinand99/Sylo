@@ -8,7 +8,11 @@ import { clearTempBan } from '../../db/tempBans.js';
 import { streamingChanged } from '../../modules/liveRole.js';
 import '../../modules/index.js'; // side-effect: registers module handlers
 
-/** @param {import('discord.js').Client} client */
+/**
+ * Every listener returns the promise of its dispatch. discord.js ignores a listener's return value, so this changes
+ * nothing at run time; the simulated Discord of the tests (test/helpers/simDiscord.js) waits for it.
+ * @param {import('discord.js').Client} client
+ */
 export function register(client) {
   client.on(Events.GuildMemberAdd, (member) => dispatch('guildMemberAdd', guildKeyOf(member), member));
   client.on(Events.GuildMemberRemove, (member) => dispatch('guildMemberRemove', guildKeyOf(member), member));
@@ -26,24 +30,30 @@ export function register(client) {
 
   client.on(Events.VoiceStateUpdate, (oldState, newState) => {
     const guildId = guildKeyOf(newState) ?? guildKeyOf(oldState);
-    dispatch('voiceStateUpdate', guildId, { old: oldState, new: newState });
+    return dispatch('voiceStateUpdate', guildId, { old: oldState, new: newState });
   });
 
   client.on(Events.MessageDelete, (message) => {
-    if (guildKeyOf(message)) dispatch('messageDelete', guildKeyOf(message), message);
+    if (guildKeyOf(message)) return dispatch('messageDelete', guildKeyOf(message), message);
+    return undefined;
   });
   client.on(Events.MessageBulkDelete, (messages, channel) => {
-    if (channel?.guildId) dispatch('messageDeleteBulk', guildKeyOf(channel), { messages, channel });
+    if (channel?.guildId) return dispatch('messageDeleteBulk', guildKeyOf(channel), { messages, channel });
+    return undefined;
   });
   client.on(Events.MessageUpdate, (oldMsg, newMsg) => {
-    if (guildKeyOf(newMsg)) dispatch('messageUpdate', guildKeyOf(newMsg), { old: oldMsg, new: newMsg });
+    if (guildKeyOf(newMsg))
+      return dispatch('messageUpdate', guildKeyOf(newMsg), { old: oldMsg, new: newMsg });
+    return undefined;
   });
   client.on(Events.MessageCreate, (message) => {
-    if (!guildKeyOf(message)) return;
+    if (!guildKeyOf(message)) return undefined;
     // `messageCreateAny` also carries bot / app / webhook messages — only the
     // sticky module opts into those. `messageCreate` stays human-only.
-    dispatch('messageCreateAny', guildKeyOf(message), message);
-    if (!message.author?.bot) dispatch('messageCreate', guildKeyOf(message), message);
+    return Promise.all([
+      dispatch('messageCreateAny', guildKeyOf(message), message),
+      message.author?.bot ? undefined : dispatch('messageCreate', guildKeyOf(message), message),
+    ]);
   });
 
   client.on(Events.GuildRoleCreate, (role) => dispatch('roleCreate', guildKeyOf(role), role));
@@ -60,15 +70,17 @@ export function register(client) {
   // only the ones that can change the live role go through: a stream that starts or ends. Nothing from a
   // presence is stored.
   client.on(Events.PresenceUpdate, (oldPresence, newPresence) => {
-    if (!newPresence?.guild || !streamingChanged(oldPresence, newPresence)) return;
-    dispatch('presenceUpdate', guildKey(newPresence.guild), { old: oldPresence, new: newPresence });
+    if (!newPresence?.guild || !streamingChanged(oldPresence, newPresence)) return undefined;
+    return dispatch('presenceUpdate', guildKey(newPresence.guild), { old: oldPresence, new: newPresence });
   });
 
   client.on(Events.ChannelCreate, (channel) => {
-    if (guildKeyOf(channel)) dispatch('channelCreate', guildKeyOf(channel), channel);
+    if (guildKeyOf(channel)) return dispatch('channelCreate', guildKeyOf(channel), channel);
+    return undefined;
   });
   client.on(Events.ChannelDelete, (channel) => {
-    if (guildKeyOf(channel)) dispatch('channelDelete', guildKeyOf(channel), channel);
+    if (guildKeyOf(channel)) return dispatch('channelDelete', guildKeyOf(channel), channel);
+    return undefined;
   });
 
   const forwardReaction = (event) => async (reaction, user) => {
@@ -81,7 +93,8 @@ export function register(client) {
       return;
     }
     const guildId = guildKeyOf(reaction.message);
-    if (guildId) dispatch(event, guildId, { reaction, user });
+    if (guildId) return dispatch(event, guildId, { reaction, user });
+    return undefined;
   };
   client.on(Events.MessageReactionAdd, forwardReaction('reactionAdd'));
   client.on(Events.MessageReactionRemove, forwardReaction('reactionRemove'));

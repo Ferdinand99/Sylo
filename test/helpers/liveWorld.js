@@ -29,7 +29,13 @@ export const playing = () => ({ type: ActivityType.Playing, name: 'Minecraft' })
  *   `salt`: makes the ids unique to a test file (a Postgres database is shared by the files that run together).
  *   `rest`: every call the bot makes to the platform is also written here, in order (see helpers/simDiscord.js).
  */
-export function liveWorld({ platform = 'discord', manageRoles = true, botRank = 10, rest = [], salt = 0 } = {}) {
+export function liveWorld({
+  platform = 'discord',
+  manageRoles = true,
+  botRank = 10,
+  rest = [],
+  salt = 0,
+} = {}) {
   seq += 1;
   const SALT = BigInt(salt);
   const rawId = String(900000000000070000n + SALT * 10_000_000n + BigInt(seq));
@@ -213,7 +219,14 @@ export function liveWorld({ platform = 'discord', manageRoles = true, botRank = 
       name,
       manageable: true,
       setName: async (next, reason) => {
-        rest.push({ at: Date.now(), op: 'channel.rename', channelId: voice.id, from: voice.name, to: next, reason });
+        rest.push({
+          at: Date.now(),
+          op: 'channel.rename',
+          channelId: voice.id,
+          from: voice.name,
+          to: next,
+          reason,
+        });
         voice.name = next;
       },
     };
