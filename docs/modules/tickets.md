@@ -77,7 +77,8 @@ replies. DM tickets work as before and can be switched off per server.
 - **Open tickets per member** — 1 to 10 (3 by default).
 - **The link** — `<dashboard address>/support/<code>`, with a random 128-bit code per server (it
   does not reveal the server). All panels use it. **New link** makes a new code: the old link
-  stops working at once, members who have the page open are sent away, and every panel is edited
+  stops working at once, members who have the page open are told that the link was replaced and to open the
+  ticket panel again (or ask the staff for the new link), and every panel is edited
   to carry the new link (a panel that cannot be edited is reported on the page).
 - **Panels** — up to 5, each in a channel with a text (2000 characters) and a button text (40).
   **Publish** posts it; **Update** edits the message in place (a new channel posts there and

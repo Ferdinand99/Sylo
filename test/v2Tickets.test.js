@@ -605,6 +605,10 @@ test('views, statuses, topics, search and counts', async () => {
   assert.deepEqual(all.open, both(a, b, c));
   assert.deepEqual(all.closed, [dm.id]);
   assert.deepEqual(all.body.counts, { mine: 1, unassigned: 2, all: 3 });
+  // The buttons count what the list holds: the three open tickets and the solved one.
+  assert.deepEqual(all.body.listCounts, { mine: 1, unassigned: 3, all: 4 });
+  assert.deepEqual((await ids('?status=solved')).body.listCounts, { mine: 0, unassigned: 1, all: 1 });
+  assert.deepEqual((await ids('?status=waiting')).body.listCounts, { mine: 0, unassigned: 1, all: 1 });
   assert.deepEqual((await ids('?view=mine')).open, [a.id]);
   assert.deepEqual((await ids('?view=unassigned')).open, both(b, c));
   assert.deepEqual((await ids('?view=all&status=open')).open, both(a, c));

@@ -233,7 +233,7 @@ export default function TicketsInbox() {
                   aria-pressed={filters.view === id}
                   onClick={() => setFilter({ view: id })}
                 >
-                  {label} · {formatCount(data.counts?.[id] ?? 0)}
+                  {label} · {formatCount((data.listCounts ?? data.counts)?.[id] ?? 0)}
                 </button>
               ))}
             </div>

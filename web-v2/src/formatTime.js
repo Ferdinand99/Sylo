@@ -2,6 +2,13 @@
 // no seconds, the month spelled out so day and month are never mixed up) and, where a page shows a
 // relative time, "in 2 days" / "3m ago". Each form carries the other in a tooltip.
 
+/**
+ * The locale of the ticket pages' dates. The words of the dashboard are English, so these dates are too ("Sat 7 Nov"),
+ * not what the browser's language makes of them (a Norwegian browser gave "fre. 11. des." in an English page).
+ * British English: a 24-hour clock and the day before the month.
+ */
+export const UI_LOCALE = 'en-GB';
+
 const toDate = (value) => {
   if (value === null || value === undefined || value === '') return null;
   const d = value instanceof Date ? value : new Date(value);

@@ -30,6 +30,8 @@ import {
   countEarlierTickets,
   getTicket,
   inboxCounts,
+  inboxListCounts,
+  INBOX_SOLVED_LISTED,
   listInbox,
   markStaffSeen,
   ticketMessages,
@@ -251,7 +253,8 @@ const categoryOf = (t) =>
 function shapeRow(t, { tags, guild, content }) {
   return {
     id: t.id,
-    user: tags.get(t.user_id) ?? t.user_id,
+    // The display name, as the conversation and the member card show it (not the lower-case username).
+    user: nameFrom(guild, tags, t.user_id),
     userId: t.user_id,
     preview: content
       ? t.previewKind === 'system'
@@ -306,7 +309,7 @@ ticketsRouter.get(
       open = await listInbox(guild.id, { ...filters, limit: 100 });
     } else {
       open = await listInbox(guild.id, { ...filters, status: 'active', limit: 100 });
-      closed = await listInbox(guild.id, { ...filters, status: 'solved', limit: 25 });
+      closed = await listInbox(guild.id, { ...filters, status: 'solved', limit: INBOX_SOLVED_LISTED });
     }
     const tags = await resolveUserTags(
       clientOfGuild(guild),
@@ -320,6 +323,8 @@ ticketsRouter.get(
       closed: closed.map(shape),
       contentHidden: !content,
       counts: await inboxCounts(guild.id, me),
+      // What the buttons show: the tickets the list holds for each view under the status tab picked.
+      listCounts: await inboxListCounts(guild.id, me, query.status),
       me: me ? { id: me, name: nameFrom(guild, tags, me) } : null,
       categories: web.categories.map((c) => ({ id: c.id, name: c.name, emoji: c.emoji })),
       webOn: on,
@@ -537,7 +542,9 @@ async function conversationView(req, ticket, { after = 0, notesAfter = 0, card =
     ],
     { guild, maxFetch: 40 }
   );
-  const userTag = tags.get(ticket.user_id) ?? 'User';
+  // The same name the list and the member card use: the server nickname, else the tag.
+  const userTag =
+    guild?.members?.cache?.get?.(ticket.user_id)?.displayName ?? tags.get(ticket.user_id) ?? 'User';
   const byMessage = new Map();
   for (const f of files) {
     const list = byMessage.get(f.message_id) ?? [];

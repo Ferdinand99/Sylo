@@ -652,6 +652,39 @@ export async function countEarlierTickets(guildId, userId, exceptTicketId) {
   return Number(r?.n) || 0;
 }
 
+/** How many solved tickets the inbox lists with the open ones when no status tab is picked. */
+export const INBOX_SOLVED_LISTED = 25;
+
+/**
+ * The numbers beside Mine / Unassigned / All as the web inbox shows them: the tickets the list holds for that view
+ * under the status tab picked ('' is the default list: every unsolved ticket and the latest solved ones), so a
+ * view that lists a solved ticket does not say 0. (`inboxCounts` is the older count of unsolved tickets only.)
+ * @param {string} guildId
+ * @param {string | null | undefined} me
+ * @param {'open'|'waiting'|'solved'|''} [status]
+ * @returns {Promise<{ mine: number, unassigned: number, all: number }>}
+ */
+export async function inboxListCounts(guildId, me, status = '') {
+  const count = async (fragment) => {
+    const r = await inboxStmt(
+      `SELECT COUNT(*) AS n_all, SUM(CASE WHEN t.assignee_id = ? THEN 1 ELSE 0 END) AS n_mine, SUM(CASE WHEN t.assignee_id IS NULL THEN 1 ELSE 0 END) AS n_unassigned FROM tickets t WHERE t.guild_id = ? AND ${fragment}`
+    ).get(me == null ? null : String(me), guildId);
+    return {
+      mine: Number(r?.n_mine) || 0,
+      unassigned: Number(r?.n_unassigned) || 0,
+      all: Number(r?.n_all) || 0,
+    };
+  };
+  if (STATUS_SQL[status] && status !== 'active') return count(STATUS_SQL[status]);
+  const [active, solved] = await Promise.all([count(STATUS_SQL.active), count(STATUS_SQL.solved)]);
+  const listed = (n) => Math.min(n, INBOX_SOLVED_LISTED);
+  return {
+    mine: active.mine + listed(solved.mine),
+    unassigned: active.unassigned + listed(solved.unassigned),
+    all: active.all + listed(solved.all),
+  };
+}
+
 /**
  * The numbers beside Mine / Unassigned / All in the inbox: tickets that are not solved (Open and Waiting on member),
  * so they do not count the closed ones.

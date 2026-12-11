@@ -15,7 +15,7 @@ import { asyncHandler } from '../lib/asyncHandler.js';
 import { assignableRoles } from '../lib/guildContext.js';
 import { guildTextChannels } from '../lib/discord.js';
 import { recordAudit } from '../../db/audit.js';
-import { setGuildModule } from '../../db/modules.js';
+import { isModuleEnabled, setGuildModule } from '../../db/modules.js';
 import {
   clearPanelMessage,
   deleteForm,
@@ -261,6 +261,8 @@ function readForm(req, res, prev = null) {
   }
   // The discussion thread with the applicant needs private threads (Discord) and a channel for them.
   if (!guildSupports(req.guild, 'privateThreads')) form.applicantThread = false;
+  // The staff thread is an ordinary thread under the post: Discord only as well.
+  if (!guildSupports(req.guild, 'threads')) form.staffThread = false;
   if (form.applicantThread && !form.applicantThreadChannelId) {
     res.status(400).json({ error: 'Pick the channel for the discussion threads with the applicant.' });
     return null;
@@ -424,6 +426,9 @@ router.post(
   })
 );
 
+/** The answer when a panel is published while the module is off: its buttons would do nothing ("module is off"). */
+const MODULE_OFF = 'Turn the Applications module on first: with it off, the buttons on the panel do nothing.';
+
 // Publish (or republish) one panel. A body with the panel's settings saves them first, so what is on the
 // page is what is published.
 router.post(
@@ -433,6 +438,7 @@ router.post(
     const key = req.guild.id;
     const prev = await panelOr404(req, res);
     if (!prev) return undefined;
+    if (!(await isModuleEnabled(key, 'applications'))) return res.status(400).json({ error: MODULE_OFF });
     let panel = prev;
     if (req.body && Object.keys(req.body).length) {
       const next = readPanel(req, res);
@@ -492,6 +498,7 @@ router.post(
   platformActionLimit,
   asyncHandler(async (req, res) => {
     const key = req.guild.id;
+    if (!(await isModuleEnabled(key, 'applications'))) return res.status(400).json({ error: MODULE_OFF });
     let first = (await listPanels(key))[0];
     const made = !first;
     if (made) {

@@ -119,3 +119,17 @@ test('the Fluxer note names the chat commands, the numbered options and what is 
   assert.match(note, /no threads|No staff thread/);
   assert.equal(modulePlatformNote('discord', 'applications'), null);
 });
+
+test('the "which form?" answer shows the command the way the platform types it', async () => {
+  const { whichFormText } = await import('../src/bot/commands/apply.js');
+  const forms = [{ name: 'Staff' }, { name: 'Helper' }];
+  assert.equal(
+    whichFormText(forms, '/'),
+    'Which form? **Staff**, **Helper**. Use `/apply start form:<name>`.'
+  );
+  assert.equal(whichFormText(forms, '!'), 'Which form? **Staff**, **Helper**. Use `!apply start <name>`.');
+  assert.equal(
+    whichFormText(forms, 'sy '),
+    'Which form? **Staff**, **Helper**. Use `sy apply start <name>`.'
+  );
+});

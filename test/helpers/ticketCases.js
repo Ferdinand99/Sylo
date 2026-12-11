@@ -397,6 +397,23 @@ export function ticketCases(prefix, only) {
     assert.deepEqual(await tk.inboxCounts(`${G}-none`, 'nova'), { mine: 0, unassigned: 0, all: 0 });
   });
 
+  add(
+    'inboxListCounts: what the list holds for the view and status tab, solved tickets included',
+    async ({ tk }, G) => {
+      const a = await tk.createWebTicket(G, 'u1', { categoryId: 'c', categoryLabel: 'C' });
+      const b = await tk.createWebTicket(G, 'u2', { categoryId: 'c', categoryLabel: 'C' });
+      await tk.setAssignee(a.id, 'nova', null);
+      await tk.setWaitingOn(b.id, 'member');
+      await tk.closeTicket(a.id, 'mod');
+      // The default list shows the open ticket and the solved one, so All is 2 (and Mine 1: the solved one is nova's).
+      assert.deepEqual(await tk.inboxListCounts(G, 'nova'), { mine: 1, unassigned: 1, all: 2 });
+      assert.deepEqual(await tk.inboxListCounts(G, 'nova', 'solved'), { mine: 1, unassigned: 0, all: 1 });
+      assert.deepEqual(await tk.inboxListCounts(G, 'nova', 'waiting'), { mine: 0, unassigned: 1, all: 1 });
+      assert.deepEqual(await tk.inboxListCounts(G, 'nova', 'open'), { mine: 0, unassigned: 0, all: 0 });
+      assert.deepEqual(await tk.inboxListCounts(`${G}-none`, 'nova'), { mine: 0, unassigned: 0, all: 0 });
+    }
+  );
+
   add('a #id or number search never finds a ticket of another server', async ({ tk }, G) => {
     const mine = await tk.createWebTicket(G, 'u1', { categoryId: 'c', categoryLabel: 'C' });
     const theirs = await tk.createWebTicket(`${G}-other`, 'u1', { categoryId: 'c', categoryLabel: 'C' });
