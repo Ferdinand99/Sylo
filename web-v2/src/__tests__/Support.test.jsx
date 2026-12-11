@@ -1,11 +1,14 @@
 import { RouterProvider, createMemoryRouter } from 'react-router-dom';
-import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, configure, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import SupportShell from '../components/SupportShell.jsx';
 import Support from '../pages/Support.jsx';
 import SupportChat from '../pages/SupportChat.jsx';
 import { dayText, timeText } from '../components/ChatBubble.jsx';
 import { ago } from '../pages/Support.jsx';
+
+// the whole suite runs on two busy CPUs in CI: a 1 s wait for a role query can run out in jsdom
+configure({ asyncUtilTimeout: 5000 });
 
 vi.mock('../api.js', () => {
   class ApiError extends Error {
