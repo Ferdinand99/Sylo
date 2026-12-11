@@ -14,10 +14,11 @@
 // Import after the test's database helper (simDb.js / tmpDb.js).
 import { EventEmitter } from 'node:events';
 import { after, before } from 'node:test';
-import { Collection, Events, MessageFlags } from 'discord.js';
+import { ChannelType, Collection, Events, MessageFlags } from 'discord.js';
 import { loadEvents } from '../../src/bot/index.js';
 import { loadCommands } from '../../src/bot/loadCommands.js';
 import { runtime } from '../../src/runtime.js';
+import { fakeChannel } from './fakeIntro.js';
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -248,6 +249,88 @@ export class SimDiscord {
     return guild;
   }
 
+  /**
+   * A text channel that behaves like Discord's for what the bot does there: it keeps its messages (edit, delete,
+   * fetch, pin), a message can start a thread (`message.startThread`), the channel can open private threads
+   * (`channel.threads.create`), and a thread keeps who is in it. `channel.deny` lists the permissions the
+   * members lack there (Sylo has all of them); every call is recorded.
+   * @returns {object} the channel, also put in `guild.channels.cache`
+   */
+  addTextChannel(guild, id, name, { deny = [] } = {}) {
+    const channel = fakeChannel(id, name);
+    channel.type = ChannelType.GuildText;
+    channel.guild = guild;
+    channel.deny = [...deny];
+    channel.permissionsFor = (who) => ({
+      has: (perm) => who === guild.members?.me || !channel.deny.includes(perm),
+    });
+    const send = channel.send;
+    channel.send = async (payload) => {
+      const message = await send(payload);
+      message.startThread = async (opts) => {
+        const thread = this._thread(guild, channel, opts, 'message');
+        this.record('thread.create', { channelId: channel.id, opts, from: 'message', threadId: thread.id });
+        return thread;
+      };
+      return message;
+    };
+    channel.threads = {
+      made: [],
+      create: async (opts) => {
+        if (channel.createFails) throw channel.createFails;
+        const thread = this._thread(guild, channel, opts, 'channel');
+        return thread;
+      },
+    };
+    guild.channels.cache.set(id, channel);
+    this.watchChannel(channel);
+    return channel;
+  }
+
+  /** A thread: who is in it, its messages, locked and archived. */
+  _thread(guild, parent, opts, from) {
+    this._threadSeq = (this._threadSeq ?? 0) + 1;
+    const thread = {
+      id: `2${String(parent.id).slice(1, 9)}${String(this._threadSeq).padStart(9, '0')}`,
+      name: opts?.name,
+      opts,
+      parentId: parent.id,
+      isThread: () => true,
+      archived: false,
+      locked: false,
+      sent: [],
+      members: {
+        ids: new Set(),
+        add: async (userId) => {
+          thread.members.ids.add(userId);
+        },
+        remove: async (userId) => {
+          thread.members.ids.delete(userId);
+        },
+      },
+      send: async (payload) => {
+        if (thread.locked && thread.archived) throw new Error('Thread is locked');
+        thread.sent.push(payload);
+        return { id: `${thread.id}-m${thread.sent.length}` };
+      },
+      edit: async (patch) => {
+        if (patch.locked !== undefined) thread.locked = patch.locked;
+        if (patch.archived !== undefined) thread.archived = patch.archived;
+      },
+      setArchived: async (value) => {
+        thread.archived = value;
+      },
+      delete: async () => {
+        thread.deleted = true;
+        guild.channels.cache.delete(thread.id);
+      },
+    };
+    guild.channels.cache.set(thread.id, thread);
+    parent.threads.made.push(thread);
+    this.watchThread(thread);
+    return thread;
+  }
+
   // -- people --------------------------------------------------------------------------------------------------
 
   _interaction(base, extra) {
@@ -453,4 +536,16 @@ export function keepAlive() {
     timer = setInterval(() => {}, 1000);
   });
   after(() => clearInterval(timer));
+}
+
+/**
+ * Ids for one test file: a server id and a way to make member, channel and role ids that no other file uses. A
+ * Postgres database is shared by every test file of a run, so two files must never meet in the same server.
+ */
+export function simIds() {
+  const base = BigInt(process.pid) * 1_000_000n + BigInt(Math.floor(Math.random() * 1_000_000));
+  return {
+    guild: String(900000000000000000n + base),
+    snowflake: (n) => String(300000000000000000n + (base % 1_000_000n) * 1000n + BigInt(n)),
+  };
 }

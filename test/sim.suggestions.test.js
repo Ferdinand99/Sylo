@@ -12,11 +12,12 @@ import { _resetUnknownProfiles } from '../src/web/lib/memberProfiles.js';
 import { startWebApp } from './helpers/webApp.js';
 import { v2Open } from './helpers/v2Open.js';
 import { CH } from './helpers/fakeGuild.js';
-import { simDiscord, componentsOf } from './helpers/simDiscord.js';
+import { simDiscord, simIds, componentsOf } from './helpers/simDiscord.js';
 
 // A Postgres database is shared by every test file of a run: this file's server has an id of its own.
-const GUILD = String(900000000000000000n + BigInt(process.pid) * 1_000_000n + BigInt(Math.floor(Math.random() * 1_000_000)));
-const snowflake = (n) => String(300000000000000000n + BigInt(GUILD.slice(-6)) * 1000n + BigInt(n));
+const ids = simIds();
+const GUILD = ids.guild;
+const snowflake = ids.snowflake;
 const ADA = snowflake(1); // in the server, cached
 const BEA = snowflake(2); // in the server, but not in the cache (it is fetched)
 const LENA = snowflake(3); // left the server, the account still exists
