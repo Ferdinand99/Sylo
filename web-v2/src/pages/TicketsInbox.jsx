@@ -79,7 +79,7 @@ function TicketRow({ ticket, guildId, selected }) {
         to={`/guilds/${guildId}/tickets/${ticket.id}`}
         aria-current={selected ? 'page' : undefined}
       >
-        <InboxAvatar id={ticket.userId} name={ticket.user} />
+        <InboxAvatar id={ticket.userId} name={ticket.user} src={ticket.avatar} />
         <span className="inb-row-body">
           <span className="inb-row-top">
             <span className="inb-row-name v2-break">{ticket.user}</span>

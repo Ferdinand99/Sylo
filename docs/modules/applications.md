@@ -61,7 +61,8 @@ cannot be opened before it has a question and a channel for new applications.
 
 What happens next depends on the fill mode. In DM: **Check your DMs** (private on Discord, a short notice
 that Sylo deletes on Fluxer) and the questions in DM. On the web: a link. On both: two choices, **Answer in
-DMs** and **Open on the web** (on Fluxer, two reactions).
+DMs** and **Open on the web** (on Fluxer, two reactions). On Fluxer the question "How do you want to apply?" turns into
+the "Check your DMs" notice when you choose DMs, and Sylo deletes it after a short while, as for `!apply start`.
 
 ### Panels
 
@@ -185,8 +186,9 @@ thread with the applicant** (next to the staff thread setting, Discord only):
 - If Sylo restarts while it is setting up a thread, it does not try again (a half-made thread could be doubled):
   the application gets a note on its post and in its history, so staff know to reach the applicant another way.
 - The first message has **Remove applicant** and **Add applicant** buttons. Only staff (Manage Server or a role that
-  may decide) can use them; staff can take the applicant out and keep talking among themselves, and bring them
-  back. Each change is noted in the thread and in the application's history.
+  may decide) can use them, and not on their own application (an applicant who is staff cannot take themself out of the
+  thread, as they cannot decide on it either); staff can take the applicant out and keep talking among themselves, and
+  bring them back. Each change is noted in the thread and in the application's history.
 - **Accepted, denied or withdrawn:** Sylo writes the result in the thread, then **locks and archives** it. It stays
   readable for everyone in it; nobody writes in it any more and nobody is added. Staff can still remove the
   applicant.

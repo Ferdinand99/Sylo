@@ -24,6 +24,7 @@ import { confirmDialog } from '../components/ConfirmDialog.jsx';
 import { copyText } from '../components/CopyButton.jsx';
 import { dayText, timeText } from '../components/ChatBubble.jsx';
 import { AccessLock, NeedsInbox, needsInbox } from '../access.jsx';
+import { useOverview } from '../OverviewContext.jsx';
 import { InboxAvatar } from './TicketsInbox.jsx';
 
 // One conversation of the inbox: the messages (the member's on the left, staff's on the right, internal notes in yellow
@@ -68,7 +69,7 @@ function Picture({ file, who }) {
   );
 }
 
-function Message({ m, memberName, memberId }) {
+function Message({ m, memberName, memberId, memberAvatar }) {
   if (m.kind === 'system') {
     return (
       <div className="inb-system">
@@ -80,7 +81,7 @@ function Message({ m, memberName, memberId }) {
   const who = staff ? (m.author ?? 'Staff') : memberName;
   return (
     <div className={`inb-msg ${staff ? 'is-staff' : 'is-member'}`}>
-      {staff ? null : <InboxAvatar id={memberId} name={memberName} size={30} />}
+      {staff ? null : <InboxAvatar id={memberId} name={memberName} src={memberAvatar} size={30} />}
       <div className="inb-msg-col">
         <span className="inb-msg-who">
           {who}
@@ -119,7 +120,7 @@ function Note({ n }) {
 }
 
 /** Messages and notes in the order they happened, with a divider above the first of each day. */
-function Timeline({ messages, notes, memberName, memberId }) {
+function Timeline({ messages, notes, memberName, memberId, memberAvatar }) {
   const items = useMemo(() => {
     const all = [
       ...messages.map((m) => ({ type: 'm', at: m.at, id: m.id, m })),
@@ -137,7 +138,7 @@ function Timeline({ messages, notes, memberName, memberId }) {
       <div key={`${it.type}${it.id}`}>
         {divider}
         {it.type === 'm' ? (
-          <Message m={it.m} memberName={memberName} memberId={memberId} />
+          <Message m={it.m} memberName={memberName} memberId={memberId} memberAvatar={memberAvatar} />
         ) : (
           <Note n={it.n} />
         )}
@@ -150,6 +151,7 @@ export default function TicketConversation() {
   const { guildId, ticketId } = useParams();
   const inbox = useOutletContext() ?? {};
   const { onLive, refreshList, me } = inbox;
+  const overview = useOverview();
   const id = Number(ticketId);
   const [conv, setConv] = useState(null);
   const [error, setError] = useState(null);
@@ -318,6 +320,8 @@ export default function TicketConversation() {
   const applyTicket = (next) => {
     setConv((prev) => (prev ? { ...prev, ticket: next } : prev));
     refreshList?.();
+    // The count beside Tickets in the sidebar changes with a ticket that is solved, reopened or handed over.
+    overview?.reload?.();
   };
 
   function onChatScroll() {
@@ -598,6 +602,7 @@ export default function TicketConversation() {
               notes={conv.notes}
               memberName={memberName}
               memberId={ticket.userId}
+              memberAvatar={member?.avatar}
             />
           </div>
           {unseen ? (

@@ -36,7 +36,9 @@ reply to a web ticket appears on the member's page.
 A member's DM to the bot opens (or appends to) their one open ticket for that
 server. Staff reply as **Staff** from the ticket page; the member sees Sylo's DM.
 **Close ticket** sends a final reply (or the default closing notice if the box is
-empty) and closes it. The member can open a new one by DMing again.
+empty) and closes it. The member can open a new one by DMing again. The DM comes with a transcript of the conversation as a
+text file; when the file cannot be sent, the DM is sent without it and does not say that a transcript is attached (Sylo logs
+why the file failed).
 
 To find the servers a member shares with the bot, Sylo first looks at the servers where the member
 has an open ticket (from its own database, so this survives a restart): a follow-up message always

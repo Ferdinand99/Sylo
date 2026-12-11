@@ -65,7 +65,7 @@ status and sort by newest or most votes, and the staff actions (including
 
 | Command | |
 |---|---|
-| `/suggest` | Anyone. `text` (up to 1000 characters) and an optional `title` (up to 100). On Fluxer: `!suggest Add a pixel-art channel`, or with a title `!suggest Add a pixel-art channel title:Pixel art`. |
+| `/suggest` | Anyone. `text` (up to 1000 characters) and an optional `title` (up to 100). On Fluxer: `!suggest Add a pixel-art channel`, or with a title `!suggest Add a pixel-art channel title:Pixel art` (the title may be several words). |
 | `/suggestion approve` | Staff. `id` and an optional `reason` (up to 500 characters). |
 | `/suggestion deny` | Staff. Same options. |
 | `/suggestion implement` | Staff. Same options. |
@@ -166,8 +166,10 @@ Fluxer has no buttons, threads or slash commands yet:
   back at once; reacting with the same emoji again takes the vote back. Replies
   are sent as a short message that Sylo deletes after about 15 seconds.
 - **No discussion thread** is opened (see [What works differently](../fluxer.md#what-works-differently)).
-- Commands run from chat with the prefix: `!suggest text:"Add a movie night"`,
-  `!suggestion approve id:12 reason:"Starting next week"`. Quote values that
-  contain spaces.
+- Commands run from chat with the prefix: `!suggest Add a movie night` (the text comes
+  first and takes the rest of the line), `!suggest Add a movie night title:Movie night`
+  (an optional title by name, at the end; it takes the words after it too), and
+  `!suggestion approve id:12 reason:"Starting next week"`. Quote a value that is not
+  last, or one you want to end at a given point, as in `title:"Movie night"`.
 - Plain messages in the suggestions channel work the same way as on Discord.
 - The dashboard works exactly as on Discord.

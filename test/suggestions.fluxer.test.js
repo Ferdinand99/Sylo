@@ -97,6 +97,6 @@ test('the dashboard tells Fluxer users about the reactions and the missing threa
   const note = modulePlatformNote('fluxer', 'suggestions');
   assert.match(note, /reacting/);
   assert.match(note, /no discussion thread/);
-  assert.match(note, /!suggest text:/);
+  assert.match(note, /!suggest Add a movie night/);
   assert.equal(modulePlatformNote('discord', 'suggestions'), null);
 });
