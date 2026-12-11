@@ -13,6 +13,10 @@
 //     of the line (up to the next `name:value`), so a multi-word reason needs no
 //     quotes. An earlier string option takes a single word, unless the command names it as
 //     its `rest` option (`prefixRest` export), e.g. `!suggest Add a channel title:Pixels`.
+//   - A string option given by name, unquoted, also takes the words after it up to the
+//     next `name:value`, when no option is left for those words to fill positionally:
+//     `!suggest Add a channel title:Pixel art` gives the title "Pixel art". Quote the value
+//     (`title:"Pixel art"`) to end it after the quotes.
 //
 // Users, channels and roles are returned as the raw reference text; resolving
 // them against a guild is resolve.js's job.
@@ -61,7 +65,7 @@ function tokenize(text, names) {
       if (QUOTES[text[valueStart]]) {
         const q = readQuoted(text, valueStart);
         if (q) {
-          out.push({ name, value: q.value, start, end: q.next });
+          out.push({ name, value: q.value, start, end: q.next, quoted: true });
           i = q.next;
           continue;
         }
@@ -157,7 +161,22 @@ export function parseArgs(schema, text, opts = {}) {
   for (let t = 0; t < tokens.length; t += 1) {
     const tok = tokens[t];
     if (tok.name) {
-      set(byName.get(tok.name), tok.value);
+      const named = byName.get(tok.name);
+      // An unquoted named text value runs on over the plain words after it, unless an option is
+      // still free to take them by position (then they are its arguments, as before).
+      let stop = t + 1;
+      if (named.type === T.String && !tok.quoted) {
+        const namedAll = new Set(tokens.filter((x) => x.name).map((x) => x.name));
+        const free = scope
+          .slice(cursor)
+          .some((o) => !(o.name in values) && o.name !== tok.name && !namedAll.has(o.name));
+        if (!free) while (stop < tokens.length && !tokens[stop].name) stop += 1;
+      }
+      set(
+        named,
+        stop === t + 1 ? tok.value : text.slice(tok.start + tok.name.length + 1, tokens[stop - 1].end).trim()
+      );
+      t = stop - 1;
       continue;
     }
     while (cursor < scope.length && scope[cursor].name in values) cursor += 1;

@@ -106,6 +106,10 @@ export function moduleGrantSites(moduleId, cfg = {}) {
       return [{ roleId: String(cfg.verifiedRoleId ?? ''), site: `verified:${cfg.channelId ?? ''}` }];
     case 'birthdays':
       return [{ roleId: String(cfg.roleId ?? ''), site: 'birthday' }];
+    case 'live-role':
+      // The role Sylo created at the bottom of the list. Who receives it: everyone who streams, or only the
+      // members with the required role. The rank rule catches a live role someone moved up.
+      return [{ roleId: String(cfg.roleId ?? ''), site: `live:${cfg.requiredRoleId ?? ''}` }];
     case 'auto-react':
       return list(cfg.rules)
         .filter((r) => r?.roleAction !== 'remove')

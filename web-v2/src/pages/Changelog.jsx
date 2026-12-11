@@ -3,13 +3,14 @@ import changelogMd from '../../../CHANGELOG.md?raw';
 import { parseChangelog, sectionKind, sectionLabel } from '../../../src/lib/changelog.js';
 import Reveal from '../components/Reveal.jsx';
 import { markChangelogSeen, SYLO_VERSION } from '../util.js';
+import { UI_LOCALE } from '../formatTime.js';
 
 const RELEASES_URL = 'https://github.com/Ferdinand99/Sylo/releases';
 const PAGE = 8;
 
 const formatDate = (iso) =>
   iso
-    ? new Date(`${iso}T12:00:00`).toLocaleDateString(undefined, {
+    ? new Date(`${iso}T12:00:00`).toLocaleDateString(UI_LOCALE, {
         day: 'numeric',
         month: 'long',
         year: 'numeric',

@@ -331,6 +331,45 @@ textarea:focus {
   text-align: center;
 }
 
+/* The sign-in page of a server's support address: the server's icon (initials behind it, for an icon that cannot be
+   fetched), its name and the button. */
+.support-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+}
+.support-icon {
+  position: relative;
+  width: 88px;
+  height: 88px;
+  border-radius: 26px;
+  overflow: hidden;
+  background: var(--accent);
+  color: var(--on-accent);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  margin-bottom: 10px;
+}
+.support-icon img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.support-initials {
+  font-size: 2rem;
+  font-weight: 700;
+}
+.support-server {
+  margin: 0 0 4px;
+}
+.support-note {
+  margin: 14px 0 0;
+  line-height: 1.5;
+}
+
 /* Public leaderboard. */
 .lb-wrap {
   max-width: 720px;

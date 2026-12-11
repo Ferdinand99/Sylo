@@ -89,6 +89,40 @@ test('editing with components: [] clears old reactions and stored actions', asyn
   assert.equal(await getComponentAction('m-d', '🎉'), null);
 });
 
+test('where removing every reaction is refused (a DM), the bot takes back its own', async () => {
+  const taken = [];
+  const refuse = async () => {
+    throw new Error('Missing Permissions');
+  };
+  // Fluxer's shape: message.removeAllReactions() and message.removeReaction(emoji, userId)
+  const fluxer = {
+    ...fakeSent('m-dm1').message,
+    client: { user: { id: 'bot1' } },
+    removeAllReactions: refuse,
+  };
+  fluxer.removeReaction = async (emoji, userId) => taken.push(['fluxer', emoji, userId]);
+  await attachActions(fluxer, prepareOutgoing({ components: [row()] }), { guildId: '' });
+  await attachActions(fluxer, prepareOutgoing({ components: [] }), { guildId: '', edit: true });
+  assert.deepEqual(taken.map((t) => t[1]).sort(), ['1️⃣', '🎉']);
+  assert.ok(
+    taken.every((t) => t[0] === 'fluxer' && t[2] === 'bot1'),
+    'its own reactions, as itself'
+  );
+  assert.equal(await getComponentAction('m-dm1', '🎉'), null, 'the stored actions are gone as well');
+
+  // discord.js's shape: message.reactions.removeAll() and reaction.users.remove(userId)
+  const users = { remove: async (userId) => taken.push(['discord', userId]) };
+  const discord = {
+    ...fakeSent('m-dm2').message,
+    client: { user: { id: 'bot1' } },
+    reactions: { removeAll: refuse, cache: new Map([['🎉', { users }]]) },
+  };
+  await attachActions(discord, prepareOutgoing({ components: [row()] }), { guildId: '' });
+  taken.length = 0;
+  await attachActions(discord, prepareOutgoing({ components: [] }), { guildId: '', edit: true });
+  assert.deepEqual(taken, [['discord', 'bot1']], 'only the reactions the cache holds');
+});
+
 test('an edit that leaves components alone leaves reactions alone', async () => {
   const { message, log, reacted } = fakeSent('m-e');
   await attachActions(message, prepareOutgoing({ content: 'new text' }), { guildId: '', edit: true });

@@ -11,4 +11,5 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 process.env.DATABASE_PATH = join(mkdtempSync(join(tmpdir(), 'sylo-test-')), 'test.db');
-delete process.env.DATABASE_URL;
+// The simulated-Discord tests (helpers/simDb.js) run on whichever database the environment names, and must close it.
+if (!process.env.SYLO_TEST_KEEP_DATABASE_URL) delete process.env.DATABASE_URL;

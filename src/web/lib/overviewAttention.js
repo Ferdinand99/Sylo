@@ -5,7 +5,10 @@
 // (information for the operator alone: nothing an admin can fix), and the work that is waiting for a
 // person (open tickets, appeals, applications and suggestions). Every module item carries the dashboard
 // address of the page where it is fixed.
-import { MODULES, getModule } from '../../modules/registry.js';
+import { MODULES, getModule, moduleOnPlatform } from '../../modules/registry.js';
+import { config as appConfig } from '../../config.js';
+import { NEEDS_PRESENCE } from '../../modules/serverStats.js';
+import { normaliseLiveRoleConfig } from '../../modules/liveRole.js';
 import { getGuildModules } from '../../db/modules.js';
 import { countOpenAppeals } from '../../db/appeals.js';
 import { openTicketCount } from '../../db/tickets.js';
@@ -24,6 +27,14 @@ const LIST = 'list';
 // What a module must have before it does anything: [kind, config key, what it is called].
 // Only settings without which the module does nothing at all are listed; the optional ones
 // (a log channel for tickets, a ping role, the default channel of Events, ...) are not problems.
+// Why a live role is not safe to give to whoever streams (modules/liveRole.js, liveRoleUnsafe).
+const UNSAFE_WHY = {
+  permissions:
+    'the live role has a powerful permission (such as Administrator, Manage Roles, Ban Members or Mention Everyone)',
+  rank: 'the live role was moved above a role with a powerful permission; move it back to the bottom of the role list',
+  overwrites: 'a channel override gives the live role a powerful permission (such as Manage Messages)',
+};
+
 export const REQUIRED = {
   logging: [[CHANNEL, 'channel', 'The log channel']],
   verification: [
@@ -43,6 +54,7 @@ export const REQUIRED = {
   'auto-react': [[LIST, 'rules', 'Auto-react rules']],
   'custom-commands': [[LIST, 'commands', 'Commands']],
   'temp-voice': [[LIST, 'hubs', 'Hub channels']],
+  'live-role': [[ROLE, 'roleId', 'The live role']],
   'server-stats': [[LIST, 'channels', 'Statistics channels']],
   honeypot: [[LIST, 'channels', 'Honeypot channels']],
   'apple-connect': [[CHANNEL, 'channelId', 'The channel']],
@@ -85,6 +97,38 @@ export function moduleProblems(id, cfg, guild) {
     if (config.joinEnabled && !config.joinChannel) out.push('The welcome message has no channel');
     if (config.leaveEnabled && !config.leaveChannel) out.push('The leave message has no channel');
   }
+  if (id === 'live-role') {
+    const lr = normaliseLiveRoleConfig(config);
+    if (lr.paused === 'mass-removal') {
+      out.push(
+        `Paused: one check would have taken the live role from ${lr.pausedCount} members at once. Check who has the role, then save the settings to resume (switching the module off takes the role off everyone)`
+      );
+    }
+    if (lr.paused === 'unsafe-role') {
+      const still = lr.pausedCount
+        ? ` ${lr.pausedCount} members still have it, too many for Sylo to take it off at once: remove the role's powerful permissions first.`
+        : ' Sylo took it off the members who had it.';
+      out.push(
+        `Paused: ${UNSAFE_WHY[lr.pausedDetail] ?? UNSAFE_WHY.permissions}.${still} Fix the role in Discord, then save the settings to resume`
+      );
+    }
+    if (lr.roleId && hasRole(guild, lr.roleId) === false) {
+      // REQUIRED already says the role no longer exists; this says what that means.
+      out.push('The module is paused until you create a new live role');
+    }
+  }
+  if (id === 'server-stats') {
+    const online = (Array.isArray(config.channels) ? config.channels : []).some((c) =>
+      NEEDS_PRESENCE.has(c?.type)
+    );
+    if (online && platformOfGuild(guild) !== 'discord') {
+      out.push('Online members is not available on Fluxer, so that channel is not updated');
+    } else if (online && !appConfig.intentGuildPresences) {
+      out.push(
+        'Online members needs the Presence intent, which this Sylo does not request, so that channel is not updated'
+      );
+    }
+  }
   return out;
 }
 
@@ -109,8 +153,10 @@ export async function buildAttention(guild, { owner = true, modules, openTickets
   ]);
   const problems = [];
   const waitingForOwner = [];
+  const platform = platformOfGuild(guild);
   for (const def of MODULES) {
     if (!owner && def.ownerOnly) continue;
+    if (!moduleOnPlatform(def, platform)) continue;
     const row = rows.get(def.id);
     if (!(row?.enabled ?? def.defaultEnabled)) continue;
     const keys = owner ? missingOwnerKeys(def.id) : null;
@@ -123,7 +169,7 @@ export async function buildAttention(guild, { owner = true, modules, openTickets
   return {
     problems,
     waitingForOwner,
-    platform: platformOfGuild(guild),
+    platform,
     missingPermissions: missingPermissions(guild),
     waiting: { tickets, appeals, applications, suggestions },
     health: await healthOf(guild, { owner, modules: [...rows.values()] }),

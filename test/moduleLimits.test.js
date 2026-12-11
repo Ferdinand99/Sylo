@@ -34,6 +34,7 @@ import {
 } from '../src/modules/quoteBoard.js';
 import { normaliseIntroductionsConfig } from '../src/modules/introductions.js';
 import { normaliseApplicationsConfig, normaliseForm } from '../src/modules/applications.js';
+import { normalisePanel } from '../src/modules/lib/applicationsForm.js';
 import {
   clampAmount,
   normaliseEconomyConfig,
@@ -275,8 +276,13 @@ const cases = {
     },
   },
   applications: {
-    // the module's own settings and one form, together
-    normalise: (raw) => ({ ...normaliseApplicationsConfig(raw), ...normaliseForm(raw) }),
+    // the module's own settings, one form and one panel, together
+    normalise: (raw) => ({
+      ...normaliseApplicationsConfig(raw),
+      ...normaliseForm(raw),
+      panel: normalisePanel({ title: raw.panelTitle, description: raw.panelText, formIds: raw.panelFormIds }),
+    }),
+    read: { panelText: 'panel.description', panelTitle: 'panel.title', panelFormIds: 'panel.formIds' },
     base: {
       name: 'x',
       questions: [{ type: 'choice', long: true, label: 'x', options: [{ label: 'a' }] }],
@@ -294,6 +300,16 @@ const cases = {
       acceptRemoveRoleIds: (n) => items(n, roleId),
       denyAddRoleIds: (n) => items(n, roleId),
       denyRemoveRoleIds: (n) => items(n, roleId),
+      panelFormIds: (n) => items(n, (i) => i + 1),
+      // the longest an icon can be: an animated server emoji with the longest name and id
+      buttonEmoji: (n) => `<a:${'x'.repeat(n - 25)}:${'1'.repeat(20)}>`,
+    },
+    // one past it is not an icon at all: the default is kept
+    over: {
+      buttonEmoji: {
+        input: `<a:${'x'.repeat(33)}:${'1'.repeat(20)}>`,
+        check: (out) => out.buttonEmoji === '',
+      },
     },
   },
   honeypot: {
@@ -359,7 +375,11 @@ const cases = {
   },
   tickets: {
     normalise: normaliseTicketsConfig,
-    base: {},
+    base: { web: { categories: [{ name: 'x' }], panels: [{ channelId: CHANNEL }] } },
+    value: {
+      'web.categories': (n) => items(n, (i) => ({ name: `c${i}` })),
+      'web.panels': (n) => items(n, () => ({ channelId: CHANNEL })),
+    },
   },
   'twitch-alerts': {
     normalise: normaliseTwitchConfig,

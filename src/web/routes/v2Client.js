@@ -11,6 +11,7 @@ import { existsSync } from 'node:fs';
 import { dirname, join, posix } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Router, static as expressStatic } from 'express';
+import { BLOB_IMAGE_SOURCES } from '../lib/securityHeaders.js';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const distDir = join(here, '..', '..', '..', 'web-v2', 'dist');
@@ -23,7 +24,9 @@ export const v2Build = { exists: () => existsSync(indexHtml), indexHtml };
  * PUBLIC_PATHS in web-v2/src/publicRoutes.js. */
 export const PUBLIC_PAGES = ['/commands', '/roadmap'];
 
-function sendIndex(res) {
+/** `previews`: the page may show a picture the person chose before it is sent (the ticket chats), so `blob:` images. */
+function sendIndex(res, { previews = false } = {}) {
+  if (previews) res.locals.extendCsp?.(BLOB_IMAGE_SOURCES);
   if (!v2Build.exists()) {
     return res
       .status(503)
@@ -72,7 +75,8 @@ v2PublicClientRouter.get(PUBLIC_PAGES, (req, res) => sendIndex(res));
 
 const router = Router();
 
-router.use(expressStatic(distDir));
+// No index here: `/v2/` is answered below, by sendIndex, so that it gets the same headers as every other page.
+router.use(expressStatic(distDir, { index: false }));
 
 // A path-less `router.use` (rather than `router.get('*', ...)`) so this
 // never touches path-to-regexp's wildcard syntax at all — Express 5 bumped
@@ -80,7 +84,7 @@ router.use(expressStatic(distDir));
 // named wildcard like "*splat"), which broke this the first time around.
 router.use((req, res) => {
   if (req.method !== 'GET') return res.status(404).end();
-  sendIndex(res);
+  sendIndex(res, { previews: true });
 });
 
 export default router;

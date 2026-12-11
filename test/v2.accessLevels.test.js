@@ -40,6 +40,7 @@ const { ROUTE_ACCESS } = await import('../src/web/lib/routeAccess.js');
 // Every router the API is built from (v2Api.js imports the per-server ones).
 const { default: v2ApiRouter } = await import('../src/web/routes/v2Api.js');
 const { default: v2PublicRouter } = await import('../src/web/routes/v2Public.js');
+const { default: v2SupportRouter } = await import('../src/web/routes/v2Support.js');
 
 const dGuild = runtime.clients.discord.guilds.cache.get(D_GUILD);
 const fGuild = runtime.clients.fluxer.guilds.cache.get(F_GUILD);
@@ -185,9 +186,11 @@ async function expectLevel(client, level) {
 
 // The only per-server GETs that need more than view. A new one has to be added here on purpose.
 const GETS_ABOVE_VIEW = {
+  'GET /guilds/:guildId/tickets/saved-replies': 'inbox',
   'GET /guilds/:guildId/tickets/:ticketId': 'inbox',
   'GET /guilds/:guildId/tickets/:ticketId/messages': 'inbox',
   'GET /guilds/:guildId/tickets/:ticketId/transcript': 'inbox',
+  'GET /guilds/:guildId/tickets/:ticketId/files/:fileId': 'inbox',
   'GET /guilds/:guildId/applications/submissions/:id': 'inbox',
   'GET /guilds/:guildId/applications/export': 'inbox',
   'GET /guilds/:guildId/export': 'edit',
@@ -229,6 +232,8 @@ test('every route in the API tree starts with its access guard', () => {
   };
   walk(v2ApiRouter, '/api/v2');
   walk(v2PublicRouter, '/api/v2/public');
+  // The member side of web tickets is mounted by server.js ahead of the sign-in wall, with its own router.
+  walk(v2SupportRouter, '/api/v2/support/:token');
   assert.deepEqual(unguarded, [], 'build these routers with accessRouter (src/web/middleware/access.js)');
 });
 

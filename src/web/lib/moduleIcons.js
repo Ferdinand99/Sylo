@@ -32,6 +32,7 @@ export const MODULE_ICONS = {
   events: 'calendar',
   suggestions: 'lightbulb',
   'temp-roles': 'hourglass',
+  'live-role': 'radio',
   'auto-threads': 'threads',
   'quote-board': 'quote',
   bridge: 'threads',

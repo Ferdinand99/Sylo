@@ -193,6 +193,8 @@ export function lookHash({ accent, imageHash }) {
 /** The short hash of a picture's bytes. */
 export const imageHashOf = (data) => createHash('sha256').update(data).digest('hex').slice(0, 16);
 
+const LOOK_IMAGE_URL = /^(?:\/look\/[a-z0-9-]+|\/support\/[0-9a-f]{32}\/look)\.[0-9a-f]{16}\.webp$/;
+
 /**
  * The style sheet of a look. Custom properties only: the accent in each theme where it is readable (Sylo's
  * own stays where it is not) and the background picture as a same-origin address.
@@ -210,8 +212,9 @@ export function lookCss({ accent, imageUrl }) {
   if (accent && check.dark.ok) lines.push(`:root { ${props('dark')} }`);
   if (accent && check.light.ok) lines.push(`:root[data-theme='light'] { ${props('light')} }`);
   if (imageUrl) {
-    // Only an address this site made (see src/web/routes/publicLook.js): never user text.
-    if (!/^\/look\/[a-z0-9-]+\.[0-9a-f]{16}\.webp$/.test(imageUrl)) throw new Error('bad look image address');
+    // Only an address this site made (see src/web/routes/publicLook.js, and support.js for the address of web tickets,
+    // which is keyed by the link's token and not by the server id): never user text.
+    if (!LOOK_IMAGE_URL.test(imageUrl)) throw new Error('bad look image address');
     lines.push(`:root { --look-image: url('${imageUrl}'); }`);
   }
   return `${lines.join('\n')}\n`;

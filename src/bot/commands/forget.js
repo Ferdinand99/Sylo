@@ -32,7 +32,8 @@ export async function execute(interaction) {
       flags: MessageFlags.Ephemeral,
       content:
         `This permanently deletes your **XP / level**, **ticket history**, **ban appeals**, ` +
-        `**invite records**, **AFK status**, **saved birthday**, **introduction** (answers and card), **applications** (answers and posts), **economy account, transactions and shop items** and **giveaway entries** in **${interaction.guild.name}**. ` +
+        `**invite records**, **AFK status**, **saved birthday**, **introduction** (answers and card), **applications** (answers and posts), **economy account, transactions and shop items**, **giveaway entries** and a **live role opt-out** in **${interaction.guild.name}**. ` +
+        `Without the opt-out, Sylo may give you the live role again while you stream; run /live optout afterwards to keep it off. ` +
         `Roles you bought in the shop (temporary or permanent) are taken off you first, because the shop records that keep them are deleted. ` +
         `The economy keeps a short record (7 days) of your daily, work and rob cooldowns and that you already got the starting balance, so /forget cannot be used to reset them. ` +
         `A cooldown after a denied application stays until it has run out, for the same reason. The same goes for giveaway prizes: a record of which giveaway paid you (the giveaway and your id, no amount) stays so a prize cannot be paid twice. ` +
@@ -43,6 +44,9 @@ export async function execute(interaction) {
     });
   }
 
+  // What follows deletes messages and threads on the platform (and may wait for a discussion thread that is
+  // being set up), which can take longer than the platform waits for a first answer.
+  await interaction.deferReply({ flags: MessageFlags.Ephemeral });
   // The card message first: it is found through the member's stored row, which forgetUser deletes.
   const card = await forgetIntroductionCard(interaction.guild, interaction.user.id);
   // Roles the shop gave them come off before the records that explain them are deleted.
@@ -61,12 +65,17 @@ export async function execute(interaction) {
     .setDescription(`Removed in **${interaction.guild.name}**:`)
     .addFields(
       { name: 'Leveling records', value: String(r.leveling), inline: true },
-      { name: 'Tickets', value: `${r.tickets} (${r.ticketMessages} msgs)`, inline: true },
+      {
+        name: 'Tickets',
+        value: `${r.tickets} (${r.ticketMessages} msgs, ${r.ticketFiles} images, ${r.ticketNotes} notes)`,
+        inline: true,
+      },
       { name: 'Ban appeals', value: String(r.appeals), inline: true },
       { name: 'Invite records', value: String(r.invites), inline: true },
       { name: 'AFK status', value: String(r.afk), inline: true },
       { name: 'Saved birthday', value: String(r.birthdays), inline: true },
       { name: 'Giveaway entries', value: String(r.giveawayEntries), inline: true },
+      { name: 'Live role opt-out', value: String(r.liveRoleOptOut), inline: true },
       { name: 'Event sign-ups', value: String(r.eventSignups), inline: true },
       { name: 'Events you hosted (host name removed)', value: String(r.eventsHosted), inline: true },
       {
@@ -112,5 +121,5 @@ export async function execute(interaction) {
       value: `${r.keptCases} moderation case${r.keptCases === 1 ? '' : 's'}: safety records stay with the server.`,
     });
   }
-  return interaction.reply({ embeds: [embed], flags: MessageFlags.Ephemeral });
+  return interaction.editReply({ embeds: [embed] });
 }

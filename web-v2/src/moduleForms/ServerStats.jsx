@@ -14,12 +14,30 @@ function newKey() {
   return typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : String(Math.random());
 }
 
+/** The name a stat channel starts with, per stat. Changing the stat swaps the name too, until it is edited. */
+export const DEFAULT_TEMPLATES = {
+  members: 'Members: {count}',
+  humans: 'Humans: {count}',
+  bots: 'Bots: {count}',
+  roles: 'Roles: {count}',
+  channels: 'Channels: {count}',
+  boosts: 'Boosts: {count}',
+  online: 'Online: {count}',
+};
+const defaultTemplate = (type) => DEFAULT_TEMPLATES[type] || 'Members: {count}';
+
+/** The name after the stat changes: a name nobody edited (still the old stat's default) follows the new stat. */
+export function templateAfterTypeChange(oldType, newType, template) {
+  return !template || template === defaultTemplate(oldType) ? defaultTemplate(newType) : template;
+}
+
 function toFormRow(c = {}) {
+  const type = c.type || 'members';
   return {
     key: newKey(),
     channelId: c.channelId || '',
-    type: c.type || 'members',
-    template: c.template || 'Members: {count}',
+    type,
+    template: c.template || defaultTemplate(type),
   };
 }
 
@@ -83,8 +101,12 @@ export default function ServerStats() {
 
             <div className="v2-field-row">
               <div className="v2-field">
-                <label>Voice channel</label>
-                <select value={c.channelId} onChange={(e) => updateRow(c.key, { channelId: e.target.value })}>
+                <label htmlFor={`ss-channel-${c.key}`}>Voice channel</label>
+                <select
+                  id={`ss-channel-${c.key}`}
+                  value={c.channelId}
+                  onChange={(e) => updateRow(c.key, { channelId: e.target.value })}
+                >
                   <option value="">— voice channel —</option>
                   {data.voiceChannels.map((vc) => (
                     <option key={vc.id} value={vc.id}>
@@ -94,8 +116,17 @@ export default function ServerStats() {
                 </select>
               </div>
               <div className="v2-field">
-                <label>Stat</label>
-                <select value={c.type} onChange={(e) => updateRow(c.key, { type: e.target.value })}>
+                <label htmlFor={`ss-stat-${c.key}`}>Stat</label>
+                <select
+                  id={`ss-stat-${c.key}`}
+                  value={c.type}
+                  onChange={(e) =>
+                    updateRow(c.key, {
+                      type: e.target.value,
+                      template: templateAfterTypeChange(c.type, e.target.value, c.template),
+                    })
+                  }
+                >
                   {data.statTypes.map(([t, label]) => (
                     <option key={t} value={t}>
                       {label}
@@ -104,6 +135,13 @@ export default function ServerStats() {
                 </select>
               </div>
             </div>
+            {/* Below the row, not inside it: a hint in one column would change the widths of both. */}
+            {c.type === 'online' ? (
+              <p className="v2-field-hint">
+                Members who are online, idle or on do not disturb. Needs the Presence Intent; Sylo stores
+                nothing about anyone's status.
+              </p>
+            ) : null}
 
             <PlaceholderBar
               fields={[{ id: `ss-name-${c.key}`, label: 'Channel name', tokens: tokensFor('serverStats') }]}
@@ -117,7 +155,7 @@ export default function ServerStats() {
                 id={`ss-name-${c.key}`}
                 type="text"
                 maxLength={limitOf(limits, 'channels[].template').maxLength}
-                placeholder="Members: {count}"
+                placeholder={defaultTemplate(c.type)}
                 value={c.template}
                 onChange={(e) => updateRow(c.key, { template: e.target.value })}
               />
@@ -132,14 +170,17 @@ export default function ServerStats() {
             </div>
           </div>
         ))}
-        <button
-          type="button"
-          className="v2-btn-ghost"
-          onClick={addRow}
-          disabled={form.channels.length >= (limitOf(limits, 'channels').maxItems ?? Infinity)}
-        >
-          + Add stat channel
-        </button>
+        {/* With no channel yet the empty state above already has the button that adds the first one. */}
+        {form.channels.length > 0 ? (
+          <button
+            type="button"
+            className="v2-btn-ghost"
+            onClick={addRow}
+            disabled={form.channels.length >= (limitOf(limits, 'channels').maxItems ?? Infinity)}
+          >
+            + Add stat channel
+          </button>
+        ) : null}
 
         <div className="v2-field v2-section-gap-sm">
           <label htmlFor="refreshMinutes">Refresh every</label>

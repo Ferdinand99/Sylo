@@ -9,7 +9,8 @@
 //                             'web'), questions (JSON snapshot of the questions as they were asked),
 //                             answers (JSON { "<question id>": "<answer>" }), the post (channel_id /
 //                             message_id) and an optional copy of it in the accepted or denied channel
-//                             (copy_channel_id / copy_message_id), the staff thread, decided_by / reason /
+//                             (copy_channel_id / copy_message_id), the staff thread, the private discussion thread
+//                             with the applicant (chat_thread_id, 5.4: SQLite migration 88), decided_by / reason /
 //                             decided_at, roles_pending (JSON list of role changes that failed and wait
 //                             for a retry), dm_note (which messages to the member could not be sent),
 //                             history (JSON list of what happened), cleared (1: the answers were erased
@@ -17,12 +18,17 @@
 //   applications_cooldowns    (guild, form, member) -> until_at: the cooldown after a denial. It is kept
 //                             when a member is forgotten and when decided submissions are deleted, so
 //                             neither is a way around the cooldown; it is pruned once it has run out.
+//   applications_panels       the panel messages a server publishes: id, guild_id, title, description,
+//                             channel_id (where it is to be published), message_id and message_channel_id
+//                             (the message it is published as, '' while not published), form_ids (JSON list of form
+//                             ids; [] means every open form), sort_order, created_at, updated_at
+//                             (SQLite: migration 87, which also moved the one panel of older versions here)
 //
 // `guild_id` is the server key (a Discord id, or "fluxer:<id>"), like every other table, so the
 // guild-leave purge and /forget find it. The tables are created here for Postgres (SQLite: migration 72).
 // Only one submission per form and member may be pending: a partial unique index makes the database
 // itself refuse a second one, whatever the code does.
-import { prepare, registerPostgresBootstrap, transaction } from './driver.js';
+import { prepare, registerPostgresBootstrap, registerPostgresMigration, transaction } from './driver.js';
 
 registerPostgresBootstrap(`
   CREATE TABLE IF NOT EXISTS applications_forms (
@@ -57,6 +63,7 @@ registerPostgresBootstrap(`
     copy_channel_id TEXT,
     copy_message_id TEXT,
     thread_id       TEXT,
+    chat_thread_id  TEXT,
     decided_by      TEXT,
     reason          TEXT NOT NULL DEFAULT '',
     decided_at      BIGINT,
@@ -78,6 +85,7 @@ registerPostgresBootstrap(`
   ALTER TABLE applications_submissions ADD COLUMN IF NOT EXISTS copy_channel_id TEXT;
   ALTER TABLE applications_submissions ADD COLUMN IF NOT EXISTS copy_message_id TEXT;
   ALTER TABLE applications_submissions ADD COLUMN IF NOT EXISTS thread_id TEXT;
+  ALTER TABLE applications_submissions ADD COLUMN IF NOT EXISTS chat_thread_id TEXT;
   ALTER TABLE applications_submissions ADD COLUMN IF NOT EXISTS decided_by TEXT;
   ALTER TABLE applications_submissions ADD COLUMN IF NOT EXISTS reason TEXT NOT NULL DEFAULT '';
   ALTER TABLE applications_submissions ADD COLUMN IF NOT EXISTS decided_at BIGINT;
@@ -101,7 +109,74 @@ registerPostgresBootstrap(`
   );
   ALTER TABLE applications_cooldowns ADD COLUMN IF NOT EXISTS until_at BIGINT NOT NULL DEFAULT 0;
   CREATE INDEX IF NOT EXISTS idx_applications_cooldowns_until ON applications_cooldowns (until_at);
+  CREATE TABLE IF NOT EXISTS applications_panels (
+    id          BIGSERIAL PRIMARY KEY,
+    guild_id    TEXT NOT NULL,
+    title       TEXT NOT NULL DEFAULT '',
+    description TEXT NOT NULL DEFAULT '',
+    channel_id  TEXT NOT NULL DEFAULT '',
+    message_id  TEXT NOT NULL DEFAULT '',
+    message_channel_id TEXT NOT NULL DEFAULT '',
+    form_ids    TEXT NOT NULL DEFAULT '[]',
+    sort_order  INTEGER NOT NULL DEFAULT 0,
+    created_at  BIGINT NOT NULL,
+    updated_at  BIGINT NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS idx_applications_panels_guild ON applications_panels (guild_id, sort_order, id);
 `);
+
+/**
+ * Mirrors SQLite migration 87 (src/db/index.js): before 5.4 a server had one panel, kept in the module's
+ * settings (guild_modules.config: panelChannelId, panelMessageId, panelText). It becomes the server's first
+ * row here, with no title and every open form (form_ids '[]'), so it looks and works as before. A server
+ * that never set up a panel (no channel, no message, no text) gets no row. The table itself comes from the
+ * bootstrap above. Only a server without a panel row is touched, so it can run twice.
+ *
+ * It reads each config the way the SQLite migration does, so both move the same: a config that is not valid
+ * JSON, or not an object, is passed over (one row at a time, so a broken row cannot stop the boot); an id
+ * counts only as a string of 17 to 20 digits; the text only as a string, with spaces, tabs and line breaks
+ * trimmed at both ends and cut to 500 characters.
+ *
+ * One known difference stays (it cannot come from a real save): a config whose JSON holds a \u0000 or a lone
+ * surrogate (\ud800) is valid for JSON.parse, so SQLite moves it, but Postgres' jsonb refuses it, so here the
+ * whole row is passed over (its channel and message ids too) and that server gets no panel 1. Nothing breaks:
+ * the panel can be set up again in the dashboard.
+ */
+export const PANELS_FROM_SETTINGS_SQL = `
+  DO $move_panels$
+  DECLARE
+    r RECORD;
+    cfg jsonb;
+    ws text := ' ' || chr(9) || chr(10) || chr(11) || chr(12) || chr(13);
+    channel text;
+    message text;
+    body text;
+  BEGIN
+    FOR r IN SELECT guild_id, config, updated_at FROM guild_modules WHERE module_id = 'applications' LOOP
+      BEGIN
+        cfg := r.config::jsonb;
+      EXCEPTION WHEN others THEN
+        CONTINUE;
+      END;
+      CONTINUE WHEN jsonb_typeof(cfg) IS DISTINCT FROM 'object';
+      channel := CASE WHEN jsonb_typeof(cfg->'panelChannelId') = 'string'
+                       AND cfg->>'panelChannelId' ~ '^[0-9]{17,20}$' THEN cfg->>'panelChannelId' ELSE '' END;
+      message := CASE WHEN jsonb_typeof(cfg->'panelMessageId') = 'string'
+                       AND cfg->>'panelMessageId' ~ '^[0-9]{17,20}$' THEN cfg->>'panelMessageId' ELSE '' END;
+      body := CASE WHEN jsonb_typeof(cfg->'panelText') = 'string'
+                   THEN LEFT(btrim(cfg->>'panelText', ws), 500) ELSE '' END;
+      CONTINUE WHEN channel = '' AND message = '' AND body = '';
+      CONTINUE WHEN EXISTS (SELECT 1 FROM applications_panels p WHERE p.guild_id = r.guild_id);
+      INSERT INTO applications_panels
+        (guild_id, title, description, channel_id, message_id, message_channel_id, form_ids, sort_order,
+         created_at, updated_at)
+      VALUES (r.guild_id, '', body, channel, message, CASE WHEN message <> '' THEN channel ELSE '' END, '[]', 0,
+              r.updated_at, r.updated_at);
+    END LOOP;
+  END
+  $move_panels$;
+`;
+registerPostgresMigration(87, PANELS_FROM_SETTINGS_SQL);
 
 export const STATUSES = ['pending', 'accepted', 'denied', 'withdrawn'];
 export const SOURCES = ['dm', 'web'];
@@ -151,6 +226,7 @@ export const submissionOf = (row) =>
     copyChannelId: row.copy_channel_id ?? null,
     copyMessageId: row.copy_message_id ?? null,
     threadId: row.thread_id ?? null,
+    chatThreadId: row.chat_thread_id ?? null,
     decidedBy: row.decided_by ?? null,
     reason: row.reason ?? '',
     decidedAt: row.decided_at == null ? null : Number(row.decided_at),
@@ -220,6 +296,9 @@ const s = {
   ),
   setThread: prepare(
     'UPDATE applications_submissions SET thread_id = ?, updated_at = ? WHERE guild_id = ? AND id = ?'
+  ),
+  setChatThread: prepare(
+    'UPDATE applications_submissions SET chat_thread_id = ?, updated_at = ? WHERE guild_id = ? AND id = ?'
   ),
   setRoles: prepare(
     'UPDATE applications_submissions SET roles_pending = ?, history = ?, updated_at = ? WHERE guild_id = ? AND id = ?'
@@ -463,6 +542,9 @@ export const clearSubmissionCopy = async (guildId, id, messageId) =>
   (await s.clearCopy.run(Date.now(), guildId, Number(id), messageId)).changes;
 export const setSubmissionThread = (guildId, id, threadId) =>
   s.setThread.run(threadId ?? null, Date.now(), guildId, Number(id));
+/** The private discussion thread with the applicant (5.4), or null when there is none. */
+export const setSubmissionChatThread = (guildId, id, threadId) =>
+  s.setChatThread.run(threadId ?? null, Date.now(), guildId, Number(id));
 export const setSubmissionRoles = (guildId, id, rolesPending, history) =>
   s.setRoles.run(
     JSON.stringify(rolesPending),
@@ -498,3 +580,110 @@ export const getCooldownUntil = async (guildId, formId, userId) =>
 export const setCooldownUntil = (guildId, formId, userId, untilAt) =>
   s.setCooldown.run(guildId, Number(formId), userId, untilAt);
 export const pruneCooldowns = async (now = Date.now()) => (await s.pruneCooldowns.run(now)).changes;
+
+// --- panels ---------------------------------------------------------------------------------------
+
+const panelOf = (row) =>
+  row && {
+    id: Number(row.id),
+    guildId: row.guild_id,
+    title: row.title ?? '',
+    description: row.description ?? '',
+    channelId: row.channel_id ?? '',
+    messageId: row.message_id ?? '',
+    messageChannelId: row.message_channel_id ?? '',
+    formIds: (() => {
+      const list = parse(row.form_ids, []);
+      return Array.isArray(list) ? list.map(Number).filter((n) => Number.isInteger(n) && n > 0) : [];
+    })(),
+    sortOrder: Number(row.sort_order),
+    createdAt: Number(row.created_at),
+    updatedAt: Number(row.updated_at),
+  };
+
+const p = {
+  list: prepare('SELECT * FROM applications_panels WHERE guild_id = ? ORDER BY sort_order, id'),
+  get: prepare('SELECT * FROM applications_panels WHERE guild_id = ? AND id = ?'),
+  count: prepare('SELECT COUNT(*) AS n FROM applications_panels WHERE guild_id = ?'),
+  maxOrder: prepare('SELECT MAX(sort_order) AS m FROM applications_panels WHERE guild_id = ?'),
+  insert: prepare(
+    `INSERT INTO applications_panels (guild_id, title, description, channel_id, message_id, form_ids, sort_order, created_at, updated_at)
+     VALUES (?, ?, ?, ?, '', ?, ?, ?, ?)`,
+    { returningId: true }
+  ),
+  update: prepare(
+    `UPDATE applications_panels SET title = ?, description = ?, channel_id = ?, form_ids = ?, updated_at = ?
+     WHERE guild_id = ? AND id = ?`
+  ),
+  setMessage: prepare(
+    'UPDATE applications_panels SET message_channel_id = ?, message_id = ?, updated_at = ? WHERE guild_id = ? AND id = ?'
+  ),
+  // Only while the panel still points at that message: a republish may have replaced it meanwhile.
+  clearMessage: prepare(
+    "UPDATE applications_panels SET message_id = '', message_channel_id = '', updated_at = ? WHERE guild_id = ? AND id = ? AND message_id = ?"
+  ),
+  byMessage: prepare('SELECT * FROM applications_panels WHERE guild_id = ? AND message_id = ?'),
+  remove: prepare('DELETE FROM applications_panels WHERE guild_id = ? AND id = ?'),
+};
+
+/** A server's panels, in their order. */
+export const listPanels = async (guildId) => (await p.list.all(guildId)).map(panelOf);
+export const getPanel = async (guildId, id) => panelOf(await p.get.get(guildId, Number(id))) ?? null;
+export const panelCount = async (guildId) => Number((await p.count.get(guildId)).n);
+export const panelByMessage = async (guildId, messageId) =>
+  panelOf(await p.byMessage.get(guildId, String(messageId))) ?? null;
+
+/**
+ * @param {{ guildId: string, title: string, description: string, channelId: string, formIds: number[] }} panel
+ * @returns {Promise<number>} the id
+ */
+export async function insertPanel({ guildId, title, description, channelId, formIds }) {
+  const now = Date.now();
+  const order = Number((await p.maxOrder.get(guildId))?.m ?? -1) + 1;
+  const out = await p.insert.run(
+    guildId,
+    title,
+    description,
+    channelId || '',
+    JSON.stringify(formIds ?? []),
+    order,
+    now,
+    now
+  );
+  return Number(out.lastInsertRowid);
+}
+
+/** Save a panel's settings (not which message it is: that is setPanelMessage). @returns {Promise<number>} rows */
+export async function updatePanel(guildId, id, { title, description, channelId, formIds }) {
+  return (
+    await p.update.run(
+      title,
+      description,
+      channelId || '',
+      JSON.stringify(formIds ?? []),
+      Date.now(),
+      guildId,
+      Number(id)
+    )
+  ).changes;
+}
+
+/** The message a panel is published as ('' when it is not). */
+export const setPanelMessage = (guildId, id, channelId, messageId) =>
+  p.setMessage.run(channelId || '', messageId || '', Date.now(), guildId, Number(id));
+/** Forget the message, but only if the panel still points at `messageId`. @returns {Promise<number>} rows */
+export const clearPanelMessage = async (guildId, id, messageId) =>
+  (await p.clearMessage.run(Date.now(), guildId, Number(id), String(messageId))).changes;
+export const deletePanel = async (guildId, id) => (await p.remove.run(guildId, Number(id))).changes;
+
+const lostOpenings = prepare(
+  `SELECT * FROM applications_submissions
+   WHERE status = 'pending' AND chat_thread_id IS NULL AND created_at >= ? AND created_at < ?
+   ORDER BY id LIMIT 500`
+);
+/**
+ * Pending submissions made between `from` and `to` that have no discussion thread (the caller checks whether
+ * their form wants one): what a restart may have interrupted (modules/applications.js, noteLostChatThreads).
+ */
+export const pendingWithoutChatThread = async (from, to) =>
+  (await lostOpenings.all(from, to)).map(submissionOf);

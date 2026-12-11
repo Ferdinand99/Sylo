@@ -71,7 +71,11 @@ export async function forgetMember(guild, userId, { reason = '', actor }) {
     )
     .addFields(
       { name: 'Leveling record', value: String(r.leveling), inline: true },
-      { name: 'Tickets', value: `${r.tickets} (${r.ticketMessages} msgs)`, inline: true },
+      {
+        name: 'Tickets',
+        value: `${r.tickets} (${r.ticketMessages} msgs, ${r.ticketFiles} images, ${r.ticketNotes} notes)`,
+        inline: true,
+      },
       { name: 'Ban appeals', value: String(r.appeals), inline: true },
       { name: 'AFK status', value: String(r.afk), inline: true },
       { name: 'Saved birthday', value: String(r.birthdays), inline: true },
@@ -107,6 +111,11 @@ export async function forgetMember(guild, userId, { reason = '', actor }) {
         inline: true,
       },
       { name: 'Invite records', value: String(r.invites), inline: true },
+      {
+        name: 'Live role opt-out (removed: the live role may be given again)',
+        value: String(r.liveRoleOptOut),
+        inline: true,
+      },
       { name: 'Settings history entries', value: String(r.configHistory), inline: true },
       { name: 'Not affected', value: MEMBER_DATA_UNAFFECTED }
     )

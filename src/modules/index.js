@@ -33,6 +33,7 @@ import './events.js';
 import './suggestions.js';
 import './tempRoles.js';
 import './autoThreads.js';
+import './liveRole.js';
 import './quoteBoard.js';
 import './introductions.js';
 import './applications.js';

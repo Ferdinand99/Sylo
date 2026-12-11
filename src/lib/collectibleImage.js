@@ -39,6 +39,9 @@ export const MAX_WAITING_PER_OWNER = 2;
 /** A decode (load, scale, encode) that takes longer than this gives its place back and is refused. */
 export const DECODE_TIMEOUT_MS = 15_000;
 
+const tooLarge = (maxBytes) =>
+  new ImageError(`The image is larger than ${Math.round((maxBytes / 1048576) * 10) / 10} MB.`, 413);
+
 /** A refusal with a sentence for the person who uploaded and the HTTP status to answer with. */
 export class ImageError extends Error {
   constructor(message, status = 400) {
@@ -48,9 +51,13 @@ export class ImageError extends Error {
   }
 }
 
-/** The kind of image a buffer is by its first bytes: 'png', 'jpeg' or 'webp', or null for anything else. */
-export function sniffImage(buf) {
+/**
+ * The kind of image a buffer is by its first bytes: 'png', 'jpeg' or 'webp', or null for anything else. A GIF is
+ * 'gif' only when the caller asks for it ({ gif: true }): every other caller refuses it, as it always did.
+ */
+export function sniffImage(buf, { gif = false } = {}) {
   if (!Buffer.isBuffer(buf) || buf.length < 12) return null;
+  if (gif && /^GIF8[79]a$/.test(buf.toString('latin1', 0, 6))) return 'gif';
   if (buf.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))) return 'png';
   if (buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) return 'jpeg';
   if (buf.toString('latin1', 0, 4) === 'RIFF' && buf.toString('latin1', 8, 12) === 'WEBP') return 'webp';
@@ -124,10 +131,11 @@ export const _decodeQueue = () => ({ running, waiting: waiting.length });
  * Check and re-encode an uploaded file.
  * @param {Buffer} buf  the bytes of the file
  * @param {{ queueTimeoutMs?: number, owner?: string, decodeTimeoutMs?: number, loadImage?: Function,
- *   maxSide?: number, quality?: number }} [opts]
+ *   maxSide?: number, quality?: number, maxBytes?: number }} [opts]
  *   `owner`: who asks (the server id), for the share of the queue. `loadImage` replaces the decoder (tests only).
  *   `maxSide` and `quality`: the size and the WebP quality of what is stored (a collectible: 512 and 85; the
- *   background of a public page asks for more, see db/publicLook.js). Every other check is the same.
+ *   background of a public page asks for more, see db/publicLook.js). `maxBytes`: the largest upload (2 MB unless
+ *   a caller asks for more: ticket images allow 8 MB). Every other check is the same.
  * @returns {Promise<{ data: Buffer, mime: string, width: number, height: number, kind: string }>}
  * @throws {ImageError}
  */
@@ -140,10 +148,11 @@ export async function processImage(
     loadImage = null,
     maxSide = MAX_SIDE,
     quality = WEBP_QUALITY,
+    maxBytes = MAX_UPLOAD_BYTES,
   } = {}
 ) {
   if (!Buffer.isBuffer(buf) || buf.length === 0) throw new ImageError('Choose an image to upload.');
-  if (buf.length > MAX_UPLOAD_BYTES) throw new ImageError('The image is larger than 2 MB.', 413);
+  if (buf.length > maxBytes) throw tooLarge(maxBytes);
   const kind = sniffImage(buf);
   if (!kind) throw new ImageError('Use a PNG, JPEG or WebP image.');
 
@@ -211,20 +220,37 @@ export async function processImage(
  * read, and return it as a Buffer. The multipart envelope is parsed by the platform's own parser
  * (Response.formData()), after the size has been capped, so nothing larger than the limit is ever held.
  * @param {import('express').Request} req
+ * @param {{ maxBytes?: number }} [opts]  the largest file (2 MB unless a caller asks for more)
  * @returns {Promise<Buffer>}
  * @throws {ImageError}
  */
-export async function readUpload(req) {
+export async function readUpload(req, opts) {
+  return (await readUploadForm(req, opts)).buf;
+}
+
+// At most this many text fields come out of an upload form (the rest are dropped).
+const MAX_FORM_FIELDS = 16;
+
+/**
+ * Like readUpload, and also the plain text fields of the form (a ticket message sends its text with the image).
+ * The limits are the same: the envelope is capped before it is parsed, and the file is checked against `maxBytes`.
+ * Only string fields come out (never another file), at most 16 of them; the caller checks their length.
+ * @param {import('express').Request} req
+ * @param {{ maxBytes?: number }} [opts]
+ * @returns {Promise<{ buf: Buffer, fields: Record<string, string> }>}
+ * @throws {ImageError}
+ */
+export async function readUploadForm(req, { maxBytes = MAX_UPLOAD_BYTES } = {}) {
   const type = String(req.headers['content-type'] ?? '');
   if (!/^multipart\/form-data;\s*boundary=/i.test(type)) {
     throw new ImageError('Send the image as a multipart upload.', 415);
   }
   // The envelope adds a little to the file: allow 64 KB for it.
-  const limit = MAX_UPLOAD_BYTES + 64 * 1024;
+  const limit = maxBytes + 64 * 1024;
   const declared = Number(req.headers['content-length']);
   if (Number.isFinite(declared) && declared > limit) {
     req.resume();
-    throw new ImageError('The image is larger than 2 MB.', 413);
+    throw tooLarge(maxBytes);
   }
   // Read to the end, keeping at most `limit` bytes. A body that goes on far past the limit (a lying or
   // missing Content-Length) is cut off; a body just past it is read and dropped so the refusal can be sent.
@@ -240,7 +266,7 @@ export async function readUpload(req) {
     req.on('close', resolve);
     req.on('error', reject);
   });
-  if (total > limit) throw new ImageError('The image is larger than 2 MB.', 413);
+  if (total > limit) throw tooLarge(maxBytes);
   let form;
   try {
     form = await new Response(Buffer.concat(chunks), { headers: { 'content-type': type } }).formData();
@@ -251,6 +277,11 @@ export async function readUpload(req) {
   if (!file || typeof file === 'string' || typeof file.arrayBuffer !== 'function') {
     throw new ImageError('Choose an image to upload.');
   }
-  if (file.size > MAX_UPLOAD_BYTES) throw new ImageError('The image is larger than 2 MB.', 413);
-  return Buffer.from(await file.arrayBuffer());
+  if (file.size > maxBytes) throw tooLarge(maxBytes);
+  const fields = {};
+  for (const [name, value] of form.entries()) {
+    if (typeof value !== 'string' || Object.keys(fields).length >= MAX_FORM_FIELDS) continue;
+    if (name !== '__proto__' && !Object.hasOwn(fields, name)) fields[name] = value;
+  }
+  return { buf: Buffer.from(await file.arrayBuffer()), fields };
 }

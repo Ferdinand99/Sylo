@@ -22,10 +22,11 @@ import { moduleGrantSites } from '../web/middleware/roleGrants.js';
 
 /**
  * Modules whose settings are never copied: the ones that hold the operator's own keys (ownerOnly), and the bridge,
- * which has link state of its own. Every other module of the registry is copied; a test fails when a new module
- * is neither, so each new module is decided on purpose.
+ * which has link state of its own, and the live role, which Fluxer cannot run (no presence) and whose role is one
+ * Sylo created on Discord. Every other module of the registry is copied; a test fails when a new module is neither,
+ * so each new module is decided on purpose.
  */
-export const NOT_COPIED_MODULES = Object.freeze(['apple-connect', 'bridge']);
+export const NOT_COPIED_MODULES = Object.freeze(['apple-connect', 'bridge', 'live-role']);
 
 /**
  * The settings of one module as they go to Fluxer, with the same checks the dashboard makes when someone saves them:
@@ -58,7 +59,23 @@ export function buildModuleSpec(mod, sets, source) {
       message: `${mod.name}: the role ${role.name} gives powerful permissions, so the copied settings do not hand it out. Set it up on the Fluxer server yourself if you want it.`,
     });
   }
-  const out = placeholderConfig(mod.config ?? {}, {
+  // The web ticket settings are not copied: they hold the panels (messages Sylo posted on Discord) and the switch that
+  // needs this instance's Fluxer sign-in. The Fluxer server sets them up itself. (A copy plans only modules the Fluxer
+  // server has not set up yet, so a later copy never overwrites what it has.)
+  let sourceConfig = mod.config ?? {};
+  if (mod.id === 'tickets' && 'web' in sourceConfig) {
+    const { web, ...rest } = sourceConfig;
+    sourceConfig = rest;
+    if (web?.enabled) {
+      notes.push({
+        code: 'module-web-tickets',
+        scope: 'module',
+        ref,
+        message: `${mod.name}: web tickets are not copied. Set them up on the Fluxer server (panels link to its own page).`,
+      });
+    }
+  }
+  const out = placeholderConfig(sourceConfig, {
     channels: sets.copiedChannels,
     roles: new Set([...sets.copiedRoles].filter((id) => !elevated.has(id))),
     skippedChannels: sets.skippedChannels,

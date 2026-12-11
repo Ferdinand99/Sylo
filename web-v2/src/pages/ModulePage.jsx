@@ -37,8 +37,9 @@ function ModuleStatusBar({ card, onToggle }) {
           <strong>{blocked ? 'Blocked' : card.enabled ? 'On' : 'Off'}</strong>
           <span className="v2-module-status-name">{card.name}</span>
         </span>
+        {/* A blocked module cannot run, so its switch shows off whatever is stored. */}
         <Switch
-          checked={card.enabled}
+          checked={card.enabled && !blocked}
           onChange={(on) => onToggle(card.id, on)}
           label={card.name}
           disabled={blocked}

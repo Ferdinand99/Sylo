@@ -52,6 +52,7 @@ import '../src/db/modules.js';
 import '../src/db/commandOverrides.js';
 import '../src/db/modCases.js';
 import '../src/db/tickets.js';
+import '../src/db/ticketWeb.js';
 import '../src/db/composedMessages.js';
 import '../src/db/counting.js';
 import '../src/db/countingPenalties.js';
@@ -76,6 +77,7 @@ import '../src/db/economy.js';
 import '../src/db/economyShop.js';
 import '../src/db/collectibleImages.js';
 import '../src/db/welcomeSent.js';
+import '../src/db/liveRole.js';
 import '../src/db/pushEvents.js';
 import '../src/db/leaderboardVanity.js';
 import '../src/db/tempBans.js';
@@ -124,7 +126,9 @@ function listSqliteTables() {
 function tableShape(table) {
   const cols = db.prepare(`PRAGMA table_info(${table})`).all();
   const pk = cols.filter((c) => c.pk > 0);
-  const hasSerialId = pk.length === 1 && pk[0].name === 'id';
+  // Only an INTEGER id is a SERIAL on the Postgres side. A TEXT id (accounts, sessions, ticket_files...) has no
+  // sequence, and the reset below would fail on it ("COALESCE types text and integer cannot be matched").
+  const hasSerialId = pk.length === 1 && pk[0].name === 'id' && /^INT/i.test(pk[0].type);
   return { columns: cols.map((c) => c.name), hasSerialId };
 }
 
