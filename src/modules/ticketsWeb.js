@@ -119,6 +119,10 @@ const lengthOf = (s) => [...s].length;
 const memberTag = (member) =>
   member?.user?.tag ?? member?.user?.username ?? member?.displayName ?? String(member?.id ?? '');
 
+/** The name staff see everywhere in the inbox: the server nickname, else the name, else the tag (never "Name#1234" when there is a name). */
+const memberLabel = (member) =>
+  member?.displayName ?? member?.user?.globalName ?? member?.user?.username ?? memberTag(member);
+
 /** A staff member's own name and avatar: for the member's "joined" and "is typing" lines, when names are on. */
 async function profileOf(guild, id) {
   const cached = guild?.members?.cache?.get?.(id);
@@ -494,7 +498,7 @@ export async function memberTyping({ ticket, member }) {
   if (!own) return refuse('gone');
   if (own.status !== 'open' || !(await webSettings(key)).on) return { ok: true, sent: false };
   if (!mayTypeNow(`m:${key}:${own.id}:${member.id}`)) return { ok: true, sent: false };
-  publishStaff(key, 'typing', { ticketId: own.id, side: 'member', name: memberTag(member) });
+  publishStaff(key, 'typing', { ticketId: own.id, side: 'member', name: memberLabel(member) });
   return { ok: true, sent: true };
 }
 

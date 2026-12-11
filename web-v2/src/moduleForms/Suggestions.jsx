@@ -23,6 +23,7 @@ import OverflowMenu from '../components/OverflowMenu.jsx';
 import TabRow from '../components/TabRow.jsx';
 import PickerHealth from '../components/PickerHealth.jsx';
 import { AccessLock, useAccess } from '../access.jsx';
+import { useOverview } from '../OverviewContext.jsx';
 
 // The pill shows a coloured dot and the word; an emoji on top would say it a third time.
 const STATUS_LABEL = {
@@ -364,6 +365,7 @@ export default function Suggestions() {
   const [filter, setFilter] = useState('all');
   const [sort, setSort] = useState('new');
   const [busy, setBusy] = useState(false);
+  const overview = useOverview();
   const handledSave = useRef(0);
   // The filter the list on screen was fetched with; the config answer comes with the default one.
   const shown = useRef('all/new');
@@ -405,6 +407,7 @@ export default function Suggestions() {
     try {
       await decideSuggestion(guildId, item.number, action, reason);
       await refetch();
+      overview?.reload?.(); // the count beside Suggestions in the sidebar
       return true;
     } catch (err) {
       notify(err.message);

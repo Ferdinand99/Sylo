@@ -602,6 +602,23 @@ test('only staff can remove the applicant and add them again; each change is not
   assert.doesNotMatch(postText(sub), /Discussion thread/);
 });
 
+test('an applicant who is staff cannot remove or add themself, as they cannot decide on their own application', async () => {
+  const formId = await chatForm();
+  const done = await submit(formId);
+  const thread = lastThread();
+  for (const action of ['chatout', 'chatin']) {
+    const press = pressAs(env, `apps:${action}:${done.id}`, applicant, { permissions: manageServer });
+    await routeComponent(press.interaction);
+    assert.match(press.log.replies.at(-1).content, /can't change the thread of your own application/);
+  }
+  assert.ok(thread.members.ids.has(U), 'still in the thread');
+  assert.equal(
+    thread.sent.filter((m) => /removed the applicant|added the applicant/.test(m.content)).length,
+    0
+  );
+  assert.ok(!(await getSubmission(GID, done.id)).history.some((h) => /^chat_/.test(h.action)));
+});
+
 test('a staff member with only a role that may decide (no Manage Server) can use the buttons', async () => {
   const formId = await chatForm();
   const done = await submit(formId);

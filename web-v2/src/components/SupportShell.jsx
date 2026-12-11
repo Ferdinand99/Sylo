@@ -27,8 +27,24 @@ const SupportContext = createContext(null);
 /** What the pages inside the shell get: { token, data, refresh, live, onLive }. */
 export const useSupport = () => useContext(SupportContext);
 
-/** The one answer for every refusal: nothing here, and a way back to sign in again (the server says nothing more). */
-export function Nothing({ token }) {
+/**
+ * The one answer for every refusal: nothing here, and a way back to sign in again (the server says nothing more).
+ * `wasOpen`: this page had loaded fine a moment ago and the link stopped working under it. The server still says
+ * nothing more, but the page knows what that means: staff made a new link (the old one is replaced) or the person was
+ * signed out. Signing in again would only meet the same refusal, so it points to the new link instead.
+ */
+export function Nothing({ token, wasOpen = false }) {
+  if (wasOpen) {
+    return (
+      <div className="sup-nothing" role="status">
+        <p className="sup-nothing-title">This link has been replaced</p>
+        <p className="sup-muted">
+          The staff made a newer link, so this one no longer works. Open the ticket panel in the server again,
+          or ask the staff for the new link.
+        </p>
+      </div>
+    );
+  }
   return (
     <div className="sup-nothing" role="status">
       <p className="sup-nothing-title">Nothing here</p>
@@ -74,6 +90,8 @@ export default function SupportShell() {
   const [live, setLive] = useState('connecting');
   const listeners = useRef(new Set());
   const refreshTimer = useRef(null);
+  // Whether this address has answered before: a refusal after that means the link was replaced under the open page.
+  const wasOpen = useRef(false);
 
   // The dark panel is the same in both dashboard themes: the page is dark while it is open.
   useEffect(() => {
@@ -88,9 +106,20 @@ export default function SupportShell() {
 
   useServerLook(state.data?.look);
 
+  // The tab says what the page is, not "Sylo — Dashboard" (the title of the dashboard's HTML shell).
+  const guildName = state.data?.guild?.name;
+  useEffect(() => {
+    const before = document.title;
+    document.title = guildName ? `Contact the staff — ${guildName}` : 'Contact the staff';
+    return () => {
+      document.title = before;
+    };
+  }, [guildName]);
+
   const load = useCallback(async () => {
     try {
       const data = await getSupport(token);
+      wasOpen.current = true;
       setState({ data, error: null });
     } catch (error) {
       if (error instanceof ApiError) setState((s) => ({ data: error.status === 404 ? null : s.data, error }));
@@ -151,7 +180,7 @@ export default function SupportShell() {
     <div className="sup-page">
       <main className="sup-panel" aria-label="Contact the staff">
         {error?.status === 404 ? (
-          <Nothing token={token} />
+          <Nothing token={token} wasOpen={wasOpen.current} />
         ) : !data ? (
           <p className="sup-muted sup-loading" role="status">
             Loading…

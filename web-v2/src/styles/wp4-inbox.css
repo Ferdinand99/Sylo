@@ -685,6 +685,8 @@
   }
   .inb-back {
     display: inline-flex;
+    /* A flex container drops the space between the arrow and the word, so it is a gap. */
+    gap: 0.35em;
   }
   .inb-side {
     width: 100%;

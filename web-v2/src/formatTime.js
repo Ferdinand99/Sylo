@@ -1,6 +1,15 @@
-// One way to write a date and time on every dashboard page: "Sat 7 Nov, 23:05" (the viewer's locale,
-// no seconds, the month spelled out so day and month are never mixed up) and, where a page shows a
-// relative time, "in 2 days" / "3m ago". Each form carries the other in a tooltip.
+// One way to write a date and time on every dashboard page: "Sat 7 Nov, 23:05" (English, British
+// order and 24-hour clock, no seconds, the month spelled out so day and month are never mixed up) and,
+// where a page shows a relative time, "in 2 days" / "3m ago". Each form carries the other in a tooltip.
+// Every date on a page goes through this file: the browser's own language is never used (see UI_LOCALE).
+
+/**
+ * The locale of every date on the dashboard. The words of the dashboard are English, so its dates are too
+ * ("Sat 7 Nov"), not what the browser's language makes of them (a Norwegian browser gave "fre. 11. des." in
+ * an English page). British English: a 24-hour clock and the day before the month. A caller may still pass
+ * another `locale`.
+ */
+export const UI_LOCALE = 'en-GB';
 
 const toDate = (value) => {
   if (value === null || value === undefined || value === '') return null;
@@ -36,7 +45,7 @@ const sameYear = (d, now, locale, timeZone) =>
  * Takes a timestamp in ms, an ISO string or a Date; '' when there is no valid date.
  * `timeZone` shows the time in that zone instead of the viewer's.
  */
-export function formatDateTime(value, { locale, timeZone, now = Date.now() } = {}) {
+export function formatDateTime(value, { locale = UI_LOCALE, timeZone, now = Date.now() } = {}) {
   const d = toDate(value);
   if (!d) return '';
   return formatter(locale, {
@@ -53,7 +62,7 @@ export function formatDateTime(value, { locale, timeZone, now = Date.now() } = {
 }
 
 /** "7 Nov" ("7 Nov 2027" in another year) for a value that is a day, not a moment. */
-export function formatDay(value, { locale, timeZone, now = Date.now() } = {}) {
+export function formatDay(value, { locale = UI_LOCALE, timeZone, now = Date.now() } = {}) {
   const d = toDate(value);
   if (!d) return '';
   return formatter(locale, {
@@ -72,7 +81,7 @@ const DAY = 24 * HOUR;
  * "in 2 days", "3m ago", "in 5h", "just now". Past and future alike; from about two months out it
  * is the plain date instead, since "in 74 days" says less than "Mon 18 Jan".
  */
-export function formatRelative(value, { now = Date.now(), locale } = {}) {
+export function formatRelative(value, { now = Date.now(), locale = UI_LOCALE } = {}) {
   const d = toDate(value);
   if (!d) return '';
   const diff = d.getTime() - now;
@@ -96,7 +105,10 @@ export function formatRelative(value, { now = Date.now(), locale } = {}) {
  * the default shows the exact moment and keeps the relative form in the tooltip.
  * @returns {{ text: string, title: string }}
  */
-export function describeTime(value, { relative = false, now = Date.now(), locale, timeZone } = {}) {
+export function describeTime(
+  value,
+  { relative = false, now = Date.now(), locale = UI_LOCALE, timeZone } = {}
+) {
   const exact = formatDateTime(value, { locale, timeZone, now });
   if (!exact) return { text: '', title: '' };
   const rel = formatRelative(value, { now, locale });

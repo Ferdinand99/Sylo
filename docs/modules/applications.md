@@ -61,7 +61,8 @@ cannot be opened before it has a question and a channel for new applications.
 
 What happens next depends on the fill mode. In DM: **Check your DMs** (private on Discord, a short notice
 that Sylo deletes on Fluxer) and the questions in DM. On the web: a link. On both: two choices, **Answer in
-DMs** and **Open on the web** (on Fluxer, two reactions).
+DMs** and **Open on the web** (on Fluxer, two reactions). On Fluxer the question "How do you want to apply?" turns into
+the "Check your DMs" notice when you choose DMs, and Sylo deletes it after a short while, as for `!apply start`.
 
 ### Panels
 
@@ -71,7 +72,8 @@ open form (also forms made later), or only the forms you choose. That lets you s
 example staff jobs in one channel and event sign-ups in another. Each panel is **published, republished,
 emptied** (its message removed, the panel kept) and **deleted** on its own; publishing again sends a new
 message and deletes the old one by its id, also when the panel moved to another channel. A panel whose
-chosen forms are all closed is not published. If someone deletes a panel message by hand, the panel shows
+chosen forms are all closed is not published, and no panel is published while the Applications module is off
+(turn it on first: with it off the buttons would do nothing). If someone deletes a panel message by hand, the panel shows
 as not published. A panel is deleted only once its message is gone, so a message is never left behind
 without Sylo knowing it. Each panel says which channel its message is in; when you change the channel without
 publishing again, it says the message is still in the old one until you republish.
@@ -150,7 +152,8 @@ nothing an applicant wrote can ping anyone.
   If the old post cannot be deleted, nothing moves: the new post is taken back, the application stays on the old
   post (which shows the decision) and the dashboard says so, so a post with answers is never left behind without
   anything that points to it.
-- **Staff thread.** Optionally a thread on each post (Discord only; Fluxer has no threads yet). It stays staff only:
+- **Staff thread.** Optionally a thread on each post (Discord only; Fluxer has no threads yet, so the dashboard
+  turns the setting off there). It stays staff only:
   it is in the staff channel, which the applicant cannot see.
 - **Discussion thread with the applicant.** Optionally a private thread for each application where staff and the
   applicant talk (Discord only; see [below](#discussion-thread-with-the-applicant)).
@@ -183,8 +186,9 @@ thread with the applicant** (next to the staff thread setting, Discord only):
 - If Sylo restarts while it is setting up a thread, it does not try again (a half-made thread could be doubled):
   the application gets a note on its post and in its history, so staff know to reach the applicant another way.
 - The first message has **Remove applicant** and **Add applicant** buttons. Only staff (Manage Server or a role that
-  may decide) can use them; staff can take the applicant out and keep talking among themselves, and bring them
-  back. Each change is noted in the thread and in the application's history.
+  may decide) can use them, and not on their own application (an applicant who is staff cannot take themself out of the
+  thread, as they cannot decide on it either); staff can take the applicant out and keep talking among themselves, and
+  bring them back. Each change is noted in the thread and in the application's history.
 - **Accepted, denied or withdrawn:** Sylo writes the result in the thread, then **locks and archives** it. It stays
   readable for everyone in it; nobody writes in it any more and nobody is added. Staff can still remove the
   applicant.

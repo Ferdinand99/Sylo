@@ -251,6 +251,17 @@ describe('TicketsInbox', () => {
     expect(dm.getAttribute('href')).toBe(`/guilds/${GUILD}/tickets/40`);
   });
 
+  it('counts what the list holds (a solved ticket included), when the server says so', async () => {
+    api.getTickets.mockResolvedValue({
+      ...list(),
+      counts: { mine: 0, unassigned: 0, all: 0 },
+      listCounts: { mine: 0, unassigned: 1, all: 1 },
+    });
+    renderInbox();
+    expect(await screen.findByRole('button', { name: 'All · 1' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Unassigned · 1' })).toBeTruthy();
+  });
+
   it('has Mine, Unassigned and All with their numbers, and asks the server for the one chosen', async () => {
     renderInbox();
     expect(await screen.findByRole('button', { name: 'Mine · 3' })).toBeTruthy();
@@ -452,6 +463,26 @@ describe('TicketConversation', () => {
     );
     fireEvent.click(screen.getAllByRole('button', { name: 'Delete saved reply: Screenshot' })[0]);
     await waitFor(() => expect(api.deleteSavedReply).toHaveBeenCalledWith(GUILD, 2));
+  });
+
+  it('shows a new saved reply in the side panel at once, without a page reload', async () => {
+    api.getSavedReplies.mockResolvedValue({ replies: [], max: 50 });
+    api.createSavedReply.mockResolvedValue({ ok: true });
+    open();
+    expect(await screen.findByText('No saved replies yet.')).toBeTruthy();
+    fireEvent.click(await screen.findByRole('tab', { name: 'Saved replies' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'New saved reply' }));
+    api.getSavedReplies.mockResolvedValue({
+      replies: [{ id: 9, title: 'Handled', body: 'This has been handled' }],
+      max: 50,
+    });
+    fireEvent.change(screen.getByLabelText('Title'), { target: { value: 'Handled' } });
+    fireEvent.change(screen.getByLabelText('Text'), { target: { value: 'This has been handled' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save reply' }));
+    await waitFor(() =>
+      expect(screen.getAllByRole('button', { name: 'Insert saved reply: Handled' })).toHaveLength(2)
+    );
+    expect(screen.queryByText('No saved replies yet.')).toBeNull();
   });
 
   it('keeps the typed text and offers Send anyway when somebody else answered first', async () => {

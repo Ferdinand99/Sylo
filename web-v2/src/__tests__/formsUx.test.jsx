@@ -99,4 +99,21 @@ describe('SectionIndex', () => {
     expect(Element.prototype.scrollIntoView).toHaveBeenCalledTimes(1);
     expect(document.activeElement).toBe(document.getElementById('b'));
   });
+
+  it('gives each pill its full name as a tooltip, and marks a row that runs past the edge', () => {
+    const width = (name, value) =>
+      Object.defineProperty(HTMLElement.prototype, name, { configurable: true, get: () => value });
+    width('scrollWidth', 600);
+    width('clientWidth', 300);
+    try {
+      render(<SectionIndex sections={[['a', 'Prompt message']]} />);
+      expect(screen.getByRole('button', { name: 'Prompt message' }).getAttribute('title')).toBe(
+        'Prompt message'
+      );
+      expect(screen.getByRole('navigation', { name: 'On this page' }).className).toContain('has-more');
+    } finally {
+      delete HTMLElement.prototype.scrollWidth;
+      delete HTMLElement.prototype.clientWidth;
+    }
+  });
 });

@@ -10,7 +10,7 @@ import { RoleGrantError } from './middleware/roleGrants.js';
 import { config } from '../config.js';
 import { log } from '../lib/log.js';
 import { mountAuth, requireAuth } from './middleware/auth.js';
-import { rateLimit } from './middleware/rateLimit.js';
+import { assetLimit, isBuiltAsset, rateLimit } from './middleware/rateLimit.js';
 import { csrf } from './middleware/csrf.js';
 import { classicRedirect } from './middleware/classicRedirect.js';
 import { ownerOnlyModules } from './middleware/ownerOnlyModules.js';
@@ -240,7 +240,8 @@ export function createApp() {
   // limiter behind them would never count it. Generous for normal clicking, but stops a stuck
   // script, a flood of junk requests or a compromised session from hammering config saves,
   // backups or "send as bot". Unauthenticated traffic is capped too, not just signed-in sessions.
-  app.use(rateLimit({ windowMs: 60_000, max: 300 }));
+  app.use(assetLimit);
+  app.use(rateLimit({ windowMs: 60_000, max: 300, skip: isBuiltAsset }));
   app.use(express.urlencoded({ extended: false, limit: '256kb' }));
   app.use(express.json({ limit: '256kb' }));
   // Express 5 leaves req.body undefined for a request without a body; handlers read fields.

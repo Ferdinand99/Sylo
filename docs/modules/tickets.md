@@ -36,7 +36,9 @@ reply to a web ticket appears on the member's page.
 A member's DM to the bot opens (or appends to) their one open ticket for that
 server. Staff reply as **Staff** from the ticket page; the member sees Sylo's DM.
 **Close ticket** sends a final reply (or the default closing notice if the box is
-empty) and closes it. The member can open a new one by DMing again.
+empty) and closes it. The member can open a new one by DMing again. The DM comes with a transcript of the conversation as a
+text file; when the file cannot be sent, the DM is sent without it and does not say that a transcript is attached (Sylo logs
+why the file failed).
 
 To find the servers a member shares with the bot, Sylo first looks at the servers where the member
 has an open ticket (from its own database, so this survives a restart): a follow-up message always
@@ -77,7 +79,8 @@ replies. DM tickets work as before and can be switched off per server.
 - **Open tickets per member** — 1 to 10 (3 by default).
 - **The link** — `<dashboard address>/support/<code>`, with a random 128-bit code per server (it
   does not reveal the server). All panels use it. **New link** makes a new code: the old link
-  stops working at once, members who have the page open are sent away, and every panel is edited
+  stops working at once, members who have the page open are told that the link was replaced and to open the
+  ticket panel again (or ask the staff for the new link), and every panel is edited
   to carry the new link (a panel that cannot be edited is reported on the page).
 - **Panels** — up to 5, each in a channel with a text (2000 characters) and a button text (40).
   **Publish** posts it; **Update** edits the message in place (a new channel posts there and
