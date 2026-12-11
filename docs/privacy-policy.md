@@ -29,8 +29,11 @@ function:
 - **Starboard** — copies a highly-reacted message into a highlights channel.
 - **Server logging** — mirrors message edits/deletions to a log channel.
 - **Leveling** — counts that a message was sent (not its text) to award XP.
+- **Bridge (beta)** — in a channel that a server linked to a channel on the other
+  platform (Discord or Fluxer), copies each new and edited message to the linked
+  channel (see section 2, "Fluxer bridge and server mirror").
 
-Sylo does **not** keep a copy of message content, **with one exception:**
+Sylo does **not** keep a copy of message content (the Bridge keeps a few short pieces of text for 30 days, see section 2), **with one exception:**
 **modmail ticket transcripts**. When the Tickets module is enabled, the full
 text and attachment links of the conversation between a member and staff are
 stored so staff can read the thread from the Dashboard (see section 2).
@@ -61,8 +64,13 @@ there again. `/live optin` removes the opt-out, and so does `/forget`.
 
 ## 2. Data the Bot stores
 
-Everything is kept in a single local SQLite database. What exists depends on
-which modules a server enables.
+Everything is kept in one SQL database, in one of two forms: a local **SQLite**
+file (the default, and what most self-hosted instances use) or a **PostgreSQL**
+database (an option that the operator of an instance switches on; the hosted
+Sylo runs on PostgreSQL). Both hold the same tables and the same data, so
+everything in this policy, including deletion, retention and backups
+(section 7), applies to both. What exists depends on which modules a server
+enables.
 
 ### Server configuration *(no personal data)*
 
@@ -123,6 +131,76 @@ the public-leaderboard vanity slug.
 
 - **Modmail ticket transcripts** — the text and attachment URLs of ticket
   messages, from both the member and staff (see section 1).
+
+### Fluxer bridge and server mirror
+
+Sylo can run on Discord and on Fluxer. Two beta features join the two platforms.
+Both are off until the **owner** of a server sets them up, and a link or a mirror
+needs the owner of **both** servers to agree.
+
+**Bridge.** A bridge links one Discord channel to one Fluxer channel so that
+members on both sides can talk to each other. Sylo makes a webhook in each
+channel and relays messages through it. For each link Sylo stores:
+
+- the server and channel IDs on both sides, whether the link is active, paused or
+  stopped (and the reason), and the options each server chose (bot messages,
+  join notices, whether files are uploaded or sent as links);
+- the display name of the person who asked for the link and of the person who
+  accepted it (for a link made by the server mirror, the names of the two owners
+  who agreed to the mirror), and the user ID of each server's owner when the link
+  was made, so that the link pauses if a server changes owner;
+- the ID of the webhook Sylo made in each channel and its token, stored sealed
+  (encrypted) and never shown in the Dashboard;
+- while a link is being made, the **link code**, only as a hash, with the server
+  and channel it belongs to. It works once and for 15 minutes, and a daily clean-up
+  deletes it after that.
+
+To edit or delete a copy when the original changes, Sylo keeps a **message map**
+for 30 days. For each relayed message it holds the ID of the original and of the
+copy, the ID of the webhook that posted it, a hash of the text (not the text) and
+a few short pieces of text that the copy starts and ends with: for a reply, the
+display name of the member who was answered and up to 100 characters of that
+message, and, at the end, the names and links of stickers and of files that were
+sent as links and the question and answers of a poll (each of these two parts at
+most 900 characters). A daily clean-up deletes rows older than 30 days, and an
+edit or delete of an older message is not followed.
+
+What a message carries to the other platform is **not stored** by Sylo, apart from
+the map above: the text of the message with mentions made harmless, the sender's
+display name and avatar, rich embeds, stickers, polls (as text) and files. Sylo
+downloads each file itself (up to 8 MB), holds it in memory only until the copy is
+sent, and uploads it to the other channel; a larger file crosses as a link. When a
+server turns join notices on, a line with the name of a member who joined is posted
+on the other side. Bot messages cross only if the server chose that, and webhook
+messages and system messages (joins, pins, boosts) never do. The copy is an
+ordinary message in the linked channel, visible to everyone who can read it there,
+and the other platform keeps it under its own rules (section 6). Deleting a copy
+does not delete the original; deleting an original deletes its copy, as long as the
+message is still in the map.
+
+**Server mirror.** A mirror copies the structure of a Discord server to a Fluxer
+server that its owner made, and keeps the copy in step with later changes on
+Discord (one way, from Discord to Fluxer). It also links the copied text channels
+through the bridge. Sylo sends this to Fluxer: the server's name, icon and banner;
+roles (name, colour, order and permissions); categories and channels (name, topic,
+order, slowmode, age restriction and the permission overwrites for roles); and
+custom emoji and stickers (the images, which Sylo downloads from Discord and
+uploads). It does **not** copy members, the roles members hold, messages or message
+history, or permission overwrites that name one member. Sylo's own module settings
+are copied into the Fluxer server's settings in Sylo's database, not sent to
+Fluxer; they can hold text that the server's staff wrote (for example a welcome
+message), and the IDs of people in them are cleared. For each mirror Sylo stores:
+
+- a pair record with the IDs of the Discord server and the Fluxer server, its
+  state, the copy options, the last error, the display name of the person who
+  asked for the mirror and of the person who agreed on each side, the user ID of
+  each owner who agreed, and the one-time code that asks the other server, only
+  as a hash (it works once, for 15 minutes);
+- an ID map from each copied channel, role, emoji and sticker to its copy on
+  Fluxer, with the item's name;
+- the queue of work (what is copied or changed next, with the item's name and the
+  result). Finished jobs for later changes are deleted after 7 days; the results
+  of the latest copy stay until the mirror is removed.
 
 ### Web tickets
 
@@ -312,6 +390,7 @@ for modmail transcripts (section 1).
 | Running the modules a server enables (leveling, AFK, birthdays, counting, invite tracking, temporary voice channels, giveaways, polls, starboard, server statistics/insights) | Operating the features a server's administrators have turned on and its members choose to use |
 | Moderation & safety records (infractions/case log, ban appeals, auto-moderation, config audit log) | The interest of the server and its members in keeping the community safe and keeping an auditable record of moderation decisions |
 | Modmail ticket transcripts | Handling, and being able to review, the contact/support requests a member starts |
+| Fluxer bridge and server mirror (links, message map, ID map and queue) | Doing what the owners of both servers asked for: relaying messages between two linked channels, editing or deleting a copy when its original changes, and keeping a mirrored server in step |
 | Dashboard login (Discord or Fluxer OAuth2 identity, the servers you administer, session records) | Authenticating server administrators, and members who open the page of an event in a private channel; taken only when you choose "Log in with Discord" or "Log in with Fluxer" |
 | Sylo app sign-in (device name, sign-in times, hashed token) | Keeping you signed in on a device you chose to sign in on, and letting you see and revoke those devices |
 | Sylo app notifications (push token, relay token or Pigeon handle, muted servers, notification text) | Telling staff about new ticket messages, which they turned on in the app |
@@ -348,6 +427,12 @@ instances send none of this unless their operator sets it up.
 
 - **Discord** — the Bot and Dashboard operate on Discord's platform; your use is
   also governed by [Discord's Privacy Policy](https://discord.com/privacy).
+- **Fluxer** — Sylo also operates on Fluxer's platform (Dashboard login and
+  servers), and your use there is governed by Fluxer's own terms and privacy
+  policy. With the Bridge and the server mirror, what is described in section 2
+  (messages with the sender's display name and avatar, files, join notices; server
+  structure, names, images) is sent to Fluxer when it is the other end, and to
+  Discord when Discord is.
 - **Game-stats providers** — when you request player statistics, the player name
   and platform you supply are sent to the relevant public API
   (`api.gametools.network` for Battlefield, Jagex Hiscores for RuneScape) to
@@ -410,6 +495,16 @@ No other third parties receive your data.
   what was removed.
 - **Removing the Bot from a server** immediately stops processing and
   **automatically deletes every stored row for that server** (all of section 2).
+  For the bridge and the server mirror this includes every link and every mirror
+  the server is part of, on either side, with their message maps, ID maps and
+  queues; the server at the other end is told. Copies already posted on the other
+  platform stay there.
+- **Bridge and server mirror** records are not tied to a member, so `/mydata` and
+  `/forget` do not list or remove them. The message map holds no member ID, and
+  its rows are deleted after 30 days. The display names of the people who made a
+  link or a mirror stay until the link is unlinked or the mirror is removed (an
+  owner can do either on the Dashboard), or until the Bot is removed; you can
+  ask the Operator to remove yours (section 9).
 - **Game-stat cache** entries expire automatically and hold only public game
   data.
 - **Ephemeral rows** — ended polls and emptied temporary-voice-channel records —
@@ -464,6 +559,10 @@ For any request the above does not cover, contact the Operator (section 9).
 | Poll creator record | Until the poll ends | Poll ends (row deleted automatically) |
 | Temporary voice channel owner + ban list | Until the channel empties | Channel empties (row deleted automatically); Bot removed |
 | Modmail ticket transcripts | Until erased, or the server's "delete closed tickets after N days" limit (off by default) | `/forget`; admin-assisted erasure; Bot removed; a closed ticket ageing past the server's limit |
+| Bridge links (IDs, options, names of the people who made the link, owner IDs, sealed webhook tokens) | As long as the link exists | An owner unlinks it; the Bot is removed from either server |
+| Bridge link code (hash) | 15 minutes | Used, cancelled, or expired and deleted by the daily clean-up |
+| Bridge message map (message IDs, hash, short reply quote and file, sticker and poll text) | 30 days | Daily clean-up; the link is unlinked; Bot removed from either server |
+| Server mirror pair, ID map and queue | Until the mirror is removed (finished jobs for later changes, 7 days) | An owner removes the mirror; Bot removed from either server |
 | Web tickets (messages, internal staff notes, picture records and the picture files) | Until erased, or the server's "delete closed tickets after N days" limit (off by default) | `/forget` (the member's tickets with everything in them; for staff, their ID is removed from notes, assignments, saved replies and pictures, and the text stays); admin-assisted erasure; Bot removed (the rows and the server's picture folder); a closed ticket ageing past the server's limit (its notes, picture records and files go with it); picture files that no record knows about, after an hour. The files are not in database snapshots |
 | The secret code in the address of a server's ticket page | Until an admin replaces it, or the Bot is removed | "New link" in the Tickets settings (the old address stops working at once); Bot removed |
 | Notifier bookkeeping *(no personal data)* | Rolling | Automatic pruning; Bot removed |
@@ -478,8 +577,9 @@ For any request the above does not cover, contact the Operator (section 9).
 | Dashboard and bot error reports | 30 days; a grouped error's summary until 90 days after it last happened | Deleted automatically |
 | Operational logs | As long as operationally useful | Rotated or discarded by the Operator |
 
-**Backups.** The database is snapshotted automatically for recovery; the newest
-few snapshots are kept (7 by default) and older ones are overwritten. If the
+**Backups.** The database is snapshotted automatically for recovery (a copy of
+the SQLite file, or a dump of the PostgreSQL database); the newest few snapshots
+are kept (7 by default) and older ones are overwritten. If the
 Operator has enabled off-site backup, a copy of each snapshot is also sent to a
 WebDAV server and/or a Discord webhook the Operator controls. A snapshot taken
 before an erasure still contains the removed rows until it rotates out.
@@ -487,7 +587,8 @@ before an erasure still contains the removed rows until it rotates out.
 ## 8. Security
 
 Data is stored on the Operator's self-hosted infrastructure. The database file is
-not publicly exposed, and automatic snapshots are kept for recovery. The
+not publicly exposed (neither the SQLite file nor the PostgreSQL server), and
+automatic snapshots are kept for recovery. The
 Dashboard is run behind authentication or on a trusted network. No method of
 storage or transmission is completely secure, and the Operator cannot guarantee
 absolute security.
@@ -515,6 +616,11 @@ Consider your own legal obligations for the data your instance stores.
 This policy may be updated; the "Last updated" date will change and the revised
 version will be published at the same URL.
 
+- **3 December 2026** — corrected the description of storage: Sylo uses a local
+  SQLite file or, as the hosted Sylo does, a PostgreSQL database (sections 2, 7
+  and 8). Added the Fluxer bridge and the server mirror: what they store, what they
+  send to the other platform, Fluxer as a recipient (sections 1, 2, 4 and 6), and
+  when it is deleted (section 7).
 - **29 November 2026** — added presence (section 1a): the Live role module and the
   "Online members" server statistic use the Discord Presence intent; presence is
   processed in real time and never stored, and the only data kept is the list of
