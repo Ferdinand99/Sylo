@@ -75,7 +75,7 @@ stopped itself (see below) can be resumed by either server once the cause is fix
 | Stickers | As a picture link. |
 | Embeds | Rich embeds (from bots) with their text made harmless. A link preview is left out: the other platform makes its own. |
 | Polls | As text: the question and the answers. Fluxer has no polls and a vote cannot count on both sides, so the vote stays where the poll is. |
-| Edits and deletes | Mirrored through a message map that keeps a message for **30 days** (the daily retention job removes older rows). An edit or delete of an older message is not followed. Deleting a copy does not delete the original. |
+| Edits and deletes | Mirrored through a message map that keeps a message for **30 days** (the daily retention job removes older rows). The map holds the two message ids, a hash of the text and the short pieces the copy starts and ends with (a reply quote of up to 100 characters, sticker, file-link and poll text), not the message text itself; see the [privacy policy](../privacy-policy.md). An edit or delete of an older message is not followed. Deleting a copy does not delete the original. |
 | Joins | Optional, per server: a line "👋 Zed joined Discord Home" on the other side. Needs the Server Members intent on Discord. |
 
 ## Safety rules
