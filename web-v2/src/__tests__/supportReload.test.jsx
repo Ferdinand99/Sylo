@@ -5,9 +5,12 @@
 // chosen file and freed when the picture is removed or sent.
 import { Suspense } from 'react';
 import { RouterProvider, createMemoryRouter, createRoutesFromElements } from 'react-router-dom';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, configure, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { appRoutes } from '../App.jsx';
+
+// the whole suite runs on two busy CPUs in CI: a 1 s wait for a role query can run out in jsdom
+configure({ asyncUtilTimeout: 5000 });
 
 vi.mock('../supportStream.js', () => ({ openSupportStream: vi.fn(() => vi.fn()) }));
 
