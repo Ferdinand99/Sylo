@@ -368,6 +368,10 @@ const USER_ID_COLUMNS = {
   'tickets.user_id': 'handled',
   'tickets.closed_by': 'handled',
   'ticket_messages.author_id': 'handled',
+  'tickets.assignee_id': 'handled',
+  'ticket_notes.author_id': 'handled',
+  'ticket_files.uploader_id': 'handled',
+  'ticket_saved_replies.created_by': 'handled',
   'counting.last_user_id': 'handled',
   'leveling.user_id': 'handled',
   'leveling_periods.user_id': 'handled',
@@ -435,7 +439,7 @@ test('every column that holds a user id is handled by forgetUser, kept on purpos
   for (const t of tables) {
     for (const c of db.prepare(`PRAGMA table_info(${t})`).all()) {
       if (
-        /(user|author|host|owner|saved|decided|closed|moderator|added|inviter|counterparty|actor)_(id|by)$|^created_by$|^actor$/.test(
+        /(user|author|host|owner|saved|decided|closed|moderator|added|inviter|counterparty|actor|assignee|uploader)_(id|by)$|^created_by$|^actor$/.test(
           c.name
         )
       ) {

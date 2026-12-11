@@ -391,6 +391,10 @@ describe('Applications form', () => {
     await screen.findByTestId('application-form-editor');
     expect(screen.getByLabelText('Discussion thread with the applicant (Discord only)').disabled).toBe(true);
     expect(screen.getByText(/Fluxer has no private threads yet/)).toBeTruthy();
+    expect(screen.getByLabelText('Open a staff thread on each application (Discord only)').disabled).toBe(
+      true
+    );
+    expect(screen.getByText(/cannot have staff threads/)).toBeTruthy();
   });
 
   it('the submissions tab lists applications with filters and offers the export of one form', async () => {

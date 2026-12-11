@@ -795,3 +795,33 @@ test('a second copy after changes sends only what changed', async () => {
   );
   assert.equal(s.fluxer.ops('createChannel').length, 0);
 });
+
+test('web tickets are not copied to Fluxer: no settings, no panel of the Discord server, and a note says so', async () => {
+  const s = await scenario({ withExpressions: false });
+  const FK = `fluxer:${s.k.dst}`;
+  const sourcePanel = {
+    id: '1700000000001',
+    channelId: s.k.chat,
+    messageId: '999999999999999001',
+    text: 'Discord panel',
+    buttonLabel: 'Go',
+  };
+  await setGuildModule(s.k.src, 'tickets', {
+    enabled: true,
+    config: {
+      greeting: 'one',
+      web: { enabled: true, categories: [{ id: '1', name: 'Help' }], panels: [sourcePanel] },
+    },
+  });
+  const preview = await s.engine.previewPair(s.pair);
+  assert.ok(
+    preview.notes.some((n) => n.code === 'module-web-tickets'),
+    'the preview says that web tickets are left out'
+  );
+  await s.engine.startCopy(s.pair.id);
+  await drain(s);
+  const there = await getGuildModule(FK, 'tickets');
+  assert.equal(there.config.greeting, 'one', 'the rest of the settings are copied');
+  assert.equal(there.config.web, undefined, 'no web ticket settings and no panel of the Discord server');
+  assert.ok(!JSON.stringify(there.config).includes(sourcePanel.messageId));
+});

@@ -1872,6 +1872,88 @@ export const MIGRATIONS = [
       .some((c) => c.name === 'chat_thread_id');
     if (!has) database.exec('ALTER TABLE applications_submissions ADD COLUMN chat_thread_id TEXT;');
   },
+
+  // 89: web tickets. A ticket is now a DM ticket or a web ticket (`source`), with the category it was opened in, who
+  // has taken it, who the next move is up to, and when staff last wrote and the member last looked. Existing rows are
+  // DM tickets waiting on staff, which is what the defaults say. The "one open ticket per member" index becomes a DM
+  // index: a member may have an open DM ticket and any number of open web tickets. Postgres: the bootstrap in
+  // db/tickets.js (and registerPostgresMigration(89) there for the dropped index).
+  // It looks before it adds, so it can run twice.
+  (database) => {
+    const have = new Set(
+      database
+        .prepare('PRAGMA table_info(tickets)')
+        .all()
+        .map((c) => c.name)
+    );
+    for (const [name, ddl] of [
+      ['source', "TEXT NOT NULL DEFAULT 'dm'"],
+      ['category_id', "TEXT NOT NULL DEFAULT ''"],
+      ['category_label', "TEXT NOT NULL DEFAULT ''"],
+      ['assignee_id', 'TEXT'],
+      ['waiting_on', "TEXT NOT NULL DEFAULT 'staff'"],
+      ['last_staff_at', 'INTEGER NOT NULL DEFAULT 0'],
+      ['member_seen_at', 'INTEGER NOT NULL DEFAULT 0'],
+    ]) {
+      if (!have.has(name)) database.exec(`ALTER TABLE tickets ADD COLUMN ${name} ${ddl};`);
+    }
+    database.exec(`
+      DROP INDEX IF EXISTS idx_tickets_open_user;
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_tickets_open_dm_user ON tickets (guild_id, user_id) WHERE status = 'open' AND source = 'dm';
+      CREATE INDEX IF NOT EXISTS idx_tickets_member ON tickets (guild_id, user_id, source, last_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_tickets_assignee ON tickets (guild_id, assignee_id, status);
+    `);
+  },
+
+  // 90: what belongs to web tickets besides the ticket and its messages: the internal staff notes (a table of their own,
+  // so they cannot leak into the member's view), the metadata of the images (the bytes are files on disk), a server's
+  // saved replies, and the token in the member page link. Postgres: the bootstrap in db/ticketWeb.js.
+  (database) => {
+    database.exec(`
+      CREATE TABLE IF NOT EXISTS ticket_notes (
+        id         INTEGER PRIMARY KEY AUTOINCREMENT,
+        ticket_id  INTEGER NOT NULL,
+        guild_id   TEXT NOT NULL,
+        author_id  TEXT NOT NULL,
+        content    TEXT NOT NULL,
+        created_at INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_ticket_notes_ticket ON ticket_notes (ticket_id, id);
+
+      CREATE TABLE IF NOT EXISTS ticket_files (
+        id            TEXT PRIMARY KEY,
+        ticket_id     INTEGER NOT NULL,
+        message_id    INTEGER NOT NULL DEFAULT 0,
+        guild_id      TEXT NOT NULL,
+        uploader_id   TEXT NOT NULL DEFAULT '',
+        uploader_kind TEXT NOT NULL,
+        mime          TEXT NOT NULL,
+        bytes         INTEGER NOT NULL,
+        width         INTEGER NOT NULL,
+        height        INTEGER NOT NULL,
+        created_at    INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_ticket_files_ticket ON ticket_files (ticket_id);
+      CREATE INDEX IF NOT EXISTS idx_ticket_files_guild ON ticket_files (guild_id);
+
+      CREATE TABLE IF NOT EXISTS ticket_saved_replies (
+        id         INTEGER PRIMARY KEY AUTOINCREMENT,
+        guild_id   TEXT NOT NULL,
+        title      TEXT NOT NULL,
+        body       TEXT NOT NULL,
+        created_by TEXT NOT NULL DEFAULT '',
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_ticket_saved_replies_guild ON ticket_saved_replies (guild_id, id);
+
+      CREATE TABLE IF NOT EXISTS ticket_web_tokens (
+        guild_id   TEXT PRIMARY KEY,
+        token      TEXT NOT NULL UNIQUE,
+        created_at INTEGER NOT NULL
+      );
+    `);
+  },
 ];
 
 /** Highest schema version this build knows how to run. */

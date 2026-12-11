@@ -144,7 +144,8 @@ To require a login on Fluxer:
    `/health`.
 
 You can enable Discord login, Fluxer login or both. With both configured, the
-login page offers a choice.
+login page offers a choice. [Web tickets](modules/tickets.md#web-tickets) on a Fluxer server need the Fluxer login:
+the member signs in with Fluxer on the ticket page.
 
 **Who can manage a server.** On both platforms it is people who own the server or
 have Administrator or Manage Server there, plus anyone with a "bot-master" role set
@@ -198,7 +199,9 @@ Arguments are read from the command's own definition, so each command takes what
 its `/` version takes.
 
 - **By position, in order:** `!timeout @user 10m being rude`
-- **By name, in any order:** `!ban @user duration:7d reason:"repeat offender"`
+- **By name, in any order:** `!ban @user duration:7d reason:"repeat offender"`. A text
+  value written by name without quotes also takes the words after it, up to the next
+  `name:value`, when no other option is left to take them by position.
 - **Spaces need quotes:** `!poll "What should we play?" Chess|Go|Poker`
 - **Free text.** The **last** text option takes the rest of the line, so a multi-word
   reason needs no quotes. An earlier text option takes one word. That is why
@@ -239,6 +242,7 @@ does not register anything with Fluxer for these.
 | `/apply start` and the **Applications** panel | **Applications** uses `!apply start <form>` (and `!apply withdraw`), then asks the questions in DM, as on Discord. Choice and role questions are numbered options (at most 10), answered with the numbers. The panel message, the choice between DM and web, **Submit** and **Start over** under the preview, and **Accept** and **Deny** on each application are shown as reactions. Staff give a reason with `!application accept <id> <reason>` or `!application deny <id> <reason>`. A staff thread and a discussion thread with the applicant are not opened (Fluxer has no threads); a panel button's icon must be a standard emoji, and "no icon" shows 📋. |
 | `/balance`, `/daily`, `/pay` and the other **Economy** commands | **Economy** uses chat commands with the same names (`!balance`, `!daily`, `!pay @member 100`, `!eco add @member 500 reason:"Prize"`). The leaderboard is `!economy-leaderboard`; its pages turn with the ⬅️ and ➡️ reactions. The shop is `!shop` (a numbered list that pages the same way), `!buy <name or number>`, `!inventory` and `!collection` (collectibles, with their pictures as embeds; the pages turn with the same reactions; with collections private it is a private reply, so it comes to your DMs); a giveaway entry fee works with the Enter reaction. A robbery result is posted in the channel as on Discord, and the victim gets the same DM. |
 | A Discord channel's conversation in a Fluxer channel | The **Bridge** module shares one channel with a Discord channel through webhooks, with a one-time code both servers agree on. It is set up in the dashboard; no chat command is needed. A Discord poll shows on Fluxer as text. See [Bridge](modules/bridge.md). |
+| The **Contact staff** button on a web ticket panel | A link under the panel's text (a link button is shown as a markdown link, not a reaction). The member opens it, signs in **with Fluxer** and chats on the same page as on Discord; Sylo needs the instance's Fluxer sign-in (`FLUXER_CLIENT_SECRET`) and a `DASHBOARD_URL`, and the Tickets settings page says when either is missing. The DM that tells a member about a reply is sent the same way as on Discord. DM tickets (reactions on the menus in their messages) work as before. See [Tickets](modules/tickets.md#web-tickets). |
 | Message menu **Save quote**         | Not available. The **Quote board** module saves a quote with `!quote save <message link>`, or `!quote save` as a reply to the message. |
 | Presence (who is online or streaming) | Not sent to bots. The **Live role** module is not offered on Fluxer servers, and **Server statistics** has no **Online members** counter there. |
 | Threads and auto-threads            | Not available yet. The **Auto threads** module does nothing on Fluxer. Lock and lockdown skip the thread permissions.                                                                                                                                                                            |

@@ -27,6 +27,7 @@ import './styles/moderator-view.css';
 import './styles/p2.css';
 import './styles/p3-look.css';
 import './styles/bridge.css';
+import './styles/support.css';
 
 createRoot(document.getElementById('root')).render(
   <StrictMode>

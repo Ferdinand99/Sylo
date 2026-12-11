@@ -20,7 +20,7 @@ const FLUXER_NOTES = {
   events: ({ prefix }) =>
     `Fluxer has no buttons yet: members sign up by reacting to the event post (✅ Join, ❔ Maybe, ❌ Leave). Staff run the commands from chat, for example ${prefix}event create title:"Game night" start:"2026-11-05 19:00". The post also spells out the start time in the creator's time zone. The dashboard works as on Discord.`,
   suggestions: ({ prefix }) =>
-    `Fluxer has no buttons or threads yet: members vote by reacting to the suggestion (👍 or 👎; reacting again takes the vote back) and no discussion thread is opened. Members and staff use chat commands, for example ${prefix}suggest text:"Add a movie night" and ${prefix}suggestion approve id:12 reason:"Starting next week". The dashboard works as on Discord.`,
+    `Fluxer has no buttons or threads yet: members vote by reacting to the suggestion (👍 or 👎; reacting again takes the vote back) and no discussion thread is opened. Members and staff use chat commands, for example ${prefix}suggest Add a movie night (the text comes first and may be several words; add title:Movies at the end for a title) and ${prefix}suggestion approve id:12 reason:"Starting next week". The dashboard works as on Discord.`,
   'live-role': () =>
     'Fluxer does not tell bots who is streaming (it sends no presence), so the live role only works on Discord servers. The server mirror does not copy it.',
   'temp-roles': ({ prefix }) =>
@@ -42,7 +42,7 @@ const FLUXER_NOTES = {
   roles: () =>
     'Role menus show their buttons and dropdown options as reactions, with a short legend in the message. Members react to get or drop a role.',
   tickets: () =>
-    'DM tickets work as on Discord. Any button or dropdown in a ticket message is shown as reactions on Fluxer.',
+    'DM tickets work as on Discord. Any button or dropdown in a ticket message is shown as reactions on Fluxer. Web tickets work the same way too: members sign in with Fluxer (this Sylo needs its Fluxer sign-in, and a public dashboard address), and the panel has a link under its text instead of a button, because Fluxer has no buttons yet.',
   'custom-commands': ({ prefix }) =>
     `Fluxer has no slash commands, so a custom command runs from chat as ${prefix}name (extra text fills {args}). The prefix is set per server in Settings. Nothing is registered with Fluxer.`,
 };
