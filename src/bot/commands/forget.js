@@ -44,6 +44,9 @@ export async function execute(interaction) {
     });
   }
 
+  // What follows deletes messages and threads on the platform (and may wait for a discussion thread that is
+  // being set up), which can take longer than the platform waits for a first answer.
+  await interaction.deferReply({ flags: MessageFlags.Ephemeral });
   // The card message first: it is found through the member's stored row, which forgetUser deletes.
   const card = await forgetIntroductionCard(interaction.guild, interaction.user.id);
   // Roles the shop gave them come off before the records that explain them are deleted.
@@ -62,7 +65,11 @@ export async function execute(interaction) {
     .setDescription(`Removed in **${interaction.guild.name}**:`)
     .addFields(
       { name: 'Leveling records', value: String(r.leveling), inline: true },
-      { name: 'Tickets', value: `${r.tickets} (${r.ticketMessages} msgs)`, inline: true },
+      {
+        name: 'Tickets',
+        value: `${r.tickets} (${r.ticketMessages} msgs, ${r.ticketFiles} images, ${r.ticketNotes} notes)`,
+        inline: true,
+      },
       { name: 'Ban appeals', value: String(r.appeals), inline: true },
       { name: 'Invite records', value: String(r.invites), inline: true },
       { name: 'AFK status', value: String(r.afk), inline: true },
@@ -114,5 +121,5 @@ export async function execute(interaction) {
       value: `${r.keptCases} moderation case${r.keptCases === 1 ? '' : 's'}: safety records stay with the server.`,
     });
   }
-  return interaction.reply({ embeds: [embed], flags: MessageFlags.Ephemeral });
+  return interaction.editReply({ embeds: [embed] });
 }

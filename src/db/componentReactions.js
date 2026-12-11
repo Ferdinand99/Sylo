@@ -29,6 +29,7 @@ const s = {
     VALUES (?, ?, ?, ?, ?, ?, ?, ?)
   `),
   get: prepare('SELECT * FROM component_reactions WHERE message_id = ? AND emoji = ?'),
+  emojis: prepare('SELECT emoji FROM component_reactions WHERE message_id = ?'),
   delMessage: prepare('DELETE FROM component_reactions WHERE message_id = ?'),
   delExpired: prepare('DELETE FROM component_reactions WHERE expires_at IS NOT NULL AND expires_at <= ?'),
 };
@@ -69,6 +70,11 @@ export async function saveComponentActions({ guildId, channelId, messageId, acti
 export async function getComponentAction(messageId, emoji) {
   const row = await s.get.get(messageId, emoji);
   return row ? fromRow(row) : null;
+}
+
+/** The emojis a message carries as reactions for its buttons and menus (the bot put them there). */
+export async function listComponentEmojis(messageId) {
+  return (await s.emojis.all(messageId)).map((r) => r.emoji);
 }
 
 export const deleteComponentActions = async (messageId) => s.delMessage.run(messageId);

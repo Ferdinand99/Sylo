@@ -5,7 +5,16 @@
 import { guildKey, guildByKey, platformOfClient, platformOfGuild } from '../../platform/platformOf.js';
 import { config } from '../../config.js';
 import { Events, StringSelectMenuBuilder, ActionRowBuilder } from 'discord.js';
-import { lookupTicketGuilds, canOpenTicketIn, forgetNotMember, ingestUserDM } from '../../modules/tickets.js';
+import {
+  lookupTicketGuilds,
+  canOpenTicketIn,
+  forgetNotMember,
+  ingestUserDM,
+  ticketIntake,
+} from '../../modules/tickets.js';
+import { getOpenTicket } from '../../db/tickets.js';
+import { supportLink } from '../../modules/ticketsWeb.js';
+import { escapeMarkdown } from 'discord.js';
 import { registerComponent } from '../lib/components.js';
 import { handleQuestionnaireMessage, looksLikeQuestionnairePrompt } from '../lib/dmQuestionnaire.js';
 import { lateAnswerWindowMs } from '../../modules/applications.js';
@@ -61,6 +70,30 @@ async function lateQuestionnaireAnswer(message) {
   return true;
 }
 
+/**
+ * A DM for servers that have switched DM tickets off and web tickets on: nothing is opened, and the member is told
+ * where to write instead (the link of each server, at most five).
+ * @returns {Promise<boolean>} whether a reply went out
+ */
+async function replyWithWebLinks(message, guilds) {
+  const lines = [];
+  for (const guild of guilds.slice(0, 5)) {
+    const link = await supportLink(guildKey(guild)).catch(() => null);
+    if (link) lines.push(`**${escapeMarkdown(guild.name)}**: ${link}`);
+  }
+  if (!lines.length) return false;
+  await message
+    .reply({
+      content: [
+        `${lines.length === 1 ? 'That server takes' : 'Those servers take'} support requests on a web page, not by DM. Write to the staff here:`,
+        ...lines,
+      ].join('\n'),
+      allowedMentions: { parse: [] },
+    })
+    .catch(() => {});
+  return true;
+}
+
 async function handleDM(message) {
   const payload = {
     content: message.content ?? '',
@@ -69,8 +102,11 @@ async function handleDM(message) {
   if (!payload.content && payload.attachments.length === 0) return;
 
   // Only the servers on the platform this DM arrived on: a user id means nothing on the other one.
-  const { guilds, openGuilds, openComplete, openRemembered, rememberedGuilds, incomplete } =
-    await lookupTicketGuilds(message.author, message.client);
+  const found = await lookupTicketGuilds(message.author, message.client);
+  const { guilds, openGuilds, openComplete, openRemembered, rememberedGuilds, incomplete } = found;
+  // A server that takes web tickets and no DM tickets can only be pointed to with its link, and the link needs
+  // DASHBOARD_URL: without one such a server does not count (it would only be a picker entry that leads nowhere).
+  const webGuilds = config.dashboardUrl ? found.webGuilds : [];
 
   // The open tickets come from the database, so they are certain. A follow-up goes to the one
   // server where the member has an open ticket, however much of the rest could be checked.
@@ -89,14 +125,18 @@ async function handleDM(message) {
     return;
   }
   if (guilds.length === 0) {
+    // DM tickets are off in the servers this member shares with Sylo, but web tickets are on in some.
+    if (webGuilds.length && (await replyWithWebLinks(message, webGuilds))) return;
     await message
       .reply("I'm not set up to take messages for any server you're in right now.")
       .catch(() => {});
     return;
   }
   // Not when an open ticket server was skipped from memory ("left"): the member may have come back
-  // to it, and a new ticket in the one other server could be the wrong one. They pick instead.
-  if (openGuilds.length === 0 && guilds.length === 1 && !openRemembered) {
+  // to it, and a new ticket in the one other server could be the wrong one. They pick instead. The same when another
+  // server of theirs takes web tickets and no DM tickets: the message may be meant for it, so they pick, and picking
+  // that server gives them its link.
+  if (openGuilds.length === 0 && guilds.length === 1 && !openRemembered && webGuilds.length === 0) {
     await ingestUserDM(guilds[0], message.author, payload);
     await message.react('✅').catch(() => {});
     return;
@@ -109,9 +149,22 @@ async function handleDM(message) {
     .setPlaceholder('Which server is this about?')
     .addOptions(
       // A server skipped from memory ("left") is offered too: the member may have come back to it.
-      [...new Set([...(openGuilds.length ? openGuilds : guilds), ...rememberedGuilds])]
+      // A server that takes only web tickets is offered too (unless the member has an open DM ticket, which goes on).
+      [
+        ...new Set([
+          ...(openGuilds.length ? openGuilds : guilds),
+          ...rememberedGuilds,
+          ...(openGuilds.length ? [] : webGuilds),
+        ]),
+      ]
         .slice(0, 25)
-        .map((g) => ({ label: g.name.slice(0, 100), value: guildKey(g) }))
+        .map((g) => ({
+          label: (webGuilds.includes(g) && !guilds.includes(g)
+            ? `${g.name.slice(0, 85)} (web page)`
+            : g.name
+          ).slice(0, 100),
+          value: guildKey(g),
+        }))
     );
   await message
     .reply({
@@ -135,6 +188,30 @@ async function handleSelect(interaction) {
   // only offers those, so this guards against a value that was not from it). Then still one the member may
   // open a ticket in (a member there, tickets on): the menu could be old.
   const samePlatform = picked && platformOfGuild(picked) === platformOfClient(interaction.client);
+  // A server that takes web tickets and no DM tickets: nothing is opened, the member gets its link.
+  if (samePlatform) {
+    const key = guildKey(picked);
+    const intake = await ticketIntake(key);
+    if (
+      intake.on &&
+      !intake.dm &&
+      intake.web &&
+      !(await getOpenTicket(key, interaction.user.id)) &&
+      (await canOpenTicketIn(interaction.user, picked, { forWeb: true }))
+    ) {
+      const link = await supportLink(key).catch(() => null);
+      if (link) {
+        takeStash(interaction.user.id);
+        await interaction
+          .update({
+            content: `**${escapeMarkdown(picked.name)}** takes support requests on a web page, not by DM. Write to the staff here: ${link}`,
+            components: [],
+          })
+          .catch(() => {});
+        return;
+      }
+    }
+  }
   const guild = samePlatform && (await canOpenTicketIn(interaction.user, picked)) ? picked : null;
   if (!guild) {
     // The message stays stashed and the menu stays up, so the member can pick again.

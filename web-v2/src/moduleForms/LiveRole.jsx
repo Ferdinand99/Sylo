@@ -7,7 +7,6 @@ import SaveBar from '../components/SaveBar.jsx';
 import { useModuleForm } from '../components/useModuleForm.js';
 import { createLiveRole } from '../api.js';
 import { notify } from '../notify.js';
-import { intentList } from '../components/BlockedNote.jsx';
 const UNSAFE = {
   permissions:
     'the live role has a powerful permission (such as Administrator, Manage Roles, Ban Members or Mention Everyone)',
@@ -55,7 +54,6 @@ export default function LiveRole() {
   const roles = data.roles ?? [];
   const channels = data.channels ?? [];
   const role = data.role;
-  const missing = data.missingIntents ?? [];
 
   async function create() {
     if (creating) return;
@@ -81,12 +79,7 @@ export default function LiveRole() {
         out. Members opt out with <code>{cmd('/live optout')}</code> and back in with{' '}
         <code>{cmd('/live optin')}</code>.
       </p>
-      {missing.length ? (
-        <p className="v2-note v2-row-warn">
-          Needs the {intentList(missing)}. Until {missing.length > 1 ? 'they are' : 'it is'} switched on for
-          the bot, Sylo does not touch the role.
-        </p>
-      ) : null}
+      {/* A missing intent is explained once, by the module page above this form (BlockedNote). */}
       {form.paused === 'mass-removal' ? (
         <p className="v2-note v2-row-warn">
           Paused: one check would have taken the live role from {form.pausedCount} members at once, so Sylo

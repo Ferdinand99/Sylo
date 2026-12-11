@@ -54,3 +54,12 @@ test('platformInfo: the platform, what it supports and the note per module', () 
     runtime.clients.fluxer = null;
   }
 });
+
+test('the Fluxer note of Tickets says that web tickets work there, with Fluxer sign-in and a link instead of a button', () => {
+  const note = modulePlatformNote('fluxer', 'tickets');
+  assert.match(note, /DM tickets work as on Discord/);
+  assert.match(note, /Web tickets work the same way/);
+  assert.match(note, /sign in with Fluxer/);
+  assert.match(note, /link under its text instead of a button/);
+  assert.equal(modulePlatformNote('discord', 'tickets'), null);
+});

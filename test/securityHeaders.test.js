@@ -13,7 +13,8 @@ process.env.TURNSTILE_SECRET_KEY = 'secret-key';
 process.env.DASHBOARD_ERROR_DSN = 'https://f04dcbeafd74f7a73da598f91d152c1f@kestrel.example.com/2';
 process.env.DASHBOARD_VISIT_STATS = '1';
 
-const { buildCsp, securityHeaders, TURNSTILE_SOURCES } = await import('../src/web/lib/securityHeaders.js');
+const { buildCsp, securityHeaders, BLOB_IMAGE_SOURCES, TURNSTILE_SOURCES } =
+  await import('../src/web/lib/securityHeaders.js');
 const { startWebApp } = await import('./helpers/webApp.js');
 const { signVerifyToken } = await import('../src/modules/verification.js');
 const { setGuildModule } = await import('../src/db/modules.js');
@@ -89,6 +90,16 @@ test('buildCsp merges extra sources into a directive and can add a new one', () 
   assert.deepEqual(policy['connect-src'], ["'self'", CLOUDFLARE]);
   assert.deepEqual(policy['frame-src'], ["'self'", CLOUDFLARE]);
   assert.deepEqual(policy['frame-ancestors'], ["'none'"]);
+});
+
+test('the picture preview source is blob: for images only and touches no other directive', () => {
+  const policy = parse(buildCsp({ extra: BLOB_IMAGE_SOURCES }));
+  assert.deepEqual(policy['img-src'], ["'self'", 'data:', 'https:', 'blob:']);
+  const plain = parse(buildCsp());
+  for (const name of Object.keys(plain)) {
+    if (name !== 'img-src') assert.deepEqual(policy[name], plain[name], name);
+  }
+  assert.ok(!plain['img-src'].includes('blob:'));
 });
 
 test('without a usable DSN nothing is added', async () => {
@@ -170,7 +181,6 @@ test('every public page and the dashboard shell carry the policy', async () => {
     '/telemetry.js',
     '/v2/roadmap',
     '/v2/commands',
-    '/v2/',
   ];
   for (const path of paths) {
     const res = await fetch(base + path, { redirect: 'manual' });
@@ -178,6 +188,16 @@ test('every public page and the dashboard shell carry the policy', async () => {
     assert.equal(res.headers.get('x-frame-options'), 'DENY', path);
     await res.arrayBuffer();
   }
+});
+
+test('the signed-in dashboard shell may also show blob: images (the ticket chats preview a chosen picture), nothing else more', async () => {
+  const res = await fetch(`${base}/v2/`, { redirect: 'manual' });
+  assert.equal(
+    res.headers.get('content-security-policy'),
+    buildCsp({ dsnOrigin: KESTREL, kestrelOrigin: KESTREL, extra: BLOB_IMAGE_SOURCES })
+  );
+  assert.equal(res.headers.get('x-frame-options'), 'DENY');
+  await res.arrayBuffer();
 });
 
 test('the verify page, and only it, may load Turnstile', async () => {

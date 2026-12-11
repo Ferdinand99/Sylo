@@ -51,7 +51,7 @@ export function guardedListener(eventName, execute) {
  * exports { name, execute[, once] } for a single listener, or a
  * register(client) function that attaches its own listeners.
  */
-async function loadEvents(client) {
+export async function loadEvents(client) {
   const files = readdirSync(eventsDir).filter((f) => f.endsWith('.js') && !f.startsWith('_'));
   for (const file of files) {
     const mod = await import(pathToFileURL(join(eventsDir, file)).href);

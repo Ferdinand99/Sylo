@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { clientKey, rateLimit } from '../src/web/middleware/rateLimit.js';
+import { assetLimit, clientKey, isBuiltAsset, rateLimit } from '../src/web/middleware/rateLimit.js';
 
 function fakeRes() {
   return {
@@ -96,4 +96,52 @@ test('clientKey groups IPv6 by /64 and keeps IPv4 as is', () => {
   assert.equal(clientKey({ ip: '1.2.3.4' }), '1.2.3.4');
   assert.equal(clientKey({ ip: '::ffff:1.2.3.4' }), '1.2.3.4');
   assert.equal(clientKey({ ip: '2001:db8::1' }), '2001:db8:0:0::/64');
+});
+
+test('built dashboard files are not counted by the ordinary limiters', () => {
+  const mw = rateLimit({ windowMs: 60_000, max: 2, skip: isBuiltAsset });
+  const asset = {
+    method: 'GET',
+    originalUrl: '/v2/assets/Suggestions-abc123.js',
+    baseUrl: '',
+    ip: '9.9.9.1',
+  };
+  for (let i = 0; i < 10; i += 1) {
+    const res = fakeRes();
+    let passed = false;
+    mw(asset, res, () => {
+      passed = true;
+    });
+    assert.equal(passed, true);
+    assert.equal(res.statusCode, 200);
+  }
+  // The same client still has its full allowance for everything else.
+  const page = { method: 'GET', originalUrl: '/v2/guilds', baseUrl: '', ip: '9.9.9.1' };
+  let ok = 0;
+  for (let i = 0; i < 2; i += 1) mw(page, fakeRes(), () => (ok += 1));
+  assert.equal(ok, 2);
+  const blocked = fakeRes();
+  mw(page, blocked, () => assert.fail('third page request should be limited'));
+  assert.equal(blocked.statusCode, 429);
+});
+
+test('isBuiltAsset only matches reads below /v2/assets/', () => {
+  assert.equal(isBuiltAsset({ method: 'GET', originalUrl: '/v2/assets/a-1.css' }), true);
+  assert.equal(isBuiltAsset({ method: 'HEAD', originalUrl: '/v2/assets/a-1.css?x=1' }), true);
+  assert.equal(isBuiltAsset({ method: 'POST', originalUrl: '/v2/assets/a-1.css' }), false);
+  assert.equal(isBuiltAsset({ method: 'GET', originalUrl: '/v2/assetsx/a.js' }), false);
+  assert.equal(isBuiltAsset({ method: 'GET', originalUrl: '/api/v2/assets/a.js' }), false);
+});
+
+test('assetLimit has its own ceiling, far above the page limit, and ignores other requests', () => {
+  const other = { method: 'GET', originalUrl: '/v2/guilds', baseUrl: '', ip: '9.9.9.2' };
+  for (let i = 0; i < 2000; i += 1) {
+    let passed = false;
+    assetLimit(other, fakeRes(), () => (passed = true));
+    assert.equal(passed, true);
+  }
+  const asset = { method: 'GET', originalUrl: '/v2/assets/x-1.js', baseUrl: '', ip: '9.9.9.2' };
+  let passed = 0;
+  for (let i = 0; i < 400; i += 1) assetLimit(asset, fakeRes(), () => (passed += 1));
+  assert.equal(passed, 400);
 });

@@ -59,6 +59,13 @@ export function buildCsp({ dsnOrigin, kestrelOrigin, extra = {} } = {}) {
     .join('; ');
 }
 
+/**
+ * The extra source the signed-in dashboard pages need to preview a picture before it is sent (the ticket chats show
+ * the chosen file through an object URL). Only the dashboard's own `blob:` URLs, only for images; the public pages
+ * (/v2/commands, /v2/roadmap) and the sign-in pages do not get it.
+ */
+export const BLOB_IMAGE_SOURCES = { 'img-src': ['blob:'] };
+
 /** The extra sources the verify page's Turnstile widget needs. */
 export const TURNSTILE_SOURCES = {
   'script-src': [TURNSTILE_ORIGIN],

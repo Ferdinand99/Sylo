@@ -91,13 +91,35 @@ export async function dispatchToCollectors(messageId, interaction) {
 
 // --- reactions ---------------------------------------------------------------
 
-/** Remove every reaction: Fluxer's SDK has message.removeAllReactions(), discord.js message.reactions.removeAll(). */
-async function clearReactions(message) {
+/**
+ * Remove every reaction: Fluxer's SDK has message.removeAllReactions(), discord.js message.reactions.removeAll().
+ * Where that is not allowed (a DM: nobody may remove other people's reactions there) the bot takes back its own,
+ * the ones it put there for the buttons (`ownEmojis`), so a choice that was made does not stay as clickable-looking
+ * reactions under the message.
+ */
+async function clearReactions(message, ownEmojis = []) {
   try {
     if (typeof message.removeAllReactions === 'function') await message.removeAllReactions();
     else await message.reactions?.removeAll?.();
+    return;
   } catch (err) {
-    log.warn('components', 'could not clear reactions:', err.message);
+    if (!ownEmojis.length) {
+      log.warn('components', 'could not clear reactions:', err.message);
+      return;
+    }
+  }
+  const me = message.client?.user?.id;
+  if (!me) return;
+  for (const emoji of ownEmojis) {
+    try {
+      if (typeof message.removeReaction === 'function') await message.removeReaction(emoji, me);
+      else
+        await (
+          message.reactions?.cache?.get?.(emoji) ?? message.reactions?.resolve?.(emoji)
+        )?.users?.remove?.(me);
+    } catch (err) {
+      log.warn('components', `could not take back ${emoji}:`, err.message);
+    }
   }
 }
 
@@ -114,9 +136,10 @@ export async function attachActions(message, out, { guildId, ttlMs = null, edit 
   if (!out.touchesComponents) return;
   if (!out.actions.length && !edit) return;
 
-  const { saveComponentActions, deleteComponentActions } = await import('../db/componentReactions.js');
+  const { saveComponentActions, deleteComponentActions, listComponentEmojis } =
+    await import('../db/componentReactions.js');
   if (edit) {
-    await clearReactions(message);
+    await clearReactions(message, await listComponentEmojis(message.id).catch(() => []));
     await deleteComponentActions(message.id);
   }
   if (!out.actions.length) return;

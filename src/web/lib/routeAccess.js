@@ -10,7 +10,7 @@
 // Not tied to one server (the route keeps the guard it already has):
 //   self      any signed-in person: their account, the server list, the release notes, the roadmap
 //   operator  Sylo's operators (OWNER_IDS / FLUXER_OWNER_IDS): the route must carry requireOwner
-//   member    a server's members (the web shop and the web application form), with their own check
+//   member    a server's members (the web shop, the web application form and web tickets), with their own check
 //   public    no sign-in (/api/v2/public)
 //
 // A route that is not listed here needs edit, and test/v2.accessLevels.test.js fails until it is
@@ -193,6 +193,11 @@ export const ROUTE_ACCESS = Object.freeze({
   'POST /guilds/:guildId/applications/forms/:id/delete': 'edit',
   'POST /guilds/:guildId/applications/panel/publish': 'edit',
   'POST /guilds/:guildId/applications/panel/unpublish': 'edit',
+  'POST /guilds/:guildId/applications/panels': 'edit',
+  'POST /guilds/:guildId/applications/panels/:id': 'edit',
+  'POST /guilds/:guildId/applications/panels/:id/publish': 'edit',
+  'POST /guilds/:guildId/applications/panels/:id/unpublish': 'edit',
+  'POST /guilds/:guildId/applications/panels/:id/delete': 'edit',
   'GET /guilds/:guildId/applications/submissions': 'view',
   'GET /guilds/:guildId/applications/submissions/:id': 'inbox',
   'POST /guilds/:guildId/applications/submissions/:id/decide': 'inbox',
@@ -266,6 +271,17 @@ export const ROUTE_ACCESS = Object.freeze({
   'GET /guilds/:guildId/modules/quote-board/list': 'view',
   'POST /guilds/:guildId/modules/quote-board/:number/delete': 'edit',
 
+  // v2Support.js: the member side of web tickets. Mounted ahead of the sign-in wall (server.js) with its own checks:
+  // every visitor who may not use it gets the same 404.
+  'GET /support/:token': 'member',
+  'POST /support/:token/tickets': 'member',
+  'GET /support/:token/tickets/:id': 'member',
+  'GET /support/:token/tickets/:id/messages': 'member',
+  'POST /support/:token/tickets/:id/messages': 'member',
+  'POST /support/:token/tickets/:id/typing': 'member',
+  'GET /support/:token/tickets/:id/files/:fileId': 'member',
+  'GET /support/:token/stream': 'member',
+
   // v2Shop.js
   'GET /guilds/:guildId/modules/economy/shop/items': 'view',
   'POST /guilds/:guildId/modules/economy/shop/items': 'edit',
@@ -294,11 +310,28 @@ export const ROUTE_ACCESS = Object.freeze({
 
   // v2Staff.js
   'GET /guilds/:guildId/tickets': 'view',
+  // The live stream of the inbox is View too: what it sends is "something changed" (and, from Inbox up, notes and
+  // typing), never text; the page then reads the content through the routes below, which check the level.
+  'GET /guilds/:guildId/tickets/stream': 'view',
+  'GET /guilds/:guildId/tickets/saved-replies': 'inbox',
+  'POST /guilds/:guildId/tickets/saved-replies': 'inbox',
+  'POST /guilds/:guildId/tickets/saved-replies/:id': 'inbox',
+  'POST /guilds/:guildId/tickets/saved-replies/:id/delete': 'inbox',
   'GET /guilds/:guildId/tickets/:ticketId': 'inbox',
   'GET /guilds/:guildId/tickets/:ticketId/messages': 'inbox',
   'GET /guilds/:guildId/tickets/:ticketId/transcript': 'inbox',
+  'GET /guilds/:guildId/tickets/:ticketId/files/:fileId': 'inbox',
   'POST /guilds/:guildId/tickets/:ticketId/reply': 'inbox',
+  'POST /guilds/:guildId/tickets/:ticketId/notes': 'inbox',
+  'POST /guilds/:guildId/tickets/:ticketId/assign': 'inbox',
+  'POST /guilds/:guildId/tickets/:ticketId/status': 'inbox',
+  'POST /guilds/:guildId/tickets/:ticketId/category': 'inbox',
+  'POST /guilds/:guildId/tickets/:ticketId/typing': 'inbox',
   'POST /guilds/:guildId/tickets/:ticketId/close': 'inbox',
+  // Web tickets: the panels in the channels and the link (the settings form is the tickets module's own config route).
+  'POST /guilds/:guildId/tickets-web/panels/publish': 'edit',
+  'POST /guilds/:guildId/tickets-web/panels/:panelId/unpublish': 'edit',
+  'POST /guilds/:guildId/tickets-web/link/rotate': 'edit',
   'GET /guilds/:guildId/appeals': 'view',
   'POST /guilds/:guildId/appeals/:id/decide': 'inbox',
   'GET /guilds/:guildId/commands': 'view',

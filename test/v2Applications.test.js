@@ -10,9 +10,11 @@ import assert from 'node:assert/strict';
 import { getGuildModule, setGuildModule } from '../src/db/modules.js';
 import {
   claimDecision,
+  deletePanel,
   getSubmission,
   insertSubmission,
   listForms,
+  listPanels,
   setSubmissionPost,
 } from '../src/db/applications.js';
 import { normaliseQuestions } from '../src/modules/lib/applicationsForm.js';
@@ -138,6 +140,75 @@ test('editing a form keeps the question ids, moves the version, and a new fill m
   assert.equal((await api.post('/applications/forms/99999', FORM)).status, 404);
 });
 
+test('a form’s panel button icon is checked: a server emoji must exist, anything else must be one emoji', async () => {
+  const emojiId = '300000000000000777';
+  app.guild.emojis.cache.set(emojiId, {
+    id: emojiId,
+    name: 'hedge',
+    available: true,
+    roles: { cache: new Map() },
+  });
+  try {
+    const bad = await api.post('/applications/forms', { ...FORM, name: 'Icons', buttonEmoji: 'hello' });
+    assert.equal(bad.status, 400);
+    assert.match((await json(bad)).error, /one emoji/);
+    const gone = await api.post('/applications/forms', {
+      ...FORM,
+      name: 'Icons',
+      buttonEmoji: '<:gone:300000000000000778>',
+    });
+    assert.equal(gone.status, 400);
+    assert.match((await json(gone)).error, /not one of this server's emojis/);
+
+    const form = await makeForm({ name: 'Icons', buttonEmoji: `<:hedge:${emojiId}>` });
+    assert.equal(form.buttonEmoji, `<:hedge:${emojiId}>`);
+    assert.equal(form.problems.emoji, null);
+    const none = await api.post(`/applications/forms/${form.id}`, { ...form, buttonEmoji: 'none' });
+    assert.equal((await json(none)).form.buttonEmoji, 'none');
+    const back = await api.post(`/applications/forms/${form.id}`, {
+      ...form,
+      buttonEmoji: `<:hedge:${emojiId}>`,
+    });
+    assert.equal(back.status, 200);
+
+    // The emoji is deleted from the server later: the form says so, and the panel falls back to the default.
+    app.guild.emojis.cache.delete(emojiId);
+    const data = await json(await api.get('/modules/applications/config'));
+    assert.match(data.forms.find((f) => f.id === form.id).problems.emoji, /not one of this server's emojis/);
+    assert.equal(data.panelReactions, false, 'a Discord server has real buttons');
+    // The form still saves with that icon (a client that cannot change it is not stuck); only a new one is checked.
+    const stored = data.forms.find((f) => f.id === form.id);
+    const kept = await api.post(`/applications/forms/${form.id}`, { ...stored, description: 'Edited' });
+    assert.equal(kept.status, 200, 'an unchanged icon does not block the save');
+    const keptForm = (await json(kept)).form;
+    assert.equal(keptForm.buttonEmoji, `<:hedge:${emojiId}>`);
+    assert.match(keptForm.problems.emoji, /not one of this server's emojis/);
+    const changed = await api.post(`/applications/forms/${form.id}`, {
+      ...stored,
+      buttonEmoji: '<:other:300000000000000779>',
+    });
+    assert.equal(changed.status, 400, 'a changed icon is checked');
+    await api.post(`/applications/forms/${form.id}/delete`, {});
+  } finally {
+    app.guild.emojis.cache.delete(emojiId);
+  }
+});
+
+test('the discussion thread with the applicant needs a channel, and the form says what Sylo lacks there', async () => {
+  const none = await api.post('/applications/forms', { ...FORM, name: 'Chat', applicantThread: true });
+  assert.equal(none.status, 400);
+  assert.match((await json(none)).error, /channel for the discussion threads/);
+  const form = await makeForm({ name: 'Chat', applicantThread: true, applicantThreadChannelId: CH.general });
+  assert.equal(form.applicantThread, true);
+  assert.equal(form.applicantThreadChannelId, CH.general);
+  assert.ok(form.problems.chat, 'the test channel cannot hold private threads, and the form says so');
+  const data = await json(await api.get('/modules/applications/config'));
+  assert.equal(data.privateThreads, true);
+  const off = await api.post(`/applications/forms/${form.id}`, { ...form, applicantThread: false });
+  assert.equal((await json(off)).form.problems.chat, null);
+  await api.post(`/applications/forms/${form.id}/delete`, {});
+});
+
 test('a server has at most 10 forms; one can be deleted and another made', async () => {
   const have = (await listForms(GID)).length;
   for (let i = have; i < MAX_FORMS; i += 1) await makeForm({ name: `Form ${i}` });
@@ -163,10 +234,7 @@ test('forms can be put in an order', async () => {
   );
 });
 
-test('saving the module settings keeps the panel ids server-side and limits the retention to at least 7 days', async () => {
-  await setGuildModule(GID, 'applications', {
-    config: { panelChannelId: CH.general, panelMessageId: '123456789012345678', retentionDays: 90 },
-  });
+test('saving the module settings stores the retention (at least 7 days); an older client’s panel text goes to panel 1', async () => {
   const res = await api.post('/modules/applications/config', {
     retentionDays: 2,
     panelText: 'Apply!',
@@ -175,38 +243,14 @@ test('saving the module settings keeps the panel ids server-side and limits the 
   assert.equal(res.status, 200);
   const { config } = await json(res);
   assert.equal(config.retentionDays, 7);
-  assert.equal(config.panelText, 'Apply!');
-  assert.equal(
-    config.panelMessageId,
-    '123456789012345678',
-    'the form cannot choose which message is the panel'
-  );
-  await setGuildModule(GID, 'applications', { config: {} });
-});
-
-test('the panel: published to a channel, republished (old deleted by id), removed', async () => {
-  const first = await api.post('/applications/panel/publish', { channelId: CH.general, text: 'Apply here' });
-  assert.equal(first.status, 200);
-  const a = (await json(first)).config;
-  assert.equal(a.panelChannelId, CH.general);
-  assert.ok(a.panelMessageId);
-  const sent = app.sink.messages.filter((m) => m.channel === CH.general).at(-1).payload;
-  assert.equal(sent.content, 'Apply here');
-  assert.ok(sent.components.length > 0);
-  const again = await api.post('/applications/panel/publish', { channelId: CH.bots });
-  assert.equal(again.status, 200);
-  const b = (await json(again)).config;
-  assert.equal(b.panelChannelId, CH.bots);
-  assert.notEqual(b.panelMessageId, a.panelMessageId);
-  const off = await api.post('/applications/panel/unpublish', {});
-  assert.equal(off.status, 200);
-  assert.equal((await json(off)).config.panelMessageId, '');
-  assert.equal((await getGuildModule(GID, 'applications')).config.panelMessageId, '');
-  assert.equal(
-    (await api.post('/applications/panel/publish', { channelId: '' })).status,
-    400,
-    'a channel is needed'
-  );
+  assert.equal(config.panelText, 'Apply!', 'the first panel was made with that text');
+  assert.equal(config.panelMessageId, '', 'the body cannot choose which message is the panel');
+  const stored = (await getGuildModule(GID, 'applications')).config;
+  assert.deepEqual(stored, { retentionDays: 7 }, 'the panel is not kept with the settings any more');
+  const [first] = await listPanels(GID);
+  assert.equal(first.description, 'Apply!');
+  assert.deepEqual(first.formIds, []);
+  await deletePanel(GID, first.id);
 });
 
 // --- submissions ------------------------------------------------------------------------------------------
@@ -248,6 +292,73 @@ test('the list filters by form, status and member; the detail has the answers, h
   const history = await json(await api.get(`/applications/members/${MEMBER_ID}`));
   assert.ok(history.submissions.some((x) => x.id === a));
   assert.equal((await api.get('/applications/members/not-an-id')).status, 400);
+});
+
+test('the applicant has a name even when the member cache does not hold them; nobody found leaves the id to the page', async () => {
+  const KNOWN = '900000000000000071';
+  const LEFT = '900000000000000072';
+  const GONE = '900000000000000073';
+  const realMembers = app.guild.members.fetch;
+  const realUsers = app.client.users.fetch;
+  app.guild.client = app.client; // the fake guild lacks the back-reference a real one has
+  app.guild.members.fetch = async (id) => {
+    if (id === KNOWN) return { id, displayName: 'Known Kim', user: { username: 'kim' } };
+    throw new Error('Unknown Member');
+  };
+  app.client.users.fetch = async (id) => {
+    if (id === LEFT) return { id, globalName: 'Left Lou', username: 'lou' };
+    throw new Error('Unknown User');
+  };
+  try {
+    const form = (await listForms(GID))[0];
+    const ids = [];
+    for (const userId of [KNOWN, LEFT, GONE]) ids.push(await makeSubmission(form, { userId }));
+    const list = (await json(await api.get('/applications/submissions'))).submissions;
+    const name = (userId) => list.find((x) => x.userId === userId).userName;
+    assert.equal(name(KNOWN), 'Known Kim');
+    assert.equal(name(LEFT), 'Left Lou', 'someone who left the server still has a name');
+    assert.equal(name(GONE), null, 'null: the page shows the id');
+    const detail = (await json(await api.get(`/applications/submissions/${ids[0]}`))).submission;
+    assert.equal(detail.userName, 'Known Kim');
+    const history = await json(await api.get(`/applications/members/${LEFT}`));
+    assert.equal(history.userName, 'Left Lou');
+  } finally {
+    app.guild.members.fetch = realMembers;
+    app.client.users.fetch = realUsers;
+  }
+});
+
+test('the member page names only people of this server or with an application here, never an arbitrary account', async () => {
+  const STRANGER = '900000000000000081';
+  const CACHED = '900000000000000082';
+  const calls = [];
+  const realMembers = app.guild.members.fetch;
+  const realUsers = app.client.users.fetch;
+  app.guild.client = app.client; // the fake guild lacks the back-reference a real one has
+  app.guild.members.fetch = async (id) => {
+    calls.push(`member:${id}`);
+    throw Object.assign(new Error('Unknown Member'), { code: 10007 });
+  };
+  app.client.users.fetch = async (id) => {
+    calls.push(`user:${id}`);
+    return { id, globalName: 'Some Stranger', username: 'stranger' };
+  };
+  app.guild.members.cache.set(CACHED, { id: CACHED, displayName: 'Cached Cat', user: { username: 'cat' } });
+  try {
+    const stranger = await json(await api.get(`/applications/members/${STRANGER}`));
+    assert.equal(stranger.userName, null, 'no application here, not in this server: no name');
+    assert.deepEqual(calls, [], 'and no request to the platform');
+    const cached = await json(await api.get(`/applications/members/${CACHED}`));
+    assert.equal(cached.userName, 'Cached Cat');
+    const form = (await listForms(GID))[0];
+    await makeSubmission(form, { userId: STRANGER });
+    const withApp = await json(await api.get(`/applications/members/${STRANGER}`));
+    assert.equal(withApp.userName, 'Some Stranger', 'with an application in this server they are looked up');
+  } finally {
+    app.guild.members.cache.delete(CACHED);
+    app.guild.members.fetch = realMembers;
+    app.client.users.fetch = realUsers;
+  }
 });
 
 test('accept or deny from the dashboard with a reason; the post and the applicant follow, a second try is refused', async () => {
