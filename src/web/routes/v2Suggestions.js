@@ -11,7 +11,7 @@ import { guildTextChannels } from '../lib/discord.js';
 import { lookupState, nameIn, resolveProfiles } from '../lib/memberProfiles.js';
 import { recordAudit } from '../../db/audit.js';
 import { getGuildModule, setGuildModule } from '../../db/modules.js';
-import { platformActionLimit } from '../middleware/rateLimit.js';
+import { platformActionKey, platformActionLimit, rateLimit } from '../middleware/rateLimit.js';
 import {
   STATUSES,
   countSuggestionsOutside,
@@ -36,6 +36,18 @@ import {
 const LIST_SHOWN = 100;
 
 const router = accessRouter('/guilds/:guildId', { mergeParams: true });
+
+/**
+ * A decision edits the post, can DM the author and can repost to the log channel, so it is
+ * limited per server and person like the other platform actions. Its own count, and a higher
+ * ceiling than platformActionLimit, so staff working through a backlog are not cut off.
+ */
+const decisionLimit = rateLimit({
+  windowMs: 60_000,
+  max: 30,
+  message: 'Too many decisions on this server — wait a minute and try again.',
+  keyFn: platformActionKey,
+});
 
 const actor = (req) => (currentUser(req)?.open ? 'Dashboard' : `${currentUser(req).name} (dashboard)`);
 const fail = (res, message, status = 400) => res.status(status).json({ error: message });
@@ -162,6 +174,7 @@ async function found(req, res) {
 
 router.post(
   '/modules/suggestions/:number/decision',
+  decisionLimit,
   asyncHandler(async (req, res) => {
     const row = await found(req, res);
     if (!row) return undefined;
