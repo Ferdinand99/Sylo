@@ -199,7 +199,9 @@ Arguments are read from the command's own definition, so each command takes what
 its `/` version takes.
 
 - **By position, in order:** `!timeout @user 10m being rude`
-- **By name, in any order:** `!ban @user duration:7d reason:"repeat offender"`
+- **By name, in any order:** `!ban @user duration:7d reason:"repeat offender"`. A text
+  value written by name without quotes also takes the words after it, up to the next
+  `name:value`, when no other option is left to take them by position.
 - **Spaces need quotes:** `!poll "What should we play?" Chess|Go|Poker`
 - **Free text.** The **last** text option takes the rest of the line, so a multi-word
   reason needs no quotes. An earlier text option takes one word. That is why

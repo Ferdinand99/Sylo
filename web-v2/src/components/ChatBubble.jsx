@@ -1,9 +1,10 @@
 import { useState } from 'react';
 import { Avatar } from './SupportShell.jsx';
+import { UI_LOCALE } from '../formatTime.js';
 
-/** "14:02", in the viewer's own clock and zone. */
+/** "14:02", on the viewer's own clock and zone. */
 export const timeText = (ms) =>
-  new Date(ms).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' });
+  new Date(ms).toLocaleTimeString(UI_LOCALE, { hour: '2-digit', minute: '2-digit' });
 
 /** "Today", "Yesterday" or "Sat 7 Nov": the divider above the first message of a day. */
 export function dayText(ms, now = Date.now()) {
@@ -16,7 +17,7 @@ export function dayText(ms, now = Date.now()) {
   const days = Math.round((midnight(now) - midnight(ms)) / 86_400_000);
   if (days === 0) return 'Today';
   if (days === 1) return 'Yesterday';
-  return d.toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short' });
+  return d.toLocaleDateString(UI_LOCALE, { weekday: 'short', day: 'numeric', month: 'short' });
 }
 
 /** The picture of a message: a link to the full size, and a sentence in its place when the file is gone. */

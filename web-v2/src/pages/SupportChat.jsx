@@ -18,6 +18,7 @@ const STATE_LABEL = { open: 'Open', waiting: 'Waiting for you', solved: 'Solved'
 const TYPING_EVERY_MS = 3000;
 /** How long "Nova is typing" stays after the last signal. */
 const TYPING_SHOWN_MS = 6000;
+const MAX_BOX_HEIGHT = 160; // the most the reply box grows to (px)
 
 /** The conversation after a newer answer: messages by id (so none twice), oldest first. */
 export function merge(prev, next) {
@@ -197,7 +198,10 @@ export default function SupportChat() {
     const box = boxRef.current;
     if (!box) return;
     box.style.height = 'auto';
-    box.style.height = `${Math.min(box.scrollHeight, 160)}px`;
+    box.style.height = `${Math.min(box.scrollHeight, MAX_BOX_HEIGHT)}px`;
+    // scrollHeight leaves the border out, so a border-box field is 2px short of its own content even when
+    // empty, and Windows Chrome then draws scroll arrows in it. Scroll only once the text outgrows the cap.
+    box.style.overflowY = box.scrollHeight > MAX_BOX_HEIGHT ? 'auto' : 'hidden';
   }, [value]);
 
   if (draft && !category) return <Navigate to={`/support/${token}`} replace />;

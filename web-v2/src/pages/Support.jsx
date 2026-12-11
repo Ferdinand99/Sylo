@@ -1,5 +1,6 @@
 import { Link } from 'react-router-dom';
 import { useSupport } from '../components/SupportShell.jsx';
+import { UI_LOCALE } from '../formatTime.js';
 
 const STATE_LABEL = { open: 'Open', waiting: 'Waiting for you', solved: 'Solved' };
 
@@ -21,7 +22,7 @@ export function ago(ms, now = Date.now()) {
   if (s < 3600) return `${Math.floor(s / 60)} min ago`;
   if (s < 86_400) return `${Math.floor(s / 3600)} h ago`;
   if (s < 7 * 86_400) return `${Math.floor(s / 86_400)} d ago`;
-  return new Date(ms).toLocaleDateString(undefined, { day: 'numeric', month: 'short' });
+  return new Date(ms).toLocaleDateString(UI_LOCALE, { day: 'numeric', month: 'short' });
 }
 
 /** The list of the member's conversations, as links. `current` marks the open one (the chat page's sidebar). */

@@ -717,11 +717,17 @@ export default function ApplicationsFormEditor({
         <label className="v2-check">
           <input
             type="checkbox"
-            checked={draft.staffThread}
+            checked={Boolean(draft.staffThread) && data.threads !== false}
+            disabled={data.threads === false}
             onChange={(e) => set({ staffThread: e.target.checked })}
           />
           Open a staff thread on each application (Discord only)
         </label>
+        {data.threads === false ? (
+          <p className="v2-field-hint">
+            Fluxer has no threads yet, so this server cannot have staff threads.
+          </p>
+        ) : null}
         <label className="v2-check">
           <input
             type="checkbox"

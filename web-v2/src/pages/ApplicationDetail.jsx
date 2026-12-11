@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { useOverview } from '../OverviewContext.jsx';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import {
   decideApplication,
@@ -38,10 +39,14 @@ export default function ApplicationDetail() {
     () => getApplicationSubmission(guildId, submissionId),
     [guildId, submissionId]
   );
+  // The list under "Everything from this member" is read again after a decision (its row for this
+  // application said "pending" until the page was reloaded); so is the count in the sidebar.
+  const [changes, setChanges] = useState(0);
   const history = useApiData(
     () => (data ? getApplicantHistory(guildId, data.submission.userId) : Promise.resolve(null)),
-    [guildId, data?.submission.userId]
+    [guildId, data?.submission.userId, changes]
   );
+  const overview = useOverview();
   const [reason, setReason] = useState('');
   const [busy, setBusy] = useState(false);
   // Deciding, retrying the roles and deleting are inbox work (access.jsx).
@@ -57,6 +62,8 @@ export default function ApplicationDetail() {
     try {
       const out = await fn();
       setData({ submission: out.submission });
+      setChanges((n) => n + 1);
+      overview?.reload?.();
       if (out.warnings?.length) notify(out.warnings.join(' '));
       if (done) notify(done, 'info');
     } catch (err) {
@@ -76,6 +83,7 @@ export default function ApplicationDetail() {
     setBusy(true);
     try {
       await deleteApplicationSubmission(guildId, s.id);
+      overview?.reload?.();
       notify('Application deleted.', 'info');
       navigate(`/guilds/${guildId}/m/applications`);
     } catch (err) {

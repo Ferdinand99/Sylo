@@ -243,3 +243,39 @@ describe('Server statistics refresh hint', () => {
     expect(hint.textContent).not.toContain('Discord');
   });
 });
+
+describe('Server statistics channel names', () => {
+  const answer = (channels) => ({
+    config: { refreshMinutes: 10, channels },
+    statTypes: [
+      ['members', 'Members (total)'],
+      ['online', 'Online members'],
+    ],
+    voiceChannels: [{ id: '1', name: 'stats' }],
+  });
+
+  it('switches the default name with the stat, but keeps a name that was edited', async () => {
+    getModuleConfig.mockResolvedValue(
+      answer([
+        { channelId: '1', type: 'members', template: 'Members: {count}' },
+        { channelId: '1', type: 'members', template: 'People here: {count}' },
+      ])
+    );
+    renderAtGuild(<ServerStats />, GUILD);
+    await screen.findByText('Preview: Members: 1,284');
+    const stats = screen.getAllByLabelText('Stat');
+    fireEvent.change(stats[0], { target: { value: 'online' } });
+    fireEvent.change(stats[1], { target: { value: 'online' } });
+    expect(screen.getByText('Preview: Online: 1,284')).toBeTruthy();
+    expect(screen.getByText('Preview: People here: 1,284')).toBeTruthy();
+    fireEvent.change(stats[0], { target: { value: 'members' } });
+    expect(screen.getByText('Preview: Members: 1,284')).toBeTruthy();
+  });
+
+  it('shows one button, not two, while no stat channel exists', async () => {
+    getModuleConfig.mockResolvedValue(answer([]));
+    renderAtGuild(<ServerStats />, GUILD);
+    await screen.findByRole('button', { name: 'Add your first stat channel' });
+    expect(screen.queryByRole('button', { name: '+ Add stat channel' })).toBeNull();
+  });
+});

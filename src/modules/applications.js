@@ -454,6 +454,8 @@ async function noteDmFailure(key, id, which) {
 
 // --- the post ---------------------------------------------------------------------------------------------------
 
+// The emoji of Deny is not ❌ and the one of Add applicant is not ➕: both nearly vanish in Discord's dark theme (a red
+// cross on the red button, a dark plus on the grey one). On Fluxer these emojis are the reactions themselves.
 const buttonsFor = (id) =>
   new ActionRowBuilder().addComponents(
     new ButtonBuilder()
@@ -464,7 +466,7 @@ const buttonsFor = (id) =>
     new ButtonBuilder()
       .setCustomId(`apps:deny:${id}`)
       .setLabel('Deny')
-      .setEmoji('❌')
+      .setEmoji('👎')
       .setStyle(ButtonStyle.Danger)
   );
 
@@ -772,7 +774,7 @@ const chatButtons = (id) =>
     new ButtonBuilder()
       .setCustomId(`apps:chatin:${id}`)
       .setLabel('Add applicant')
-      .setEmoji('➕')
+      .setEmoji('👤')
       .setStyle(ButtonStyle.Secondary)
   );
 
@@ -1053,6 +1055,11 @@ async function handleChatButton(interaction) {
   const form = await loadForm(key, sub.formId);
   if (!canManageApplications(interaction.member, interaction.memberPermissions, form)) {
     return eph('Only staff with Manage Server or one of this form’s manager roles can do that.');
+  }
+  // The same as deciding: nobody changes who is in the thread of their own application, even with staff rights
+  // (the applicant who is staff would otherwise take themself out of the discussion about their own application).
+  if (String(interaction.user.id) === String(sub.userId)) {
+    return eph("You can't change the thread of your own application.");
   }
   const thread = await fetchThread(guild, sub.chatThreadId);
   if (!thread) return eph('This application has no discussion thread any more.');
@@ -1764,7 +1771,16 @@ async function handleDmButton(interaction) {
   const result = form
     ? await startDm({ guild, user: interaction.user, form })
     : { message: 'That form is not open for applications.' };
-  await interaction.editReply({ content: result.message, components: [], allowedMentions: NO_MENTIONS });
+  const answer = { content: result.message, components: [], allowedMentions: NO_MENTIONS };
+  // Where the choice is drawn as reactions (Fluxer) there is no private message to edit: the choice itself
+  // becomes the answer and goes away after a short while, like the reply of `.apply start`. Without this
+  // the question and the answer both stayed in the channel.
+  if (typeof interaction._scheduleCleanup === 'function' && typeof interaction.update === 'function') {
+    await interaction.update(answer);
+    interaction._scheduleCleanup(interaction.message);
+    return;
+  }
+  await interaction.editReply(answer);
 }
 
 // --- the panel -----------------------------------------------------------------------------------------------------------

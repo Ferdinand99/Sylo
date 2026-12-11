@@ -87,7 +87,8 @@ describe('Live role form', () => {
     renderAtGuild(<LiveRole />, GUILD);
     expect((await screen.findByTestId('lr-role')).textContent).toMatch(/was deleted/);
     expect(screen.getByText(/taken the live role from 31 members at once/)).toBeTruthy();
-    expect(screen.getByText(/Needs the Presence Intent\./)).toBeTruthy();
+    // Said once, by the module page around the form (BlockedNote), not again in the form.
+    expect(screen.queryByText(/Needs the Presence Intent/)).toBeNull();
     expect(screen.getByRole('button', { name: 'Create live role' })).toBeTruthy();
   });
 

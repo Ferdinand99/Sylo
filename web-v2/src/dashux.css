@@ -596,6 +596,10 @@
   overflow-x: auto;
   scrollbar-width: none;
 }
+/* A pill cut off at the right edge fades out instead of ending mid-word. */
+.v2-section-index.has-more ul {
+  mask-image: linear-gradient(to right, #000 calc(100% - 36px), transparent);
+}
 .v2-section-index ul::-webkit-scrollbar {
   display: none;
 }

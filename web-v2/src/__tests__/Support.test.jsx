@@ -4,6 +4,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import SupportShell from '../components/SupportShell.jsx';
 import Support from '../pages/Support.jsx';
 import SupportChat from '../pages/SupportChat.jsx';
+import { dayText, timeText } from '../components/ChatBubble.jsx';
+import { ago } from '../pages/Support.jsx';
 
 vi.mock('../api.js', () => {
   class ApiError extends Error {
@@ -177,6 +179,15 @@ describe('the start page', () => {
     ).toBe(`/support/${TOKEN}/t/42`);
   });
 
+  it('names the page in the browser tab, and puts the old title back when it closes', async () => {
+    document.title = 'Sylo — Dashboard';
+    const { unmount } = mount(`/support/${TOKEN}`);
+    await screen.findByRole('heading', { name: 'Hi Ferdinand' });
+    expect(document.title).toBe('Contact the staff — Pixel Harbor');
+    unmount();
+    expect(document.title).toBe('Sylo — Dashboard');
+  });
+
   it('says so when the member has no conversations, and when the staff set up no topics', async () => {
     api.getSupport.mockResolvedValue(overview({ tickets: [], categories: [] }));
     mount(`/support/${TOKEN}`);
@@ -202,6 +213,29 @@ describe('the start page', () => {
     );
     // the page's live stream is not opened for someone who has no access
     expect(stream.handlers).toBeNull();
+  });
+});
+
+describe('dates on the ticket pages', () => {
+  it('are written in English whatever language the browser has', () => {
+    const day = new Date(2026, 10, 7, 14, 2).getTime(); // Sat 7 Nov 2026, 14:02
+    const later = new Date(2026, 11, 20).getTime();
+    expect(dayText(day, later)).toMatch(/^Sat,? 7 Nov$/);
+    expect(timeText(day)).toBe('14:02');
+    expect(ago(day, later)).toBe('7 Nov');
+  });
+});
+
+describe('a link that stops working under an open page', () => {
+  it('says the link was replaced, instead of asking to sign in again', async () => {
+    const { ApiError } = api;
+    mount(`/support/${TOKEN}`);
+    await screen.findByRole('heading', { name: 'Hi Ferdinand' });
+    api.getSupport.mockRejectedValue(new ApiError('Not found', { status: 404 }));
+    act(() => stream.handlers.onPoll());
+    expect(await screen.findByText('This link has been replaced')).toBeTruthy();
+    expect(screen.getByText(/ask\s+the staff for the new link/)).toBeTruthy();
+    expect(screen.queryByRole('link', { name: 'Sign in again' })).toBeNull();
   });
 });
 
@@ -341,6 +375,23 @@ describe('the chat', () => {
     expect(api.sendSupportMessage).toHaveBeenCalledWith(TOKEN, 42, { content: 'My answer', file: null });
     expect(await screen.findByText('My answer')).toBeTruthy();
     await waitFor(() => expect(box.value).toBe(''));
+  });
+
+  it('shows no scroll arrows in the reply box until its text outgrows the largest size', async () => {
+    let height = 44; // what Windows Chrome measured for the empty box (its border is not counted)
+    Object.defineProperty(HTMLElement.prototype, 'scrollHeight', { configurable: true, get: () => height });
+    try {
+      mount(`/support/${TOKEN}/t/42`);
+      const box = await screen.findByRole('textbox', { name: 'Message' });
+      expect(box.style.overflowY).toBe('hidden');
+      expect(box.style.height).toBe('44px');
+      height = 400;
+      fireEvent.change(box, { target: { value: 'a long text' } });
+      await waitFor(() => expect(box.style.overflowY).toBe('auto'));
+      expect(box.style.height).toBe('160px');
+    } finally {
+      delete HTMLElement.prototype.scrollHeight; // back to the one jsdom has on Element
+    }
   });
 
   it('labels the field and the buttons for a screen reader', async () => {

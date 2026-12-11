@@ -191,3 +191,40 @@ test('a command can name its rest option: it takes the line even when another st
   assert.deepEqual(vals('text:Add title:"A b"', rest), { text: 'Add', title: 'A b' });
   assert.throws(() => vals('', rest), ParseError);
 });
+
+test('an unquoted named text option takes the words after it when no option is left for them', () => {
+  const suggest = new SlashCommandBuilder()
+    .setName('suggest')
+    .setDescription('s')
+    .addStringOption((o) => o.setName('text').setDescription('t').setRequired(true))
+    .addStringOption((o) => o.setName('title').setDescription('ti'))
+    .toJSON();
+  const vals = (line, opts = { rest: 'text' }) =>
+    Object.fromEntries(Object.entries(parseArgs(suggest, line, opts).values).map(([k, v]) => [k, v.value]));
+  assert.deepEqual(vals('Add a channel title:Filmkveld hver fredag'), {
+    text: 'Add a channel',
+    title: 'Filmkveld hver fredag',
+  });
+  // the text option may be named too, and a later named option ends the value
+  assert.deepEqual(vals('title:Pixel art text:Add a channel'), { title: 'Pixel art', text: 'Add a channel' });
+  // a quoted value ends at the closing quote: words after it are extra arguments
+  assert.deepEqual(vals('Add title:"Pixel art"'), { text: 'Add', title: 'Pixel art' });
+  assert.throws(() => vals('Add title:"Pixel art" more'), /too many/i);
+});
+
+test('a named text option leaves words to an option that is still free by position', () => {
+  // user [reason] [days]: `reason:` named, the number after it still fills `days` by position
+  const mute = new SlashCommandBuilder()
+    .setName('mute')
+    .setDescription('m')
+    .addUserOption((o) => o.setName('user').setDescription('u').setRequired(true))
+    .addStringOption((o) => o.setName('reason').setDescription('r'))
+    .addIntegerOption((o) => o.setName('days').setDescription('d'))
+    .toJSON();
+  const r = parseArgs(mute, `${USER} reason:being 7`);
+  assert.equal(r.values.days.value, 7);
+  assert.equal(r.values.reason.value, 'being');
+  // nothing left to fill by position: the reason runs on
+  const r2 = parseArgs(mute, `${USER} days:7 reason:being rude`);
+  assert.equal(r2.values.reason.value, 'being rude');
+});

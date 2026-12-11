@@ -3,6 +3,11 @@ import { createSavedReply, deleteSavedReply, getSavedReplies, updateSavedReply }
 import { notify } from '../notify.js';
 import { confirmDialog } from './ConfirmDialog.jsx';
 
+// The conversation page shows the list twice (the Saved replies tab and the short list in the side panel).
+// A change made in one is announced here so the other reloads at once, not only after a page reload.
+const CHANGED = 'sylo:saved-replies-changed';
+const announceChange = (guildId) => window.dispatchEvent(new CustomEvent(CHANGED, { detail: { guildId } }));
+
 /**
  * A server's saved replies in the ticket inbox. `compact` is the short list beside a conversation (a button inserts
  * the text); without it the same list can also be created, edited and deleted. Inserting calls `onInsert(body)`: the
@@ -31,6 +36,14 @@ export default function SavedReplies({ guildId, limits, onInsert, compact = fals
     load();
   }, [load]);
 
+  useEffect(() => {
+    const onChanged = (e) => {
+      if (e.detail?.guildId === guildId) load();
+    };
+    window.addEventListener(CHANGED, onChanged);
+    return () => window.removeEventListener(CHANGED, onChanged);
+  }, [guildId, load]);
+
   const max = limits?.savedRepliesMax;
   const full = max != null && replies && replies.length >= max;
 
@@ -43,6 +56,7 @@ export default function SavedReplies({ guildId, limits, onInsert, compact = fals
       if (editing.id) await updateSavedReply(guildId, editing.id, fields);
       else await createSavedReply(guildId, fields);
       setEditing(null);
+      announceChange(guildId);
       await load();
     } catch (err) {
       notify(err.message);
@@ -61,6 +75,7 @@ export default function SavedReplies({ guildId, limits, onInsert, compact = fals
     if (!ok) return;
     try {
       await deleteSavedReply(guildId, reply.id);
+      announceChange(guildId);
       await load();
     } catch (err) {
       notify(err.message);

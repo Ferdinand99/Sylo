@@ -8,6 +8,7 @@ import { clampRetentionDays } from './lib/retentionDays.js';
 import { isModuleEnabled, getGuildModule } from '../db/modules.js';
 import { notifyTicketActivity } from '../lib/push.js';
 import { sweepMap } from '../lib/sweepMap.js';
+import { log } from '../lib/log.js';
 import {
   getOpenTicket,
   openTicketGuildKeys,
@@ -713,25 +714,35 @@ export async function closeTicketWithNotice(ticket, staffUserId, closingMessage)
   publishStaff(ticket.guild_id, 'ticket', { ticketId: ticket.id, change: 'status' });
 
   if (user) {
-    const embed = new EmbedBuilder().setColor(0x8b95a1);
-    if (text) {
-      embed.setAuthor({ name: `Staff reply · ${guild?.name ?? 'server'}` }).setDescription(text);
-      embed.setFooter({
-        text: 'This ticket is now closed. Message again to open a new one. A transcript is attached.',
-      });
-    } else {
-      embed.setDescription(
-        `${fill(cfg.closeMessage || DEFAULT_CLOSE, guild)}\n\nA transcript of this conversation is attached.`
-      );
-    }
+    // What the DM says about the transcript must be true: the sentence is there only when the file went with it.
+    const closingEmbed = (withTranscript) => {
+      const embed = new EmbedBuilder().setColor(0x8b95a1);
+      if (text) {
+        embed.setAuthor({ name: `Staff reply · ${guild?.name ?? 'server'}` }).setDescription(text);
+        embed.setFooter({
+          text: `This ticket is now closed. Message again to open a new one.${withTranscript ? ' A transcript is attached.' : ''}`,
+        });
+      } else {
+        embed.setDescription(
+          `${fill(cfg.closeMessage || DEFAULT_CLOSE, guild)}${withTranscript ? '\n\nA transcript of this conversation is attached.' : ''}`
+        );
+      }
+      return embed;
+    };
     const transcript = await buildTextTranscript((await getTicket(ticket.id)) ?? ticket);
     try {
       await user.send({
-        embeds: [embed],
+        embeds: [closingEmbed(true)],
         files: [new AttachmentBuilder(Buffer.from(transcript.text, 'utf8'), { name: transcript.filename })],
       });
-    } catch {
-      await user.send({ embeds: [embed] }).catch(() => {}); // retry without the file
+    } catch (err) {
+      // Retry without the file, and without the sentence about it. The reason is logged: it was swallowed
+      // before, so a member who got no file left nothing to find out why.
+      log.warn(
+        'tickets',
+        `could not DM the transcript of ticket #${ticket.id}, sending the closing message without it: ${err?.message ?? err}`
+      );
+      await user.send({ embeds: [closingEmbed(false)] }).catch(() => {});
     }
   }
 }

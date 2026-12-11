@@ -605,6 +605,10 @@ test('views, statuses, topics, search and counts', async () => {
   assert.deepEqual(all.open, both(a, b, c));
   assert.deepEqual(all.closed, [dm.id]);
   assert.deepEqual(all.body.counts, { mine: 1, unassigned: 2, all: 3 });
+  // The buttons count what the list holds: the three open tickets and the solved one.
+  assert.deepEqual(all.body.listCounts, { mine: 1, unassigned: 3, all: 4 });
+  assert.deepEqual((await ids('?status=solved')).body.listCounts, { mine: 0, unassigned: 1, all: 1 });
+  assert.deepEqual((await ids('?status=waiting')).body.listCounts, { mine: 0, unassigned: 1, all: 1 });
   assert.deepEqual((await ids('?view=mine')).open, [a.id]);
   assert.deepEqual((await ids('?view=unassigned')).open, both(b, c));
   assert.deepEqual((await ids('?view=all&status=open')).open, both(a, c));
@@ -1517,5 +1521,65 @@ test('an assignment that was made is not reported as failed when the "joined" li
     assert.equal((await tk.getTicket(w.id)).assignee_id, nova.id);
   } finally {
     web._hooks.addJoinedLine = original;
+  }
+});
+
+test('the list and the conversation give the same name and picture for a member who is not cached', async () => {
+  const id = '810000000000000071';
+  const w = await webTicket(id);
+  const member = dGuild.members.cache.get(id);
+  // As on Fluxer: the member is not cached, so the name and picture have to be looked up.
+  dGuild.members.cache.delete(id);
+  const original = dGuild.members.fetch;
+  dGuild.members.fetch = async (wanted) => (wanted === id ? member : null);
+  try {
+    const inbox = await asInbox();
+    const list = await (await inbox.get(g(''))).json();
+    const row = [...list.open, ...list.closed].find((r) => r.id === w.id);
+    assert.equal(row.user, member.displayName);
+    assert.equal(row.avatar, 'https://cdn.example/avatars/810000000000000071.png');
+    const one = await (await inbox.get(g(`/${w.id}`))).json();
+    assert.equal(one.member.name, row.user);
+    assert.ok(one.member.avatar, 'the card has the same picture source');
+    assert.equal(one.messages.find((m) => m.kind === 'user')?.author, row.user);
+  } finally {
+    if (original) dGuild.members.fetch = original;
+    else delete dGuild.members.fetch;
+  }
+});
+
+test('the closing DM mentions the transcript only when the file went with it', async () => {
+  const me = await asInbox();
+  const original = runtime.clients.discord.users.fetch;
+  const text = (m) => JSON.stringify(m.embeds.map((e) => e.toJSON?.() ?? e));
+  try {
+    // The file goes through: the sentence is there.
+    const sentOk = [];
+    runtime.clients.discord.users.fetch = async (id) => ({ id, tag: 'x', send: async (m) => sentOk.push(m) });
+    const first = await dmTicket();
+    assert.equal((await me.post(g(`/${first.id}/status`), { status: 'solved' })).status, 200);
+    assert.equal(sentOk.length, 1);
+    assert.equal(sentOk[0].files.length, 1);
+    assert.match(text(sentOk[0]), /transcript of this conversation is attached/);
+
+    // The send with the file fails: the retry has no file and no sentence about one (with and without a closing message).
+    for (const content of [undefined, 'Thanks, all done.']) {
+      const sentFallback = [];
+      runtime.clients.discord.users.fetch = async (id) => ({
+        id,
+        tag: 'x',
+        send: async (m) => {
+          if (m.files?.length) throw new Error('Request entity too large');
+          sentFallback.push(m);
+        },
+      });
+      const next = await dmTicket();
+      assert.equal((await me.post(g(`/${next.id}/status`), { status: 'solved', content })).status, 200);
+      assert.equal(sentFallback.length, 1);
+      assert.equal(sentFallback[0].files, undefined);
+      assert.doesNotMatch(text(sentFallback[0]), /transcript/i, String(content));
+    }
+  } finally {
+    runtime.clients.discord.users.fetch = original;
   }
 });
