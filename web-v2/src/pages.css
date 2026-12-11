@@ -1125,6 +1125,91 @@ a.v2-stat.is-link:focus-visible {
     flex-basis: 100%;
   }
 }
+/* A suggestion row: the text is cut after a few lines (every line break of it kept), the full text opens in
+   place with "Show full text". The selectors are longer than `.v2-row-main p` and its phone rule (styles.css),
+   which would cut the text to one line (two on a phone) with an ellipsis. */
+.v2-row-main p.v2-sug-text.is-clamped {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  line-clamp: 3;
+  white-space: pre-line;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  overflow-wrap: anywhere;
+}
+.v2-row-main p.v2-sug-text.is-clamped.is-reason {
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+}
+.v2-row-main p.v2-sug-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 10px;
+  white-space: normal;
+  overflow: visible;
+  -webkit-line-clamp: unset;
+  line-clamp: none;
+}
+.v2-sug-author {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  vertical-align: middle;
+}
+.v2-sug-author-name {
+  overflow-wrap: anywhere;
+}
+.v2-sug-avatar {
+  flex: none;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  object-fit: cover;
+  background: var(--border-subtle);
+}
+.v2-sug-avatar.is-initial {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 0.65rem;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+.v2-sug-toggle {
+  margin-top: 6px;
+}
+/* The opened suggestion: label above value, so a long text has the whole width (also on a phone). */
+.v2-sug-detail {
+  margin: 8px 0 0;
+  padding: 10px 12px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 8px;
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+.v2-sug-detail dt {
+  margin-top: 8px;
+  font-size: var(--fs-xs);
+  color: var(--text-muted);
+}
+.v2-sug-detail dt:first-child {
+  margin-top: 0;
+}
+.v2-sug-detail dd {
+  margin: 0;
+  min-width: 0;
+  font-size: var(--fs-sm);
+  color: var(--text);
+}
+/* Whatever the person typed, with its line breaks, and long words break instead of widening the page. */
+.v2-sug-detail dd.v2-sug-full {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
 .v2-row-actions > select {
   width: auto;
   min-width: 9rem;

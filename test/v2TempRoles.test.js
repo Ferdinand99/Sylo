@@ -246,3 +246,74 @@ test('remove still works for a deleted role, and warns when Sylo can no longer t
   assert.match(out.warning, /still on the member/);
   assert.equal(await getTempRole(GID, U[1], ROLE.member), null, 'the record is gone anyway');
 });
+
+test('a member missing from the cache gets a name; one who left gets the account name; an unknown id stays an id', async () => {
+  const FETCHED = '100000000000000021';
+  const LEFT = '100000000000000022';
+  const GONE = '100000000000000023';
+  const realMembers = app.guild.members.fetch;
+  const realUsers = app.client.users.fetch;
+  app.guild.client = app.client; // the fake guild lacks the back-reference a real one has
+  app.guild.members.fetch = async (id) =>
+    id === FETCHED ? { id, displayName: 'Fetched Fay', user: { username: 'fay' } } : realMembers(id);
+  app.client.users.fetch = async (id) => {
+    if (id === LEFT) return { id, globalName: 'Left Leo', username: 'leo' };
+    throw new Error('Unknown User');
+  };
+  try {
+    for (const userId of [FETCHED, LEFT, GONE]) {
+      await putTempRole({
+        guildId: GID,
+        userId,
+        roleId: ROLE.admin,
+        expiresAt: Date.now() + 5000,
+        addedBy: FETCHED,
+      });
+    }
+    const rows = (await json(await api.get('/modules/temp-roles/list'))).list.rows;
+    const of = (userId) => rows.find((r) => r.userId === userId);
+    assert.equal(of(FETCHED).member, 'Fetched Fay');
+    assert.equal(of(LEFT).member, 'Left Leo');
+    assert.equal(of(GONE).member, GONE, 'the id is the last resort');
+    assert.equal(of(LEFT).addedByName, 'Fetched Fay');
+  } finally {
+    app.guild.members.fetch = realMembers;
+    app.client.users.fetch = realUsers;
+  }
+});
+
+test('search: an id finds a member who is not cached; the lookup budget goes to the rows that are shown', async () => {
+  const ids = Array.from({ length: 60 }, (_, i) => `1000000000000001${String(i).padStart(2, '0')}`);
+  const realMembers = app.guild.members.fetch;
+  const calls = [];
+  app.guild.client = app.client; // the fake guild lacks the back-reference a real one has
+  app.guild.members.fetch = async (id) => {
+    calls.push(id);
+    throw Object.assign(new Error('Unknown Member'), { code: 10007 });
+  };
+  try {
+    for (const userId of ids) {
+      await putTempRole({
+        guildId: GID,
+        userId,
+        roleId: ROLE.admin,
+        expiresAt: Date.now() + 9000,
+        addedBy: null,
+      });
+    }
+    const list = async (query) => (await json(await api.get(`/modules/temp-roles/list${query}`))).list;
+    const byId = await list(`?q=${ids[45]}`);
+    assert.deepEqual(
+      byId.rows.map((r) => r.userId),
+      [ids[45]],
+      'found by id although nobody has resolved that member'
+    );
+    assert.deepEqual(calls, [ids[45]], 'only the one shown row was looked up, not all 60 rows');
+    calls.length = 0;
+    const all = await list('');
+    assert.ok(all.matching >= 60);
+    assert.ok(calls.length <= 40, `at most 40 platform lookups for one answer, got ${calls.length}`);
+  } finally {
+    app.guild.members.fetch = realMembers;
+  }
+});
