@@ -9,6 +9,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { getGuildModule, setGuildModule } from '../src/db/modules.js';
 import { listGithubWatches } from '../src/db/githubWatches.js';
+import { addCountingPenalty, clearCountingPenalty } from '../src/db/countingPenalties.js';
 
 let app;
 let api;
@@ -304,6 +305,33 @@ test('counting saves its channel and options and an audit row', async () => {
   assert.equal(stored.allowSameUser, true);
   assert.equal(stored.penaltyMinutes, 10080);
   assert.equal((await lastAudit('module:counting')).detail, 'settings saved');
+});
+
+test('counting lists a penalised member by name, also one the member cache does not hold; an unknown id stays an id', async () => {
+  const FETCHED = '100000000000000031';
+  const GONE = '100000000000000032';
+  const real = app.guild.members.fetch;
+  const realUsers = app.client.users.fetch;
+  app.guild.client = app.client; // the fake guild lacks the back-reference a real one has
+  app.guild.members.fetch = async (id) => {
+    if (id === FETCHED) return { id, displayName: 'Fetched Finn', user: { username: 'finn' } };
+    throw new Error('Unknown Member');
+  };
+  app.client.users.fetch = async () => {
+    throw new Error('Unknown User');
+  };
+  try {
+    for (const userId of [FETCHED, GONE]) {
+      await addCountingPenalty({ guildId: GID, userId, roleId: ROLE.member, restoreAt: Date.now() + 60_000 });
+    }
+    const { penalties } = await (await api.get('/modules/counting/config')).json();
+    assert.equal(penalties.find((p) => p.userId === FETCHED).label, 'Fetched Finn');
+    assert.equal(penalties.find((p) => p.userId === GONE).label, GONE);
+  } finally {
+    app.guild.members.fetch = real;
+    app.client.users.fetch = realUsers;
+    for (const userId of [FETCHED, GONE]) await clearCountingPenalty(GID, userId);
+  }
 });
 
 // --- GitHub watch rules -----------------------------------------------------------------------

@@ -25,11 +25,20 @@ export const streaming = (over = {}) => ({
 export const playing = () => ({ type: ActivityType.Playing, name: 'Minecraft' });
 
 /**
- * @param {{ platform?: 'discord' | 'fluxer', manageRoles?: boolean, botRank?: number }} [opts]
+ * @param {{ platform?: 'discord' | 'fluxer', manageRoles?: boolean, botRank?: number, rest?: object[], salt?: number }} [opts]
+ *   `salt`: makes the ids unique to a test file (a Postgres database is shared by the files that run together).
+ *   `rest`: every call the bot makes to the platform is also written here, in order (see helpers/simDiscord.js).
  */
-export function liveWorld({ platform = 'discord', manageRoles = true, botRank = 10 } = {}) {
+export function liveWorld({
+  platform = 'discord',
+  manageRoles = true,
+  botRank = 10,
+  rest = [],
+  salt = 0,
+} = {}) {
   seq += 1;
-  const rawId = String(900000000000070000n + BigInt(seq));
+  const SALT = BigInt(salt);
+  const rawId = String(900000000000070000n + SALT * 10_000_000n + BigInt(seq));
   const key = platform === 'fluxer' ? `fluxer:${rawId}` : rawId;
   const changes = []; // { userId, roleId, op, reason }
   const posts = []; // { channelId, payload }
@@ -60,7 +69,7 @@ export function liveWorld({ platform = 'discord', manageRoles = true, botRank = 
   let guild;
   function addRole(name, { position = 1, managed = false, permissions = 0n } = {}) {
     roleSeq += 1;
-    const id = String(100000000000070000n + BigInt(seq * 100 + roleSeq));
+    const id = String(100000000000070000n + SALT * 10_000_000n + BigInt(seq * 100 + roleSeq));
     const role = {
       id,
       name,
@@ -72,6 +81,7 @@ export function liveWorld({ platform = 'discord', manageRoles = true, botRank = 
       },
       delete: async () => {
         deleted.push(id);
+        rest.push({ at: Date.now(), op: 'role.delete', roleId: id });
         roleCache.delete(id);
       },
     };
@@ -95,6 +105,7 @@ export function liveWorld({ platform = 'discord', manageRoles = true, botRank = 
       create: async (opts) => {
         if (guild.failCreate) throw new Error('Missing Permissions');
         created.push(opts);
+        rest.push({ at: Date.now(), op: 'role.create', name: opts.name });
         return addRole(opts.name, { position: opts.position ?? 1 });
       },
     },
@@ -144,7 +155,7 @@ export function liveWorld({ platform = 'discord', manageRoles = true, botRank = 
     { roles = [], bot = false, presence = null, cached = true, placeholder = false } = {}
   ) => {
     memberSeq += 1;
-    const id = String(100000000000080000n + BigInt(seq * 1000 + memberSeq));
+    const id = String(100000000000080000n + SALT * 10_000_000n + BigInt(seq * 1000 + memberSeq));
     truth.set(id, new Set(roles.map((r) => r.id ?? r)));
     const clone = (roleIds) => ({ id, _roles: roleIds });
     const member = {
@@ -162,6 +173,7 @@ export function liveWorld({ platform = 'discord', manageRoles = true, botRank = 
           const rid = role.id ?? role;
           truth.get(id).add(rid);
           changes.push({ userId: id, roleId: rid, op: 'add', reason });
+          rest.push({ at: Date.now(), op: 'role.add', userId: id, roleId: rid, reason });
           return clone([...new Set([...member._roles, rid])]);
         },
         remove: async (role, reason) => {
@@ -169,6 +181,7 @@ export function liveWorld({ platform = 'discord', manageRoles = true, botRank = 
           const rid = role.id ?? role;
           truth.get(id).delete(rid);
           changes.push({ userId: id, roleId: rid, op: 'remove', reason });
+          rest.push({ at: Date.now(), op: 'role.remove', userId: id, roleId: rid, reason });
           return clone(member._roles.filter((r) => r !== rid));
         },
       },
@@ -184,17 +197,42 @@ export function liveWorld({ platform = 'discord', manageRoles = true, botRank = 
   };
 
   const channel = {
-    id: String(100000000000090000n + BigInt(seq)),
+    id: String(100000000000090000n + SALT * 10_000_000n + BigInt(seq)),
     name: 'live-now',
     isTextBased: () => true,
     send: async (payload) => {
       if (channel.fail) throw new Error('Missing Access');
       posts.push({ channelId: channel.id, payload });
+      rest.push({ at: Date.now(), op: 'message.send', channelId: channel.id, payload });
       return { id: `msg-${posts.length}` };
     },
     fail: false,
   };
   channelCache.set(channel.id, channel);
+
+  let voiceSeq = 0;
+  /** A voice channel Sylo may rename (a server statistic); every rename is written to `rest`. */
+  const addVoiceChannel = (name) => {
+    voiceSeq += 1;
+    const voice = {
+      id: String(100000000000095000n + SALT * 10_000_000n + BigInt(seq * 10 + voiceSeq)),
+      name,
+      manageable: true,
+      setName: async (next, reason) => {
+        rest.push({
+          at: Date.now(),
+          op: 'channel.rename',
+          channelId: voice.id,
+          from: voice.name,
+          to: next,
+          reason,
+        });
+        voice.name = next;
+      },
+    };
+    channelCache.set(voice.id, voice);
+    return voice;
+  };
 
   /** A channel overwrite for a role that allows these permission bits. */
   const addOverwrite = (role, allow) => {
@@ -227,11 +265,13 @@ export function liveWorld({ platform = 'discord', manageRoles = true, botRank = 
     client,
     channel,
     changes,
+    rest,
     posts,
     fetches,
     created,
     deleted,
     addOverwrite,
+    addVoiceChannel,
     perms,
     addRole,
     addMember,
