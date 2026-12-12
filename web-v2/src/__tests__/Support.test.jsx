@@ -236,6 +236,8 @@ describe('a link that stops working under an open page', () => {
     const { ApiError } = api;
     mount(`/support/${TOKEN}`);
     await screen.findByRole('heading', { name: 'Hi Ferdinand' });
+    // the page subscribes in an effect after the first paint: wait for it before polling
+    await waitFor(() => expect(stream.handlers).toBeTruthy());
     api.getSupport.mockRejectedValue(new ApiError('Not found', { status: 404 }));
     act(() => stream.handlers.onPoll());
     expect(await screen.findByText('This link has been replaced')).toBeTruthy();
