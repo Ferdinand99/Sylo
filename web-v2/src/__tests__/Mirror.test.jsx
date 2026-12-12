@@ -310,7 +310,8 @@ describe('Mirror: picking the Fluxer server', () => {
     api.requestMirror.mockResolvedValue(state({ pair: pair({ status: 'pending', otherName: null }) }));
     renderAtGuild(<Mirror />, GUILD);
     const button = await screen.findByRole('button', { name: 'Ask for the mirror' });
-    expect(api.getMirrorFluxerServers).toHaveBeenCalledWith(GUILD);
+    // the server list is asked for in its own effect, which can come after the button
+    await waitFor(() => expect(api.getMirrorFluxerServers).toHaveBeenCalledWith(GUILD));
     expect(await screen.findByText('Fluxer copy')).toBeTruthy();
     expect(screen.getByText('12 members')).toBeTruthy();
     expect(screen.getByText('1,204 members')).toBeTruthy();
