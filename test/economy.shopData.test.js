@@ -195,6 +195,8 @@ test('/forget takes bought roles off before it deletes the records, and the conf
       user: m.user,
       options: { getBoolean: () => confirm },
       reply: async (p) => replies.push(p),
+      deferReply: async () => {},
+      editReply: async (p) => replies.push(p),
     });
   await run(null);
   assert.match(
@@ -240,6 +242,8 @@ test('/forget keeps the record of a temporary role Sylo could not take off, so t
     user: m.user,
     options: { getBoolean: () => true },
     reply: async (p) => replies.push(p),
+    deferReply: async () => {},
+    editReply: async (p) => replies.push(p),
   });
   assert.equal(m.roles.cache.has(ROLE_T), true, 'could not be taken off');
   assert.ok(await getTempRole(G, U, ROLE_T), 'so the record stays and the sweep takes it back on time');

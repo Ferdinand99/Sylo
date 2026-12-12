@@ -13,7 +13,10 @@ vi.mock('../api.js', () => ({
   deleteApplicationForm: vi.fn(),
   publishApplicationsPanel: vi.fn(),
   unpublishApplicationsPanel: vi.fn(),
+  saveApplicationsPanel: vi.fn(),
+  deleteApplicationsPanel: vi.fn(),
   getApplicationSubmissions: vi.fn(),
+  getGuildEmojis: vi.fn(),
   applicationsExportUrl: (guild, { formId, status, format }) =>
     `/api/v2/guilds/${guild}/applications/export?formId=${formId}&status=${status}&format=${format}`,
 }));
@@ -50,6 +53,8 @@ const limits = {
     'messages.denied': { maxLength: 1000 },
     retentionDays: { min: 7, max: 3650 },
     panelText: { maxLength: 500 },
+    panelTitle: { maxLength: 100 },
+    buttonEmoji: { maxLength: 57 },
   },
   _embed: {},
 };
@@ -120,6 +125,8 @@ const form = (over = {}) => ({
 
 const answer = (over = {}) => ({
   config: { retentionDays: 180, panelChannelId: '', panelMessageId: '', panelText: '' },
+  panels: [],
+  maxPanels: 10,
   forms: [
     form(),
     form({
@@ -146,6 +153,9 @@ const answer = (over = {}) => ({
   pending: 0,
   webAddress: 'https://sylo.example/apply/123/<form>',
   threads: true,
+  panelReactions: false,
+  privateThreads: true,
+  defaultButtonEmoji: '📋',
   ...over,
 });
 
@@ -195,9 +205,9 @@ describe('Applications form', () => {
     const { router } = renderPage();
     await router.navigate(`/g/${GUILD}?tab=forms`);
     expect(await screen.findByRole('button', { name: 'New form' })).toBeTruthy();
-    fireEvent.click(screen.getByRole('tab', { name: 'Panel and settings' }));
+    fireEvent.click(screen.getByRole('tab', { name: 'Panels and settings' }));
     await waitFor(() => expect(router.state.location.search).toBe('?tab=panel'));
-    expect(await screen.findByText('Panel message')).toBeTruthy();
+    expect(await screen.findByRole('heading', { name: 'Panels' })).toBeTruthy();
   });
 
   it('opens on the forms when nothing waits, and "?tab=submissions" opens the queue', async () => {
@@ -312,6 +322,81 @@ describe('Applications form', () => {
     expect(await screen.findByRole('button', { name: 'New form' })).toBeTruthy();
   });
 
+  it('chooses the icon on the panel button: the default, an emoji, or none, and shows a problem with it', async () => {
+    api.getModuleConfig.mockResolvedValue(
+      answer({ forms: [form({ problems: { setup: null, roles: null, emoji: 'That emoji is gone.' } })] })
+    );
+    renderPage();
+    fireEvent.click((await screen.findAllByRole('button', { name: 'Edit' }))[0]);
+    await screen.findByTestId('application-form-editor');
+    expect(screen.getByText(/Icon: That emoji is gone/)).toBeTruthy();
+    const mode = screen.getByLabelText('Icon on the panel button');
+    expect(mode.value).toBe('default');
+    expect(screen.queryByLabelText('Emoji for the panel button')).toBeNull();
+    fireEvent.change(mode, { target: { value: 'emoji' } });
+    fireEvent.change(screen.getByLabelText('Emoji for the panel button'), { target: { value: '🎮' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save form' }));
+    await waitFor(() => expect(api.saveApplicationForm).toHaveBeenCalledTimes(1));
+    expect(api.saveApplicationForm.mock.calls[0][2].buttonEmoji).toBe('🎮');
+
+    fireEvent.change(screen.getByLabelText('Icon on the panel button'), { target: { value: 'none' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save form' }));
+    await waitFor(() => expect(api.saveApplicationForm).toHaveBeenCalledTimes(2));
+    expect(api.saveApplicationForm.mock.calls[1][2].buttonEmoji).toBe('none');
+  });
+
+  it('on Fluxer the icon hint says the panel is reactions and that no icon shows the default', async () => {
+    api.getModuleConfig.mockResolvedValue(answer({ panelReactions: true }));
+    renderPage();
+    fireEvent.click((await screen.findAllByRole('button', { name: 'Edit' }))[0]);
+    await screen.findByTestId('application-form-editor');
+    expect(
+      screen.getByText(/On Fluxer the panel shows reactions, so only standard emojis work/)
+    ).toBeTruthy();
+  });
+
+  it('turns on the discussion thread with the applicant, with its channel, and shows a problem with it', async () => {
+    api.getModuleConfig.mockResolvedValue(
+      answer({
+        forms: [
+          form({
+            problems: { setup: null, roles: null, emoji: null, chat: 'Sylo is missing Manage Threads.' },
+          }),
+        ],
+      })
+    );
+    renderPage();
+    fireEvent.click((await screen.findAllByRole('button', { name: 'Edit' }))[0]);
+    await screen.findByTestId('application-form-editor');
+    expect(screen.getByText(/Discussion thread: Sylo is missing Manage Threads/)).toBeTruthy();
+    expect(screen.queryByLabelText('Channel for the discussion threads')).toBeNull();
+    fireEvent.click(screen.getByLabelText('Discussion thread with the applicant (Discord only)'));
+    fireEvent.change(screen.getByLabelText('Channel for the discussion threads'), {
+      target: { value: CHANNEL },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Save form' }));
+    await waitFor(() => expect(api.saveApplicationForm).toHaveBeenCalled());
+    const body = api.saveApplicationForm.mock.calls[0][2];
+    expect([body.applicantThread, body.applicantThreadChannelId, body.staffThread]).toEqual([
+      true,
+      CHANNEL,
+      false,
+    ]);
+  });
+
+  it('on Fluxer the discussion thread cannot be turned on: there are no private threads', async () => {
+    api.getModuleConfig.mockResolvedValue(answer({ privateThreads: false, threads: false }));
+    renderPage();
+    fireEvent.click((await screen.findAllByRole('button', { name: 'Edit' }))[0]);
+    await screen.findByTestId('application-form-editor');
+    expect(screen.getByLabelText('Discussion thread with the applicant (Discord only)').disabled).toBe(true);
+    expect(screen.getByText(/Fluxer has no private threads yet/)).toBeTruthy();
+    expect(screen.getByLabelText('Open a staff thread on each application (Discord only)').disabled).toBe(
+      true
+    );
+    expect(screen.getByText(/cannot have staff threads/)).toBeTruthy();
+  });
+
   it('the submissions tab lists applications with filters and offers the export of one form', async () => {
     api.getApplicationSubmissions.mockResolvedValue({
       submissions: [
@@ -360,39 +445,68 @@ describe('Applications form', () => {
     expect(screen.getByRole('link', { name: 'Download JSON' }).getAttribute('href')).toContain('format=json');
   });
 
-  it('publishes, republishes and removes the panel message, and saves the retention', async () => {
-    api.publishApplicationsPanel.mockImplementation(async (_g, body) => ({
-      config: {
-        retentionDays: 180,
-        panelChannelId: body.channelId,
-        panelMessageId: '999999999999999999',
-        panelText: body.text,
-      },
-    }));
-    api.unpublishApplicationsPanel.mockResolvedValue({
-      config: { retentionDays: 180, panelChannelId: '', panelMessageId: '', panelText: '' },
+  it('adds panels, each with its own channel, title, text and forms, published and removed on its own', async () => {
+    const panel = (over = {}) => ({
+      id: 1,
+      title: '',
+      description: '',
+      channelId: '',
+      formIds: [],
+      allForms: true,
+      published: false,
+      messageChannelId: '',
+      ...over,
     });
-    api.saveModuleConfig.mockImplementation(async (_g, _id, body) => ({
-      config: { panelChannelId: '', panelMessageId: '', ...body },
+    api.saveApplicationsPanel.mockImplementation(async (_g, id, body) => ({
+      panel: panel({ ...body, id: id ?? 7, allForms: !(body.formIds ?? []).length }),
     }));
+    api.publishApplicationsPanel.mockImplementation(async (_g, id, body) => ({
+      panel: panel({ ...body, id, allForms: !(body.formIds ?? []).length, published: true }),
+    }));
+    api.unpublishApplicationsPanel.mockImplementation(async (_g, id) => ({
+      panel: panel({ id, published: false }),
+    }));
+    api.deleteApplicationsPanel.mockResolvedValue({ ok: true });
+    api.saveModuleConfig.mockImplementation(async (_g, _id, body) => ({ config: { ...body } }));
+    api.getModuleConfig.mockResolvedValue(
+      answer({ panels: [panel({ id: 1, description: 'Apply here', channelId: CHANNEL, published: true })] })
+    );
     renderPage();
-    fireEvent.click(await screen.findByRole('tab', { name: 'Panel and settings' }));
-    const publish = screen.getByRole('button', { name: 'Publish panel' });
-    expect(publish.disabled).toBe(true);
-    fireEvent.change(screen.getByLabelText('Channel'), { target: { value: CHANNEL } });
-    fireEvent.change(screen.getByLabelText('Message text'), { target: { value: 'Apply now' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Publish panel' }));
+    fireEvent.click(await screen.findByRole('tab', { name: 'Panels and settings' }));
+    const first = await screen.findByTestId('panel-1');
+    expect(within(first).getByText('Published')).toBeTruthy();
+    expect(within(first).getByLabelText('Message text').value).toBe('Apply here');
+    expect(within(first).getByLabelText('Title (optional)').maxLength).toBe(100);
+
+    fireEvent.click(screen.getByRole('button', { name: '+ Add panel' }));
+    const second = await screen.findByTestId('panel-7');
+    expect(api.saveApplicationsPanel).toHaveBeenCalledWith(GUILD, null, { allForms: true });
+    expect(within(second).getByText('Not published')).toBeTruthy();
+    expect(within(second).getByRole('button', { name: 'Publish panel' }).disabled).toBe(true);
+    fireEvent.change(within(second).getByLabelText('Channel'), { target: { value: CHANNEL } });
+    fireEvent.change(within(second).getByLabelText('Title (optional)'), { target: { value: 'Events' } });
+    fireEvent.click(within(second).getByLabelText('Only the forms I choose'));
+    fireEvent.click(within(second).getByLabelText('Moderator (closed)'));
+    fireEvent.click(within(second).getByRole('button', { name: 'Publish panel' }));
     await waitFor(() =>
-      expect(api.publishApplicationsPanel).toHaveBeenCalledWith(GUILD, {
+      expect(api.publishApplicationsPanel).toHaveBeenCalledWith(GUILD, 7, {
+        title: 'Events',
+        description: '',
         channelId: CHANNEL,
-        text: 'Apply now',
+        allForms: false,
+        formIds: [4],
       })
     );
-    fireEvent.click(await screen.findByRole('button', { name: 'Republish panel' }));
-    await waitFor(() => expect(api.publishApplicationsPanel).toHaveBeenCalledTimes(2));
-    fireEvent.click(screen.getByRole('button', { name: 'Remove panel' }));
-    await waitFor(() => expect(api.unpublishApplicationsPanel).toHaveBeenCalledWith(GUILD));
-    expect(await screen.findByRole('button', { name: 'Publish panel' })).toBeTruthy();
+    expect(await within(second).findByRole('button', { name: 'Republish panel' })).toBeTruthy();
+
+    fireEvent.click(within(first).getByRole('button', { name: 'Remove message' }));
+    await waitFor(() => expect(api.unpublishApplicationsPanel).toHaveBeenCalledWith(GUILD, 1));
+    expect(await within(screen.getByTestId('panel-1')).findByText('Not published')).toBeTruthy();
+    expect(within(screen.getByTestId('panel-7')).getByText('Published')).toBeTruthy();
+
+    fireEvent.click(within(screen.getByTestId('panel-1')).getByRole('button', { name: 'Delete panel' }));
+    await waitFor(() => expect(api.deleteApplicationsPanel).toHaveBeenCalledWith(GUILD, 1));
+    await waitFor(() => expect(screen.queryByTestId('panel-1')).toBeNull());
 
     expect(screen.getByLabelText('Delete decided applications after (days)').min).toBe('7');
     fireEvent.change(screen.getByLabelText('Delete decided applications after (days)'), {
@@ -400,10 +514,123 @@ describe('Applications form', () => {
     });
     fireEvent.click(screen.getByRole('button', { name: 'Save settings' }));
     await waitFor(() =>
-      expect(api.saveModuleConfig).toHaveBeenCalledWith(GUILD, 'applications', {
-        retentionDays: 30,
-        panelText: 'Apply now',
+      expect(api.saveModuleConfig).toHaveBeenCalledWith(GUILD, 'applications', { retentionDays: 30 })
+    );
+  });
+
+  it('says where a panel is published, and that the message stays there until it is republished', async () => {
+    api.getModuleConfig.mockResolvedValue(
+      answer({
+        panels: [
+          {
+            id: 5,
+            title: 'Jobs',
+            description: '',
+            channelId: '333333333333333333',
+            formIds: [],
+            allForms: true,
+            published: true,
+            messageChannelId: CHANNEL,
+          },
+        ],
       })
     );
+    renderPage();
+    fireEvent.click(await screen.findByRole('tab', { name: 'Panels and settings' }));
+    const card = await screen.findByTestId('panel-5');
+    expect(within(card).getByTestId('panel-5-where').textContent).toMatch(/The message is in #applications/);
+    expect(
+      within(card).getByText(
+        /The channel was changed: the message is still in #applications\. Republish to move it to #general\./
+      )
+    ).toBeTruthy();
+    fireEvent.change(within(card).getByLabelText('Channel'), { target: { value: CHANNEL } });
+    expect(within(card).queryByText(/The channel was changed/)).toBeNull();
+  });
+
+  it('warns on the form when applicants may not be able to answer in the discussion threads', async () => {
+    api.getModuleConfig.mockResolvedValue(
+      answer({
+        forms: [
+          form({
+            applicantThread: true,
+            applicantThreadChannelId: CHANNEL,
+            problems: {
+              setup: null,
+              roles: null,
+              emoji: null,
+              chat: null,
+              chatAccess: 'Applicants may not be able to answer in the threads.',
+            },
+          }),
+        ],
+      })
+    );
+    renderPage();
+    fireEvent.click((await screen.findAllByRole('button', { name: 'Edit' }))[0]);
+    await screen.findByTestId('application-form-editor');
+    expect(screen.getByText(/Discussion thread: Applicants may not be able to answer/)).toBeTruthy();
+    expect(
+      screen.getByText(/Read Message History and Send Messages in Threads, so the applicant can answer/)
+    ).toBeTruthy();
+  });
+
+  it('shows on the panel card why a publish failed, and clears it on the next try', async () => {
+    api.getModuleConfig.mockResolvedValue(
+      answer({
+        panels: [
+          {
+            id: 6,
+            title: '',
+            description: '',
+            channelId: CHANNEL,
+            formIds: [],
+            allForms: true,
+            published: false,
+            messageChannelId: '',
+          },
+        ],
+      })
+    );
+    api.publishApplicationsPanel.mockRejectedValueOnce(
+      new Error('Discord did not accept the icon of the form "Staff" (it may be too new for Discord).')
+    );
+    api.publishApplicationsPanel.mockResolvedValueOnce({
+      panel: {
+        id: 6,
+        title: '',
+        description: '',
+        channelId: CHANNEL,
+        formIds: [],
+        allForms: true,
+        published: true,
+        messageChannelId: CHANNEL,
+      },
+    });
+    renderPage();
+    fireEvent.click(await screen.findByRole('tab', { name: 'Panels and settings' }));
+    const card = await screen.findByTestId('panel-6');
+    fireEvent.click(within(card).getByRole('button', { name: 'Publish panel' }));
+    expect((await within(card).findByRole('alert')).textContent).toMatch(/icon of the form "Staff"/);
+    fireEvent.click(within(card).getByRole('button', { name: 'Publish panel' }));
+    await waitFor(() => expect(within(card).queryByRole('alert')).toBeNull());
+  });
+
+  it('a server without a panel gets an empty state that adds the first one', async () => {
+    api.saveApplicationsPanel.mockResolvedValue({
+      panel: {
+        id: 3,
+        title: '',
+        description: '',
+        channelId: '',
+        formIds: [],
+        allForms: true,
+        published: false,
+      },
+    });
+    renderPage();
+    fireEvent.click(await screen.findByRole('tab', { name: 'Panels and settings' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Add a panel' }));
+    expect(await screen.findByTestId('panel-3')).toBeTruthy();
   });
 });

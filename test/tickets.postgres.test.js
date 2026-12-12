@@ -9,6 +9,7 @@ import './helpers/isolateSqlite.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { closePostgres } from '../src/db/driver.js';
+import { ticketCases } from './helpers/ticketCases.js';
 
 const url = process.env.DATABASE_URL;
 
@@ -90,6 +91,53 @@ test(
       assert.ok(openList.some((r) => r.id === t1.id));
       const closedList = await listTickets(guild, 'closed', 10);
       assert.ok(closedList.some((r) => r.id === t2.id));
+    });
+
+    // The web-ticket additions (helpers/ticketCases.js; the SQLite file runs the same cases).
+    const tk = await import('../src/db/tickets.js');
+    const tw = await import('../src/db/ticketWeb.js');
+    for (const c of ticketCases(`pg${Date.now()}`, 'tickets')) {
+      await t.test(c.name, () => c.run({ tk, tw }, c.guild));
+    }
+
+    // The old "one open ticket per member" index covered web tickets too. It has to be gone, and the next
+    // start-up must not make it again (the bootstrap used to create it on every boot).
+    await t.test('the old unique index is dropped, and a restart does not bring it back', async () => {
+      const { default: postgres } = await import('postgres');
+      const raw = postgres(url);
+      try {
+        const indexes = async () =>
+          await raw`SELECT indexname, indexdef FROM pg_indexes WHERE schemaname = current_schema() AND tablename = 'tickets'`;
+        const names = async () => (await indexes()).map((r) => r.indexname);
+
+        const have = await names();
+        assert.equal(have.includes('idx_tickets_open_user'), false, 'dropped by the bootstrap');
+        const dm = (await indexes()).find((r) => r.indexname === 'idx_tickets_open_dm_user');
+        assert.ok(dm, 'the DM-only unique index exists');
+        assert.match(dm.indexdef, /UNIQUE/);
+        assert.match(dm.indexdef, /source/);
+        for (const name of ['idx_tickets_member', 'idx_tickets_assignee'])
+          assert.ok(have.includes(name), name);
+
+        // An old database: an index of the old name is back, then the server starts again. (Not unique here:
+        // the real one would turn away the DM + web pairs other test files create in this same database.)
+        await raw.unsafe(
+          "CREATE INDEX idx_tickets_open_user ON tickets (guild_id, user_id) WHERE status = 'open'"
+        );
+        assert.ok((await names()).includes('idx_tickets_open_user'));
+        await closePostgres(); // the next query runs the bootstrap again, as a restart does
+        await tk.getTicket(1);
+        assert.equal(
+          (await names()).includes('idx_tickets_open_user'),
+          false,
+          'dropped again on the next boot'
+        );
+        await closePostgres();
+        await tk.getTicket(1);
+        assert.equal((await names()).includes('idx_tickets_open_user'), false, 'and it stays dropped');
+      } finally {
+        await raw.end({ timeout: 1 });
+      }
     });
   }
 );

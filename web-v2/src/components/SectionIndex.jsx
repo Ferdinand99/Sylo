@@ -14,6 +14,8 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react';
  */
 export default function SectionIndex({ sections, label = 'On this page' }) {
   const [active, setActive] = useState(null);
+  // More pills lie beyond the right edge of the row: the row fades out there so a cut-off pill reads as "scroll on".
+  const [more, setMore] = useState(false);
   const navRef = useRef(null);
 
   // The height of the sticky row is published as a CSS variable, so other sticky bars (the placeholder
@@ -61,6 +63,23 @@ export default function SectionIndex({ sections, label = 'On this page' }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [key]);
 
+  useLayoutEffect(() => {
+    const list = navRef.current?.querySelector('ul');
+    if (!list) return undefined;
+    const measure = () => setMore(list.scrollLeft + list.clientWidth < list.scrollWidth - 1);
+    measure();
+    list.addEventListener('scroll', measure, { passive: true });
+    let observer = null;
+    if (typeof ResizeObserver !== 'undefined') {
+      observer = new ResizeObserver(measure);
+      observer.observe(list);
+    }
+    return () => {
+      list.removeEventListener('scroll', measure);
+      observer?.disconnect();
+    };
+  }, [key]);
+
   // Keep the active pill in view inside the sideways-scrolling row.
   useEffect(() => {
     const list = navRef.current?.querySelector('ul');
@@ -82,7 +101,7 @@ export default function SectionIndex({ sections, label = 'On this page' }) {
     setActive(id);
   }
   return (
-    <nav ref={navRef} className="v2-section-index" aria-label={label}>
+    <nav ref={navRef} className={`v2-section-index${more ? ' has-more' : ''}`} aria-label={label}>
       <span className="v2-section-index-label">Jump to</span>
       <ul>
         {sections.map(([id, text]) => (
@@ -91,6 +110,7 @@ export default function SectionIndex({ sections, label = 'On this page' }) {
               type="button"
               className={`v2-section-index-pill${active === id ? ' is-active' : ''}`}
               aria-current={active === id ? 'true' : undefined}
+              title={text}
               onClick={() => jump(id)}
             >
               {text}

@@ -57,8 +57,12 @@ test('sweepRetention prunes only past-cutoff closed tickets / inactive cases', a
   assert.deepEqual(r, {
     closedTickets: 1,
     ticketMessages: 3,
+    ticketNotes: 0,
+    ticketFiles: 0,
     inactiveCases: 1,
     orphanedTicketMessages: 0,
+    orphanedTicketData: 0,
+    orphanFiles: 0,
     staleStats: 0,
   });
 
@@ -78,8 +82,12 @@ test('sweepRetention is a no-op with nothing left to prune', async () => {
   assert.deepEqual(await sweepRetention(Date.now()), {
     closedTickets: 0,
     ticketMessages: 0,
+    ticketNotes: 0,
+    ticketFiles: 0,
     inactiveCases: 0,
     orphanedTicketMessages: 0,
+    orphanedTicketData: 0,
+    orphanFiles: 0,
     staleStats: 0,
   });
 });

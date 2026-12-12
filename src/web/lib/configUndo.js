@@ -52,7 +52,8 @@ import { normaliseServerStats } from '../../modules/serverStats.js';
 import { normaliseStickyConfig } from '../../modules/sticky.js';
 import { normaliseSuggestionsConfig } from '../../modules/suggestions.js';
 import { normaliseTempRolesConfig } from '../../modules/tempRoles.js';
-import { normaliseTicketsConfig } from '../../modules/tickets.js';
+import { normaliseTicketsConfigKeeping } from '../../modules/tickets.js';
+import { webBlockReason } from '../../modules/lib/ticketsWebStatus.js';
 import { normaliseTwitchConfig } from '../../modules/twitchAlerts.js';
 import { normaliseVerificationConfig, ensureVerifyMessage } from '../../modules/verification.js';
 import { normaliseWelcomeChannelConfig } from '../../modules/welcomeChannel.js';
@@ -60,6 +61,7 @@ import { normaliseWelcomeConfig } from '../../modules/welcome.js';
 import { normaliseEconomyConfig } from '../../modules/economy.js';
 import { syncGuildAutomod } from '../../bot/lib/automodSync.js';
 import { guildTextChannels } from './discord.js';
+import { afterLiveRoleChange, liveRoleInput } from '../../modules/liveRole.js';
 import { canPostInChannel } from './modlogChannel.js';
 import { shouldSaveBotMasters } from './botMasters.js';
 import {
@@ -136,6 +138,14 @@ export const UNDOABLE = {
       }),
   },
   birthdays: { normalise: (cfg) => normaliseBirthdaysConfig(cfg) },
+  // Only a role Sylo created for this server is put back, and the same work as after a dashboard save follows.
+  'live-role': {
+    normalise: (cfg, { prev }) => liveRoleInput(cfg, prev).config,
+    after: ({ guild, prev }, _config) =>
+      getGuildModule(guild.id, 'live-role').then(({ enabled }) =>
+        afterLiveRoleChange(guild, { prevConfig: prev, prevEnabled: enabled })
+      ),
+  },
   counting: { normalise: (cfg) => normaliseCountingConfig(cfg) },
   economy: { normalise: (cfg) => normaliseEconomyConfig(cfg) },
   'free-games': {
@@ -228,8 +238,14 @@ export const UNDOABLE = {
   },
   'temp-roles': { normalise: (cfg) => normaliseTempRolesConfig(cfg) },
   tickets: {
-    normalise: (cfg, { guild }) => {
-      const out = normaliseTicketsConfig(cfg);
+    // The panels stay as they are saved now: each is a message Sylo posted, which Sylo keeps track of (publishing
+    // changes them, an undo of a settings change must not point them at messages that are gone). A setting the earlier
+    // config never had goes back to its default.
+    normalise: (cfg, { guild, prev }) => {
+      const out = normaliseTicketsConfigKeeping(cfg, prev ?? {}, guild, {
+        absent: 'default',
+        enableWeb: !webBlockReason(guild),
+      });
       out.staffRoles = withoutEveryone(guild.id, out.staffRoles);
       return out;
     },

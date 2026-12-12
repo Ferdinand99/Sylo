@@ -355,6 +355,21 @@ test('delete removes the suggestion and its votes; a second delete and a missing
   assert.equal((await api.post('/modules/suggestions/0/delete')).status, 404);
 });
 
+// After every other decision in this file: the limit counts all of them in the same minute.
+test('decisions are rate limited per server and person', async () => {
+  let res;
+  for (let i = 0; i < 31; i += 1) {
+    res = await api.post('/modules/suggestions/999/decision', { action: 'approve' });
+    if (res.status === 429) break;
+    assert.equal(res.status, 404);
+  }
+  assert.equal(res.status, 429);
+  assert.ok(res.headers.get('retry-after'));
+  assert.match((await json(res)).error, /Too many decisions/);
+  // move back keeps its own count
+  assert.notEqual((await api.post('/modules/suggestions/999/move-back')).status, 429);
+});
+
 test('the list and the config carry the count of every status, for the filter chips', async () => {
   await purgeGuild(GID);
   const a = await make({ body: 'One' });

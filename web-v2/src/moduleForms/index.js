@@ -17,6 +17,7 @@ const Giveaways = lazy(() => import('./Giveaways.jsx'));
 const Events = lazy(() => import('./Events.jsx'));
 const Suggestions = lazy(() => import('./Suggestions.jsx'));
 const TempRoles = lazy(() => import('./TempRoles.jsx'));
+const LiveRole = lazy(() => import('./LiveRole.jsx'));
 const QuoteBoard = lazy(() => import('./QuoteBoard.jsx'));
 const Introductions = lazy(() => import('./Introductions.jsx'));
 const Bridge = lazy(() => import('./Bridge.jsx'));
@@ -85,6 +86,7 @@ export const MODULE_FORMS = {
   events: Events,
   suggestions: Suggestions,
   'temp-roles': TempRoles,
+  'live-role': LiveRole,
   'quote-board': QuoteBoard,
   introductions: Introductions,
   bridge: Bridge,

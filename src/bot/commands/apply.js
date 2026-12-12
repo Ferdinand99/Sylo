@@ -8,6 +8,7 @@
 import { InteractionContextType, MessageFlags, SlashCommandBuilder } from 'discord.js';
 import { isModuleEnabled } from '../../db/modules.js';
 import { guildKey, platformOfGuild } from '../../platform/platformOf.js';
+import { guildCommandPrefix } from '../../platform/commandPrefix.js';
 import { pendingOfUser } from '../../db/applications.js';
 import {
   beginApplication,
@@ -75,15 +76,23 @@ export async function autocomplete(interaction) {
 const eph = (interaction, content) =>
   interaction.reply({ content, flags: MessageFlags.Ephemeral, allowedMentions: { parse: [] } });
 
+/**
+ * The answer when several forms are open and none was named. It shows the command the way the member types it:
+ * `/apply start form:<name>` on Discord, `!apply start <name>` (or the server's own prefix) on Fluxer.
+ * @param {{ name: string }[]} forms
+ * @param {string} prefix  `/` or a Fluxer server's prefix (see guildCommandPrefix)
+ */
+export function whichFormText(forms, prefix) {
+  const how = prefix === '/' ? '/apply start form:<name>' : `${prefix}apply start <name>`;
+  return `Which form? ${forms.map((f) => `**${f.name}**`).join(', ')}. Use \`${how}\`.`;
+}
+
 async function start(interaction, forms) {
   const picked = pickForm(forms, interaction.options.getString('form'));
   if (picked.ambiguous) {
     return picked.ambiguous.length === 0
       ? eph(interaction, 'There is no open form right now.')
-      : eph(
-          interaction,
-          `Which form? ${picked.ambiguous.map((f) => `**${f.name}**`).join(', ')}. Use \`/apply start form:<name>\`.`
-        );
+      : eph(interaction, whichFormText(picked.ambiguous, await guildCommandPrefix(interaction.guild)));
   }
   if (!picked.form) return eph(interaction, 'There is no open form with that name.');
   const wait = startRateLeft(platformOfGuild(interaction.guild), interaction.user.id);

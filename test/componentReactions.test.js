@@ -5,6 +5,7 @@ import {
   saveComponentActions,
   getComponentAction,
   deleteComponentActions,
+  listComponentEmojis,
   purgeExpiredComponentActions,
 } from '../src/db/componentReactions.js';
 import { purgeGuild } from '../src/db/purge.js';
@@ -60,4 +61,10 @@ test('purging a guild removes its actions', async () => {
   await saveComponentActions({ guildId: G, channelId: 'c', messageId: 'gone', actions });
   await purgeGuild(G);
   assert.equal(await getComponentAction('gone', '🎉'), null);
+});
+
+test('the emojis a message carries are listed, and none for a message with no actions', async () => {
+  await saveComponentActions({ guildId: G, channelId: 'c1', messageId: 'm-list', actions });
+  assert.deepEqual((await listComponentEmojis('m-list')).sort(), ['2️⃣', '🎉'].sort());
+  assert.deepEqual(await listComponentEmojis('m-none'), []);
 });

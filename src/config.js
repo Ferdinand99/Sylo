@@ -428,6 +428,11 @@ export const config = Object.freeze({
   // disabled) rather than hitting a "disallowed intents" login error.
   intentGuildMembers: optionalBool('INTENT_GUILD_MEMBERS', true),
   intentMessageContent: optionalBool('INTENT_MESSAGE_CONTENT', true),
+  // Presence (online status and activities), for the Live role module and the "Online members"
+  // server statistic. Processed as it arrives; nothing from it is stored. Off by default, unlike the
+  // other two: an upgrade must not ask Discord for an intent the bot was never given (the login would
+  // fail). Switch it on in the Developer Portal first, then set the flag.
+  intentGuildPresences: optionalBool('INTENT_GUILD_PRESENCES', false),
 
   // Misc
   nodeEnv: optional('NODE_ENV', 'development'),

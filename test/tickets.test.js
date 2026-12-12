@@ -1,6 +1,7 @@
 import './helpers/tmpDb.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { ticketCases } from './helpers/ticketCases.js';
 import {
   getOpenTicket,
   getTicket,
@@ -78,3 +79,10 @@ test('closeTicket + markStaffSeen; openTicketCount/unreadTicketCount reflect sta
   assert.equal(closedList.length, 1);
   assert.equal(closedList[0].id, t2.id);
 });
+
+// The web-ticket additions to the ticket store (see helpers/ticketCases.js; the Postgres twin runs the same cases).
+const tk = await import('../src/db/tickets.js');
+const tw = await import('../src/db/ticketWeb.js');
+for (const c of ticketCases('sqlite', 'tickets')) {
+  test(c.name, () => c.run({ tk, tw }, c.guild));
+}

@@ -708,3 +708,51 @@ test('the YouTube feed warning also reaches a Fluxer server', async () => {
     _resetFeedHealthForTests();
   }
 });
+
+test('applications: each panel channel, and the discussion thread channel needs the private thread permissions', async () => {
+  const { insertForm, insertPanel } = await import('../src/db/applications.js');
+  const { purgeGuild } = await import('../src/db/purge.js');
+  await purgeGuild(G);
+  await insertForm({
+    guildId: G,
+    name: 'Staff',
+    enabled: true,
+    fillMode: 'both',
+    config: { pendingChannelId: CH, applicantThread: true, applicantThreadChannelId: CH2 },
+  });
+  const CH3 = '111111111111111113';
+  const channelIds = [CH, CH2, CH3];
+  await insertPanel({ guildId: G, title: 'Jobs', description: '', channelId: CH3, formIds: [] });
+  const guild = stubGuild({ channelIds, channelPerms: { [CH2]: [...POST, 'ReadMessageHistory'] } });
+  const { checks } = await build(guild, [on('applications', {})]);
+  const chat = checks.find((c) => c.targetId === CH2);
+  assert.ok(chat, 'the discussion thread channel is checked');
+  assert.equal(chat.severity, 'error');
+  assert.deepEqual(chat.permissions, ['SendMessagesInThreads', 'CreatePrivateThreads', 'ManageThreads']);
+  assert.match(chat.message, /discussion thread channel of "Staff"/);
+  assert.match(chat.message, /Create Private Threads/);
+
+  const panelOnly = await build(stubGuild({ channelIds, channelPerms: { [CH3]: ['ViewChannel'] } }), [
+    on('applications', {}),
+  ]);
+  const panel = panelOnly.checks.find((c) => c.targetId === CH3);
+  assert.match(panel.message, /the panel "Jobs"/);
+  assert.equal(panel.severity, 'warning');
+
+  const fluxer = { isReady: () => true };
+  runtime.clients.fluxer = fluxer;
+  try {
+    const onFluxer = await build(
+      stubGuild({ client: fluxer, channelIds, channelPerms: { [CH2]: [...POST] } }),
+      [on('applications', {})]
+    );
+    assert.equal(
+      onFluxer.checks.some((c) => c.targetId === CH2),
+      false,
+      'Fluxer has no private threads: nothing to check'
+    );
+  } finally {
+    runtime.clients.fluxer = null;
+    await purgeGuild(G);
+  }
+});

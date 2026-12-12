@@ -25,6 +25,7 @@ function buildIntents() {
   ];
   if (config.intentGuildMembers) intents.push(GatewayIntentBits.GuildMembers);
   if (config.intentMessageContent) intents.push(GatewayIntentBits.MessageContent);
+  if (config.intentGuildPresences) intents.push(GatewayIntentBits.GuildPresences); // live role, online count
   return intents;
 }
 
@@ -50,7 +51,7 @@ export function guardedListener(eventName, execute) {
  * exports { name, execute[, once] } for a single listener, or a
  * register(client) function that attaches its own listeners.
  */
-async function loadEvents(client) {
+export async function loadEvents(client) {
   const files = readdirSync(eventsDir).filter((f) => f.endsWith('.js') && !f.startsWith('_'));
   for (const file of files) {
     const mod = await import(pathToFileURL(join(eventsDir, file)).href);
@@ -116,9 +117,10 @@ export async function startBot() {
       log.error(
         'bot',
         'Login failed: this bot requests privileged intents that are not enabled. ' +
-          'Enable "Server Members Intent" and "Message Content Intent" on the Discord Developer ' +
-          'Portal (Bot page) for this application — verified bots may also need Discord approval. ' +
-          'To run without them for now, set INTENT_GUILD_MEMBERS=false and/or INTENT_MESSAGE_CONTENT=false.'
+          'Enable "Server Members Intent", "Message Content Intent" and "Presence Intent" on the Discord ' +
+          'Developer Portal (Bot page) for this application — verified bots may also need Discord approval. ' +
+          'To run without them for now, set INTENT_GUILD_MEMBERS=false, INTENT_MESSAGE_CONTENT=false and/or ' +
+          'INTENT_GUILD_PRESENCES=false.'
       );
     }
     throw err;
