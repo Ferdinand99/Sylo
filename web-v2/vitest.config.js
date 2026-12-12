@@ -18,5 +18,8 @@ export default defineConfig({
     exclude: ['**/node_modules/**', 'dist/**'],
     // CI runs the suite on two busy CPUs: a test that waits for a few renders can pass 5 s there.
     testTimeout: 20000,
+    hookTimeout: 20000,
+    // and the backend suite shares that runner: fewer workers keep each test from starving.
+    maxWorkers: process.env.CI ? 2 : undefined,
   },
 });
