@@ -188,7 +188,8 @@ describe('the start page', () => {
     document.title = 'Sylo — Dashboard';
     const { unmount } = mount(`/support/${TOKEN}`);
     await screen.findByRole('heading', { name: 'Hi Ferdinand' });
-    expect(document.title).toBe('Contact the staff — Pixel Harbor');
+    // the title is set in an effect, which can run after the heading is on screen
+    await waitFor(() => expect(document.title).toBe('Contact the staff — Pixel Harbor'));
     unmount();
     expect(document.title).toBe('Sylo — Dashboard');
   });
