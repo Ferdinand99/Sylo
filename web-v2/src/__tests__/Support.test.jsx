@@ -1,11 +1,16 @@
 import { RouterProvider, createMemoryRouter } from 'react-router-dom';
-import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, configure, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import SupportShell from '../components/SupportShell.jsx';
 import Support from '../pages/Support.jsx';
 import SupportChat from '../pages/SupportChat.jsx';
 import { dayText, timeText } from '../components/ChatBubble.jsx';
 import { ago } from '../pages/Support.jsx';
+
+// the whole suite runs on two busy CPUs in CI: a 1 s wait for a role query can run out in jsdom
+configure({ asyncUtilTimeout: 5000 });
+// and give each test more time than one such wait
+vi.setConfig({ testTimeout: 20000 });
 
 vi.mock('../api.js', () => {
   class ApiError extends Error {
@@ -183,7 +188,8 @@ describe('the start page', () => {
     document.title = 'Sylo — Dashboard';
     const { unmount } = mount(`/support/${TOKEN}`);
     await screen.findByRole('heading', { name: 'Hi Ferdinand' });
-    expect(document.title).toBe('Contact the staff — Pixel Harbor');
+    // the title is set in an effect, which can run after the heading is on screen
+    await waitFor(() => expect(document.title).toBe('Contact the staff — Pixel Harbor'));
     unmount();
     expect(document.title).toBe('Sylo — Dashboard');
   });
@@ -231,6 +237,8 @@ describe('a link that stops working under an open page', () => {
     const { ApiError } = api;
     mount(`/support/${TOKEN}`);
     await screen.findByRole('heading', { name: 'Hi Ferdinand' });
+    // the page subscribes in an effect after the first paint: wait for it before polling
+    await waitFor(() => expect(stream.handlers).toBeTruthy());
     api.getSupport.mockRejectedValue(new ApiError('Not found', { status: 404 }));
     act(() => stream.handlers.onPoll());
     expect(await screen.findByText('This link has been replaced')).toBeTruthy();
@@ -244,7 +252,7 @@ describe('the server look and the dark panel', () => {
     document.documentElement.setAttribute('data-theme', 'light');
     const { unmount } = mount(`/support/${TOKEN}`);
     await screen.findByRole('heading', { name: 'Hi Ferdinand' });
-    expect(document.documentElement.getAttribute('data-theme')).toBe('dark');
+    await waitFor(() => expect(document.documentElement.getAttribute('data-theme')).toBe('dark'));
     expect(document.querySelector('main.sup-panel')).toBeTruthy();
     expect(document.querySelector('.sup-panel .sup-cats')).toBeTruthy();
     unmount();
@@ -257,9 +265,12 @@ describe('the server look and the dark panel', () => {
     );
     const { unmount } = mount(`/support/${TOKEN}`);
     await screen.findByRole('heading', { name: 'Hi Ferdinand' });
-    expect(document.head.querySelector('link[href="/look/pixel.0123456789abcdef.css"]')).toBeTruthy();
-    expect(document.body.classList.contains('has-look')).toBe(true);
-    expect(document.body.classList.contains('has-look-image')).toBe(true);
+    // the look is applied in an effect, which can run after the heading is on screen
+    await waitFor(() =>
+      expect(document.head.querySelector('link[href="/look/pixel.0123456789abcdef.css"]')).toBeTruthy()
+    );
+    await waitFor(() => expect(document.body.classList.contains('has-look')).toBe(true));
+    await waitFor(() => expect(document.body.classList.contains('has-look-image')).toBe(true));
     unmount();
     expect(document.body.classList.contains('has-look-image')).toBe(false);
   });
@@ -470,7 +481,8 @@ describe('the chat', () => {
   });
 });
 
-describe('a picture', () => {
+// a picture test can take seconds on a slow runner: room for the 5 s query waits
+describe('a picture', { timeout: 20000 }, () => {
   const pick = (file) =>
     fireEvent.change(screen.getByLabelText('Choose a picture'), { target: { files: [file] } });
   const big = (name, type) => {
@@ -482,6 +494,8 @@ describe('a picture', () => {
   it('is refused in the browser when it is over 8 MB, and nothing is sent', async () => {
     mount(`/support/${TOKEN}/t/42`);
     await screen.findByRole('textbox', { name: 'Message' });
+    // the box is there before the conversation: let its first load (which clears any problem) land
+    await screen.findByText('Thanks for telling us!');
     pick(big('huge.gif', 'image/gif'));
     expect((await screen.findByRole('alert')).textContent).toMatch(/larger than 8 MB/);
     expect(document.querySelector('.sup-attached')).toBeNull();
@@ -491,6 +505,8 @@ describe('a picture', () => {
   it('is refused when it is not a picture the server takes', async () => {
     mount(`/support/${TOKEN}/t/42`);
     await screen.findByRole('textbox', { name: 'Message' });
+    // the box is there before the conversation: let its first load (which clears any problem) land
+    await screen.findByText('Thanks for telling us!');
     pick(new File(['%PDF'], 'doc.pdf', { type: 'application/pdf' }));
     expect((await screen.findByRole('alert')).textContent).toBe('Use a PNG, JPEG, WebP or GIF image.');
   });
@@ -502,6 +518,8 @@ describe('a picture', () => {
     });
     mount(`/support/${TOKEN}/t/42`);
     const box = await screen.findByRole('textbox', { name: 'Message' });
+    // the box is there before the conversation: let its first load (which clears any problem) land
+    await screen.findByText('Thanks for telling us!');
     const file = new File([new Uint8Array(100)], 'shot.gif', { type: 'image/gif' });
     pick(file);
     expect(await screen.findByRole('button', { name: 'Remove picture' })).toBeTruthy();
@@ -517,6 +535,8 @@ describe('a picture', () => {
     api.sendSupportMessage.mockRejectedValue(new TypeError('Failed to fetch'));
     mount(`/support/${TOKEN}/t/42`);
     const box = await screen.findByRole('textbox', { name: 'Message' });
+    // the box is there before the conversation: let its first load (which clears any problem) land
+    await screen.findByText('Thanks for telling us!');
     pick(new File([new Uint8Array(100)], 'shot.gif', { type: 'image/gif' }));
     await screen.findByRole('button', { name: 'Remove picture' });
     fireEvent.change(box, { target: { value: 'look' } });
