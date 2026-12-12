@@ -252,7 +252,7 @@ describe('the server look and the dark panel', () => {
     document.documentElement.setAttribute('data-theme', 'light');
     const { unmount } = mount(`/support/${TOKEN}`);
     await screen.findByRole('heading', { name: 'Hi Ferdinand' });
-    expect(document.documentElement.getAttribute('data-theme')).toBe('dark');
+    await waitFor(() => expect(document.documentElement.getAttribute('data-theme')).toBe('dark'));
     expect(document.querySelector('main.sup-panel')).toBeTruthy();
     expect(document.querySelector('.sup-panel .sup-cats')).toBeTruthy();
     unmount();
@@ -265,9 +265,12 @@ describe('the server look and the dark panel', () => {
     );
     const { unmount } = mount(`/support/${TOKEN}`);
     await screen.findByRole('heading', { name: 'Hi Ferdinand' });
-    expect(document.head.querySelector('link[href="/look/pixel.0123456789abcdef.css"]')).toBeTruthy();
-    expect(document.body.classList.contains('has-look')).toBe(true);
-    expect(document.body.classList.contains('has-look-image')).toBe(true);
+    // the look is applied in an effect, which can run after the heading is on screen
+    await waitFor(() =>
+      expect(document.head.querySelector('link[href="/look/pixel.0123456789abcdef.css"]')).toBeTruthy()
+    );
+    await waitFor(() => expect(document.body.classList.contains('has-look')).toBe(true));
+    await waitFor(() => expect(document.body.classList.contains('has-look-image')).toBe(true));
     unmount();
     expect(document.body.classList.contains('has-look-image')).toBe(false);
   });
