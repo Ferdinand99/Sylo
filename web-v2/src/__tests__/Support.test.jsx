@@ -237,6 +237,8 @@ describe('a link that stops working under an open page', () => {
     const { ApiError } = api;
     mount(`/support/${TOKEN}`);
     await screen.findByRole('heading', { name: 'Hi Ferdinand' });
+    // the page subscribes in an effect after the first paint: wait for it before polling
+    await waitFor(() => expect(stream.handlers).toBeTruthy());
     api.getSupport.mockRejectedValue(new ApiError('Not found', { status: 404 }));
     act(() => stream.handlers.onPoll());
     expect(await screen.findByText('This link has been replaced')).toBeTruthy();
@@ -489,6 +491,8 @@ describe('a picture', { timeout: 20000 }, () => {
   it('is refused in the browser when it is over 8 MB, and nothing is sent', async () => {
     mount(`/support/${TOKEN}/t/42`);
     await screen.findByRole('textbox', { name: 'Message' });
+    // the box is there before the conversation: let its first load (which clears any problem) land
+    await screen.findByText('Thanks for telling us!');
     pick(big('huge.gif', 'image/gif'));
     expect((await screen.findByRole('alert')).textContent).toMatch(/larger than 8 MB/);
     expect(document.querySelector('.sup-attached')).toBeNull();
@@ -498,6 +502,8 @@ describe('a picture', { timeout: 20000 }, () => {
   it('is refused when it is not a picture the server takes', async () => {
     mount(`/support/${TOKEN}/t/42`);
     await screen.findByRole('textbox', { name: 'Message' });
+    // the box is there before the conversation: let its first load (which clears any problem) land
+    await screen.findByText('Thanks for telling us!');
     pick(new File(['%PDF'], 'doc.pdf', { type: 'application/pdf' }));
     expect((await screen.findByRole('alert')).textContent).toBe('Use a PNG, JPEG, WebP or GIF image.');
   });
@@ -509,6 +515,8 @@ describe('a picture', { timeout: 20000 }, () => {
     });
     mount(`/support/${TOKEN}/t/42`);
     const box = await screen.findByRole('textbox', { name: 'Message' });
+    // the box is there before the conversation: let its first load (which clears any problem) land
+    await screen.findByText('Thanks for telling us!');
     const file = new File([new Uint8Array(100)], 'shot.gif', { type: 'image/gif' });
     pick(file);
     expect(await screen.findByRole('button', { name: 'Remove picture' })).toBeTruthy();
@@ -524,6 +532,8 @@ describe('a picture', { timeout: 20000 }, () => {
     api.sendSupportMessage.mockRejectedValue(new TypeError('Failed to fetch'));
     mount(`/support/${TOKEN}/t/42`);
     const box = await screen.findByRole('textbox', { name: 'Message' });
+    // the box is there before the conversation: let its first load (which clears any problem) land
+    await screen.findByText('Thanks for telling us!');
     pick(new File([new Uint8Array(100)], 'shot.gif', { type: 'image/gif' }));
     await screen.findByRole('button', { name: 'Remove picture' });
     fireEvent.change(box, { target: { value: 'look' } });
