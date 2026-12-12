@@ -31,9 +31,9 @@
   "author": "Ferdinand99",
   "license": "MIT",
   "dependencies": {
-    "@fluxerjs/collection": "3.4.0",
-    "@fluxerjs/core": "3.4.0",
-    "@fluxerjs/rest": "3.4.0",
+    "@fluxerjs/collection": "3.5.0",
+    "@fluxerjs/core": "3.5.0",
+    "@fluxerjs/rest": "3.5.0",
     "@napi-rs/canvas": "^1.2.1",
     "better-sqlite3": "^13.2.0",
     "cookie-session": "^2.1.1",
@@ -42,7 +42,7 @@
     "ejs": "^7.0.2",
     "express": "^5.3.0",
     "postgres": "^4.1.1",
-    "undici": "8.14.0"
+    "undici": "8.14.1"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
