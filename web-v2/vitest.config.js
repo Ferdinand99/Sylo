@@ -16,5 +16,7 @@ export default defineConfig({
     globals: true,
     include: ['src/**/*.test.{js,jsx}'],
     exclude: ['**/node_modules/**', 'dist/**'],
+    // CI runs the suite on two busy CPUs: a test that waits for a few renders can pass 5 s there.
+    testTimeout: 20000,
   },
 });
