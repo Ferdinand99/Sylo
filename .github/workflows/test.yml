@@ -4,11 +4,24 @@ name: Test
 # release-please.yml so no image is ever built or published without it passing.
 on:
   workflow_call:
+  # Docs, packaging and iOS-only changes don't need the server tests
+  # (the iOS app has its own workflow, ios.yml).
   pull_request:
+    paths-ignore:
+      - '**.md'
+      - 'docs/**'
+      - 'unraid/**'
+      - 'ca_profile.xml'
+      - 'LICENSE'
+      - 'apps/**'
   push:
     branches: [main]
-    # The iOS app has its own workflow (ios.yml).
     paths-ignore:
+      - '**.md'
+      - 'docs/**'
+      - 'unraid/**'
+      - 'ca_profile.xml'
+      - 'LICENSE'
       - 'apps/**'
 
 permissions:
