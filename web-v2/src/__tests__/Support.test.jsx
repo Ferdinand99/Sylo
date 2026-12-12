@@ -9,6 +9,8 @@ import { ago } from '../pages/Support.jsx';
 
 // the whole suite runs on two busy CPUs in CI: a 1 s wait for a role query can run out in jsdom
 configure({ asyncUtilTimeout: 5000 });
+// and give each test more time than one such wait
+vi.setConfig({ testTimeout: 20000 });
 
 vi.mock('../api.js', () => {
   class ApiError extends Error {
@@ -473,7 +475,8 @@ describe('the chat', () => {
   });
 });
 
-describe('a picture', () => {
+// a picture test can take seconds on a slow runner: room for the 5 s query waits
+describe('a picture', { timeout: 20000 }, () => {
   const pick = (file) =>
     fireEvent.change(screen.getByLabelText('Choose a picture'), { target: { files: [file] } });
   const big = (name, type) => {
