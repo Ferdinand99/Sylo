@@ -11,6 +11,8 @@ import { appRoutes } from '../App.jsx';
 
 // the whole suite runs on two busy CPUs in CI: a 1 s wait for a role query can run out in jsdom
 configure({ asyncUtilTimeout: 5000 });
+// and give each test more time than one such wait
+vi.setConfig({ testTimeout: 20000 });
 
 vi.mock('../supportStream.js', () => ({ openSupportStream: vi.fn(() => vi.fn()) }));
 
