@@ -70,6 +70,24 @@ export default function Logging() {
         </div>
 
         <div className="v2-field">
+          <label className="v2-check">
+            <input
+              type="checkbox"
+              checked={Boolean(form.attachDeletedImages)}
+              onChange={(e) => setForm((f) => ({ ...f, attachDeletedImages: e.target.checked }))}
+            />
+            <span>Attach a copy of deleted images</span>
+          </label>
+          <p className="v2-field-hint">
+            When someone deletes a message with pictures, Sylo downloads them (up to four, 8 MB in all) and
+            posts them in the log channel with the entry. Off by default. The copies are visible to everyone
+            who can read the log channel, and a deleted picture may be private or unwanted, so turn this on
+            only if that channel is limited to moderators. A picture the platform has already removed is
+            logged without the copy.
+          </p>
+        </div>
+
+        <div className="v2-field">
           <div className="v2-field-row v2-wrap-row">
             <label>Events to log</label>
             <button type="button" className="v2-btn-ghost" onClick={() => setAll(!allOn)}>

@@ -1,11 +1,26 @@
 // Server logging module: posts member / message / role / channel events to a
 // configured log channel. config shape:
-//   { channel: "<id>", events: { memberJoin, memberLeave, memberBan,
-//     memberUnban, memberTimeout, nickChange, roleChange, messageDelete,
+//   { channel: "<id>", attachDeletedImages: false, events: { memberJoin, memberLeave,
+//     memberBan, memberUnban, memberTimeout, nickChange, roleChange, messageDelete,
 //     messageEdit, messageBulkDelete, roleCreateDelete, channelCreateDelete } }
 import { EmbedBuilder, AuditLogEvent } from 'discord.js';
 import { on } from './dispatch.js';
-import { sendToChannel } from './lib/send.js';
+import { sendToChannel, channelAccess } from './lib/send.js';
+import { log as appLog } from '../lib/log.js';
+import { config as appConfig } from '../config.js';
+import { splitPlatformGuildId } from '../lib/platformId.js';
+import {
+  summariseMessage,
+  deletedMessageFields,
+  attachmentChanges,
+  attachmentChangeFields,
+  truncate,
+  codeSpan,
+  wasEdited,
+  channelLabel,
+  UNKNOWN_CONTENT,
+} from './lib/messageContent.js';
+import { fetchImageCopies } from './lib/deletedImages.js';
 
 const COLORS = { add: 0x3fb950, remove: 0xf85149, edit: 0xd29922, info: 0x4aa3df };
 
@@ -27,17 +42,30 @@ export const LOG_EVENTS = [
 
 const want = (config, key) => Boolean(config?.channel) && config?.events?.[key];
 
-function log(guildId, config, embed) {
-  return sendToChannel(guildId, config.channel, { embeds: [embed.setTimestamp(Date.now())] });
+/**
+ * The settings as stored. `attachDeletedImages` is on only for a real `true`. Given a `prev`, an input that
+ * does not mention it keeps the stored value (a client that does not know the option, such as the iOS app);
+ * without one, a missing value is off (an undo to a config from before the option existed).
+ * @param {any} input
+ * @param {any} [prev]  what is stored now, for a save that may leave the option out
+ */
+export function normaliseLoggingConfig(input, prev) {
+  const isId = (v) => /^\d{17,20}$/.test(v ?? '');
+  const attach =
+    input?.attachDeletedImages === undefined ? prev?.attachDeletedImages : input.attachDeletedImages;
+  return {
+    channel: isId(input?.channel) ? input.channel : '',
+    attachDeletedImages: attach === true,
+    events: Object.fromEntries(LOG_EVENTS.map(([key]) => [key, Boolean(input?.events?.[key])])),
+  };
+}
+
+function log(guildId, config, embed, extra = {}) {
+  return sendToChannel(guildId, config.channel, { embeds: [embed.setTimestamp(Date.now())], ...extra });
 }
 
 function base(color, title) {
   return new EmbedBuilder().setColor(color).setTitle(title);
-}
-
-function truncate(text, max = 1024) {
-  if (!text) return '*none*';
-  return text.length > max ? `${text.slice(0, max - 1)}…` : text;
 }
 
 // --- member events -------------------------------------------------------
@@ -148,28 +176,106 @@ on('logging', 'guildMemberUpdate', ({ old: o, new: n }, config, guildId) => {
 
 // --- message events ----------------------------------------------------
 
+/**
+ * Post the log entry for a deleted message: its text, and what it carried besides (attachments, stickers,
+ * embeds). With the "attach a copy of deleted images" option on, the images are fetched first (see
+ * lib/deletedImages.js for the limits) and go along as files; whatever cannot be had is named in the entry.
+ * The permission to attach files is checked before anything is downloaded.
+ * @param {any} message
+ * @param {any} config
+ * @param {string} guildId
+ * @param {{ download?: Function, limits?: object, intentMessageContent?: boolean }} [opts]  for tests
+ */
+export async function logDeletedMessage(message, config, guildId, opts = {}) {
+  const summary = summariseMessage(message);
+  // Discord sends no text of other people's messages to a bot without the Message Content intent.
+  const intent = opts.intentMessageContent ?? appConfig.intentMessageContent;
+  const contentAvailable = !(splitPlatformGuildId(guildId)?.platform === 'discord' && intent === false);
+  const build = (notes) => {
+    const embed = base(COLORS.remove, 'Message deleted')
+      .setDescription(`In ${channelLabel(message)} by ${message.author?.tag ?? 'unknown'}`)
+      .addFields(...deletedMessageFields(summary, { contentAvailable }));
+    if (notes.length) embed.addFields({ name: 'Image copies', value: truncate(notes.join('\n')) });
+    return embed;
+  };
+  const notAttached = (name, reason) => `Not attached: ${codeSpan(name)} (${reason})`;
+
+  const notes = [];
+  let files = [];
+  const images = summary.attachments.filter((a) => a.kind === 'image');
+  if (config.attachDeletedImages === true && images.length) {
+    try {
+      const access = await channelAccess(guildId, config.channel);
+      if (!access.usable) {
+        // The entry cannot be posted either: nothing is downloaded for it.
+        return false;
+      }
+      if (!access.canAttach) {
+        notes.push('Not attached: Sylo does not have the Attach Files permission in the log channel.');
+      } else {
+        const copies = await fetchImageCopies(summary.attachments, { guildId, ...opts });
+        files = copies.files;
+        if (files.length)
+          notes.push(`Attached below: ${files.length} ${files.length === 1 ? 'image' : 'images'}.`);
+        for (const s of copies.skipped) notes.push(notAttached(s.name, s.reason));
+      }
+    } catch (err) {
+      appLog.warn('logging', 'copying deleted images failed:', err);
+      notes.push('Not attached: the copy could not be made.');
+    }
+  }
+
+  const sent = await log(guildId, config, build(notes), files.length ? { files } : {});
+  // The channel refused the files (whatever the reason): the entry is still worth more without them.
+  if (!sent && files.length) {
+    return log(
+      guildId,
+      config,
+      build([
+        ...notes.filter((n) => !n.startsWith('Attached')),
+        'Not attached: the log channel did not accept the files.',
+      ])
+    );
+  }
+  return sent;
+}
+
 on('logging', 'messageDelete', (message, config, guildId) => {
   if (!want(config, 'messageDelete') || message.author?.bot) return;
-  return log(
-    guildId,
-    config,
-    base(COLORS.remove, 'Message deleted')
-      .setDescription(`In ${message.channel} by ${message.author ? message.author.tag : 'unknown'}`)
-      .addFields({ name: 'Content', value: truncate(message.content) })
-  );
+  // The copies take a moment to download: the entry is posted when they are in, but nothing else waits for it.
+  if (config.attachDeletedImages === true) {
+    void logDeletedMessage(message, config, guildId).catch((err) =>
+      appLog.error('module:logging', 'messageDelete entry failed:', err)
+    );
+    return;
+  }
+  return logDeletedMessage(message, config, guildId);
 });
 
 on('logging', 'messageUpdate', ({ old: o, new: n }, config, guildId) => {
-  if (!want(config, 'messageEdit') || n.author?.bot || o.content === n.content) return;
+  if (!want(config, 'messageEdit') || n.author?.bot) return;
+  // `o` is the message as it was before the edit: null (Fluxer) or a partial (discord.js) when Sylo never had it.
+  const before = typeof o?.content === 'string' ? o.content : null;
+  const after = typeof n.content === 'string' ? n.content : null;
+  // Without the old message an update could be anything (a link preview, a pin): only an edit is logged.
+  if (before === null && !wasEdited(n)) return;
+  const fields = [];
+  if (before !== after) {
+    fields.push(
+      { name: 'Before', value: before === null ? UNKNOWN_CONTENT : truncate(before) },
+      { name: 'After', value: after === null ? UNKNOWN_CONTENT : truncate(after) }
+    );
+  }
+  fields.push(...attachmentChangeFields(attachmentChanges(o, n)));
+  if (!fields.length) return;
   return log(
     guildId,
     config,
     base(COLORS.edit, 'Message edited')
-      .setDescription(`In ${n.channel} by ${n.author?.tag} · [jump](${n.url})`)
-      .addFields(
-        { name: 'Before', value: truncate(o.content) },
-        { name: 'After', value: truncate(n.content) }
+      .setDescription(
+        `In ${channelLabel(n)} by ${n.author?.tag ?? 'unknown'}${n.url ? ` · [jump](${n.url})` : ''}`
       )
+      .addFields(...fields)
   );
 });
 

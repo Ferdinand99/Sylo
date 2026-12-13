@@ -49,7 +49,7 @@ import { normaliseIntroductionsConfig, cancelIntroductionSessions } from '../../
 import { normaliseInviteTrackerConfig, primeGuild as primeInviteCache } from '../../modules/inviteTracker.js';
 import { normaliseKickConfig } from '../../modules/kickAlerts.js';
 import { normaliseLevelingConfig } from '../../modules/leveling.js';
-import { LOG_EVENTS } from '../../modules/logging.js';
+import { normaliseLoggingConfig } from '../../modules/logging.js';
 import { normaliseModerationConfig } from '../../modules/moderation.js';
 import { normalisePollsConfig } from '../../modules/polls.js';
 import { normaliseQuoteBoardConfig } from '../../modules/quoteBoard.js';
@@ -414,10 +414,7 @@ const IMPORTERS = {
     after: (guild, { config }) => background('honeypot messages', ensureHoneypotMessages(guild, config)),
   },
   logging: {
-    prepare: (c) => ({
-      channel: SNOWFLAKE.test(c.channel ?? '') ? c.channel : '',
-      events: Object.fromEntries(LOG_EVENTS.map(([key]) => [key, Boolean(c.events?.[key])])),
-    }),
+    prepare: (c, prev) => normaliseLoggingConfig(c, prev),
   },
   'free-games': {
     prepare: (c) => ({

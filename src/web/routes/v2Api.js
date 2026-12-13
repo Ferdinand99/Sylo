@@ -284,7 +284,7 @@ import { getCounting, setCount, resetCount } from '../../db/counting.js';
 import { listCountingPenalties } from '../../db/countingPenalties.js';
 import { releaseCountingPenalty, normaliseCountingConfig, validCount } from '../../modules/counting.js';
 import { normaliseAutoReact, AUTO_REACT_MODES, AUTO_REACT_ROLE_ACTIONS } from '../../modules/autoReact.js';
-import { LOG_EVENTS } from '../../modules/logging.js';
+import { LOG_EVENTS, normaliseLoggingConfig } from '../../modules/logging.js';
 import {
   normaliseVerificationConfig,
   VERIFY_MODES,
@@ -2005,6 +2005,7 @@ router.get(
     res.json({
       config: {
         channel: cfg.channel || '',
+        attachDeletedImages: Boolean(cfg.attachDeletedImages),
         events: Object.fromEntries(LOG_EVENTS.map(([key]) => [key, Boolean(cfg.events?.[key])])),
       },
       channels: guildTextChannels(req.guild),
@@ -2016,10 +2017,9 @@ router.get(
 router.post(
   '/guilds/:guildId/modules/logging/config',
   asyncHandler(async (req, res) => {
-    const config = {
-      channel: /^\d{17,20}$/.test(req.body.channel ?? '') ? req.body.channel : '',
-      events: Object.fromEntries(LOG_EVENTS.map(([key]) => [key, Boolean(req.body.events?.[key])])),
-    };
+    // The iOS app does not send attachDeletedImages: a save from it keeps the stored value.
+    const { config: prev } = await getGuildModule(req.guild.id, 'logging');
+    const config = normaliseLoggingConfig(req.body, prev);
     await setGuildModule(req.guild.id, 'logging', { config });
     await recordAudit(req.guild.id, {
       actor: moderatorDisplayName(req),

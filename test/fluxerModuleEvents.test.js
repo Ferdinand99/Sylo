@@ -10,7 +10,7 @@ const RAW = '900000000000000060';
 const KEY = `fluxer:${RAW}`;
 const BOT = '555555555555555555';
 
-function setup() {
+function setup({ loggingWanted = async () => true } = {}) {
   const calls = [];
   const purged = [];
   const client = new EventEmitter();
@@ -21,6 +21,7 @@ function setup() {
   registerFluxerModuleEvents(client, {
     dispatch: async (event, key, payload) => calls.push({ event, key, payload }),
     purge: async (key) => purged.push(key),
+    loggingWanted,
   });
   const fire = async (event, ...args) => {
     client.emit(event, ...args);
@@ -89,6 +90,83 @@ test('message update and delete are keyed, a delete without a guild is ignored',
       ['messageDelete', KEY],
     ]
   );
+});
+
+const withFile = (id, over = {}) => ({
+  id,
+  guildId: RAW,
+  channelId: 'c1',
+  partial: false,
+  content: '',
+  author: { id: 'u1', bot: false },
+  attachments: new Map([
+    ['f', { id: 'f', filename: 'cat.png', contentType: 'image/png', size: 2048, url: 'u' }],
+  ]),
+  stickers: [{ name: 'Wave' }],
+  embeds: [],
+  ...over,
+});
+const deleted = (calls) => calls.filter((c) => c.event === 'messageDelete').map((c) => c.payload);
+
+test("a delete carries the files, stickers and embeds the message had (the SDK's delete event drops them)", async () => {
+  const { calls, fire } = setup();
+  await fire('messageCreate', withFile('m1'));
+  const partial = { id: 'm1', guildId: RAW, partial: true, content: '', author: { id: 'u1' } };
+  await fire('messageDelete', partial);
+  const sent = deleted(calls)[0];
+  assert.equal(sent.id, 'm1');
+  assert.equal(sent.partial, true);
+  assert.equal(sent.attachments[0].name, 'cat.png');
+  assert.equal(sent.attachments[0].kind, 'image');
+  assert.equal(sent.stickers[0].name, 'Wave');
+
+  // Used up: a second delete of the same id (or a message never seen) goes through as it is.
+  await fire('messageDelete', partial);
+  assert.equal(deleted(calls)[1], partial);
+});
+
+test('files are remembered only for a server whose logging reports deleted or edited messages', async () => {
+  const asked = [];
+  const { calls, fire } = setup({
+    loggingWanted: async (key) => {
+      asked.push(key);
+      return false;
+    },
+  });
+  await fire('messageCreate', withFile('m1'));
+  await fire('messageUpdate', withFile('m1'), withFile('m1'));
+  const partial = { id: 'm1', guildId: RAW, partial: true, content: '' };
+  await fire('messageDelete', partial);
+  assert.equal(deleted(calls)[0], partial, 'nothing was kept, so nothing is put back');
+  assert.ok(asked.length >= 2 && asked.every((k) => k === KEY));
+});
+
+test('a direct message is not remembered', async () => {
+  const asked = [];
+  const { calls, fire } = setup({
+    loggingWanted: async (key) => {
+      asked.push(key);
+      return true;
+    },
+  });
+  await fire('messageCreate', withFile('dm1', { guildId: null }));
+  assert.deepEqual(asked, []);
+  const partial = { id: 'dm1', guildId: RAW, partial: true, content: '' };
+  await fire('messageDelete', partial);
+  assert.equal(deleted(calls)[0], partial);
+});
+
+test('a bulk delete and leaving the server clear what was remembered', async () => {
+  const { calls, fire } = setup();
+  await fire('messageCreate', withFile('b1'));
+  await fire('messageCreate', withFile('b2'));
+  await fire('messageDeleteBulk', { ids: ['b1'], channelId: 'c1', guildId: RAW });
+  await fire('guildDelete', { id: RAW, name: 'Gone' });
+  for (const id of ['b1', 'b2']) {
+    const partial = { id, guildId: RAW, partial: true, content: '' };
+    await fire('messageDelete', partial);
+    assert.equal(deleted(calls).at(-1), partial, `${id} was forgotten`);
+  }
 });
 
 test('bulk delete becomes a Map of partial messages plus the channel', async () => {
@@ -306,4 +384,24 @@ test('a lifted ban ends the temporary-ban timer even when no module handles the 
   const { fire } = setup();
   await fire('guildBanRemove', { guildId: RAW, user: { id: 'u3' } });
   assert.equal(await getTempBan(KEY, 'u3'), null);
+});
+
+test('by default the bridge asks the stored logging settings, and only a server that logs deletes or edits is remembered', async () => {
+  const { setGuildModule } = await import('../src/db/modules.js');
+  const { calls, fire } = setup({ loggingWanted: null });
+  const msg = (id, guildId) => withFile(id, { guildId });
+  const partial = (id) => ({ id, guildId: RAW, partial: true, content: '' });
+
+  await fire('messageCreate', msg('d1', RAW));
+  await fire('messageDelete', partial('d1'));
+  assert.ok(!('attachments' in deleted(calls)[0]), 'logging is off: nothing was kept');
+
+  await setGuildModule(KEY, 'logging', {
+    enabled: true,
+    config: { channel: '100000000000000001', events: { messageEdit: true } },
+  });
+  const { calls: calls2, fire: fire2 } = setup({ loggingWanted: null });
+  await fire2('messageCreate', msg('d2', RAW));
+  await fire2('messageDelete', partial('d2'));
+  assert.equal(deleted(calls2)[0].attachments[0].name, 'cat.png');
 });

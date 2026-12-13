@@ -43,7 +43,7 @@ import { normaliseInviteTrackerConfig, primeGuild as primeInviteCache } from '..
 import { normaliseIntroductionsConfig } from '../../modules/introductions.js';
 import { normaliseKickConfig } from '../../modules/kickAlerts.js';
 import { normaliseLevelingConfig } from '../../modules/leveling.js';
-import { LOG_EVENTS } from '../../modules/logging.js';
+import { normaliseLoggingConfig } from '../../modules/logging.js';
 import { normaliseModerationConfig } from '../../modules/moderation.js';
 import { normalisePollsConfig } from '../../modules/polls.js';
 import { normaliseQuoteBoardConfig } from '../../modules/quoteBoard.js';
@@ -202,10 +202,8 @@ export const UNDOABLE = {
       normaliseLevelingConfig({ ...cfg, publicLeaderboard: prev.publicLeaderboard !== false }),
   },
   logging: {
-    normalise: (cfg) => ({
-      channel: isId(cfg.channel) ? cfg.channel : '',
-      events: Object.fromEntries(LOG_EVENTS.map(([key]) => [key, Boolean(cfg.events?.[key])])),
-    }),
+    // No `prev`: a config without the image-copies option (from before it existed) turns it off, as an undo restores.
+    normalise: (cfg) => normaliseLoggingConfig(cfg),
   },
   moderation: { normalise: (cfg) => normaliseModerationConfig(cfg) },
   polls: {
