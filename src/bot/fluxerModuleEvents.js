@@ -31,7 +31,7 @@ function makeLoggingWanted() {
     const now = Date.now();
     const hit = cache.get(key);
     if (hit && now - hit.at < WANTED_TTL_MS) return hit.value;
-    let value = false;
+    let value;
     try {
       const { enabled, config } = await getGuildModule(key, 'logging');
       value = Boolean(
