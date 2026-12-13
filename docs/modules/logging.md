@@ -20,7 +20,6 @@ Moderator page).
 - **Events** — member join, member leave, member ban, member unban, member
   timeout, nickname change, role change (per member), message delete, message
   edit, bulk message delete, role create/delete, channel create/delete.
-
 - **Attach a copy of deleted images** — off by default. See below.
 
 ## What a deleted or edited message shows
