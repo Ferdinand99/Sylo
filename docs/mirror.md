@@ -136,7 +136,7 @@ copied) are cleared, and the report counts them. Set them again on the Fluxer se
 Fluxer's permissions are laid out like Discord's, so most map one to one, including the thread permissions (Manage
 Threads, Create Public and Private Threads, Send Messages in Threads). Discord permissions that Fluxer does not
 have are dropped, and the preview and the report name them wherever they were dropped: View Server Insights,
-Use Application Commands, Request to Speak, Manage Events, Use Activities, View Creator Analytics, Use
+Use Application Commands, Manage Events, Use Activities, View Creator Analytics, Use
 Soundboard, Create Events, Use External Sounds, Send Voice Messages, Set Voice Channel Status, Create Polls and Use
 External Apps. Two Fluxer permissions have no Discord counterpart (Update RTC Region and View Channel Members): the
 mirror never touches them, so a role or channel that already holds them on Fluxer keeps them.
