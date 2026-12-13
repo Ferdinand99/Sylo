@@ -11,19 +11,48 @@ import { fluxerReactionAdd } from '../platform/fluxerEvents.js';
 import { beginModeration } from '../modules/lib/messageModeration.js';
 import { log } from '../lib/log.js';
 import { MessageSnapshots } from '../modules/lib/messageContent.js';
+import { getGuildModule } from '../db/modules.js';
 import { syncAdminSnapshot, syncNewOwner } from './lib/adminSnapshot.js';
 import { noteGuildJoin } from './lib/guildJoins.js';
 import { restoreOldRoles } from '../platform/compat.js';
 
 const keyOf = (rawGuildId) => (rawGuildId ? makePlatformGuildId('fluxer', rawGuildId) : null);
 
+const WANTED_TTL_MS = 30_000;
+
+/**
+ * Does this server's logging report deleted or edited messages? Asked for every message, so the answer is
+ * kept for 30 seconds. A settings change takes up to that long to reach what the bridge remembers.
+ */
+function makeLoggingWanted() {
+  /** @type {Map<string, { at: number, value: boolean }>} */
+  const cache = new Map();
+  return async (key) => {
+    const now = Date.now();
+    const hit = cache.get(key);
+    if (hit && now - hit.at < WANTED_TTL_MS) return hit.value;
+    let value = false;
+    try {
+      const { enabled, config } = await getGuildModule(key, 'logging');
+      value = Boolean(
+        enabled && config?.channel && (config.events?.messageDelete || config.events?.messageEdit)
+      );
+    } catch {
+      value = false;
+    }
+    if (cache.size > 5000) cache.clear();
+    cache.set(key, { at: now, value });
+    return value;
+  };
+}
+
 /**
  * @param {import('node:events').EventEmitter & { user?: any, channels?: any, users?: any }} client
- * @param {{ dispatch?: typeof realDispatch, purge?: typeof purgeGuild, isCommand?: (message: any) => boolean | Promise<boolean>, voice?: { track: Function } }} [opts]
+ * @param {{ dispatch?: typeof realDispatch, purge?: typeof purgeGuild, isCommand?: (message: any) => boolean | Promise<boolean>, voice?: { track: Function }, loggingWanted?: (guildKey: string) => boolean | Promise<boolean> }} [opts]
  */
 export function registerFluxerModuleEvents(
   client,
-  { dispatch = realDispatch, purge = purgeGuild, isCommand = () => false, voice } = {}
+  { dispatch = realDispatch, purge = purgeGuild, isCommand = () => false, voice, loggingWanted } = {}
 ) {
   // Run a handler without letting a throw or rejection escape into the gateway.
   const on = (event, handler) =>
@@ -35,7 +64,13 @@ export function registerFluxerModuleEvents(
       }
     });
   // What a message held (files, stickers, embeds): the SDK's delete event no longer has it (see MessageSnapshots).
+  // Only kept for servers whose logging reports deleted or edited messages.
   const snapshots = new MessageSnapshots();
+  const wanted = loggingWanted ?? makeLoggingWanted();
+  const noteMessage = async (message) => {
+    const key = keyOf(message?.guildId);
+    if (key && (await wanted(key))) snapshots.note(message);
+  };
   const send = (name, rawGuildId, payload) => {
     const key = keyOf(rawGuildId);
     return key ? dispatch(name, key, payload) : undefined;
@@ -85,17 +120,18 @@ export function registerFluxerModuleEvents(
 
   on('messageDelete', (message) => send('messageDelete', message.guildId, snapshots.restore(message)));
   on('messageDeleteBulk', ({ ids, channelId, guildId }) => {
+    snapshots.forget(ids);
     const channel = client.channels.get?.(channelId) ?? client.channels.cache?.get(channelId) ?? null;
     const messages = new Map(ids.map((id) => [id, { id, channelId, guildId, partial: true }]));
     return send('messageDeleteBulk', guildId, { messages, channel });
   });
-  on('messageUpdate', (oldMessage, newMessage) => {
-    snapshots.note(newMessage);
+  on('messageUpdate', async (oldMessage, newMessage) => {
+    await noteMessage(newMessage);
     return send('messageUpdate', newMessage.guildId, { old: oldMessage, new: newMessage });
   });
   on('messageCreate', async (message) => {
     if (!message.guildId) return;
-    snapshots.note(message);
+    await noteMessage(message);
     // `messageCreateAny` also carries bot / app / webhook messages — only the
     // sticky module opts into those. `messageCreate` stays human-only.
     // A command is not chat: AFK, leveling and counting never see one. It is still a
@@ -132,6 +168,7 @@ export function registerFluxerModuleEvents(
     // Also fires when a guild merely becomes unavailable; don't wipe data then.
     if (guild.available === false) return;
     const key = keyOf(guild.id);
+    snapshots.forgetGuild(guild.id);
     await purge(key);
     log.info('fluxer', `Left guild ${key} (${guild.name ?? 'unknown'}) — purged stored data`);
   });

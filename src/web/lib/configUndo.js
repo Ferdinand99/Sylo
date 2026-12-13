@@ -202,7 +202,8 @@ export const UNDOABLE = {
       normaliseLevelingConfig({ ...cfg, publicLeaderboard: prev.publicLeaderboard !== false }),
   },
   logging: {
-    normalise: (cfg, { prev }) => normaliseLoggingConfig(cfg, prev),
+    // No `prev`: a config without the image-copies option (from before it existed) turns it off, as an undo restores.
+    normalise: (cfg) => normaliseLoggingConfig(cfg),
   },
   moderation: { normalise: (cfg) => normaliseModerationConfig(cfg) },
   polls: {

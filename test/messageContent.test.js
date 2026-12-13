@@ -8,6 +8,9 @@ import {
   attachmentChanges,
   attachmentChangeFields,
   MessageSnapshots,
+  wasEdited,
+  channelLabel,
+  CONTENT_UNAVAILABLE,
   UNKNOWN_CONTENT,
 } from '../src/modules/lib/messageContent.js';
 
@@ -259,4 +262,71 @@ test('snapshots: an edit that removes the files forgets them, and the list is bo
   assert.deepEqual([...snaps.items.keys()], ['b', 'd']);
   snaps.note({ id: 'q', partial: true }); // a partial update says nothing
   assert.equal(snaps.items.size, 2);
+});
+
+test('a link preview that repeats a link in the text is not listed, other embeds are', () => {
+  const m = discordMessage({
+    content: 'see https://example.com/a for details',
+    embeds: [
+      { title: 'Example', url: 'https://example.com/a', data: { type: 'link' } },
+      { title: 'A bot embed', data: { type: 'rich' } },
+    ],
+  });
+  const summary = summariseMessage(m);
+  assert.deepEqual(
+    summary.embeds.map((e) => e.title),
+    ['A bot embed']
+  );
+  // The text is unknown: nothing says the link was in it, so the preview is listed.
+  const partial = summariseMessage({ partial: true, content: null, embeds: m.embeds });
+  assert.equal(partial.embeds.length, 2);
+});
+
+test('text the platform does not send is told apart from a message without text', () => {
+  const empty = summariseMessage(discordMessage());
+  assert.equal(deletedMessageFields(empty, { contentAvailable: false })[0].value, CONTENT_UNAVAILABLE);
+  assert.equal(deletedMessageFields(empty)[0].value, '*No text*');
+  const withFile = summariseMessage(
+    discordMessage({ attachments: attachments(att('a1', 'cat.png', 'image/png', 1)) })
+  );
+  assert.equal(deletedMessageFields(withFile, { contentAvailable: false })[0].value, CONTENT_UNAVAILABLE);
+  // Text that arrived is shown as it is.
+  assert.equal(
+    deletedMessageFields(summariseMessage(discordMessage({ content: 'hi' })), { contentAvailable: false })[0]
+      .value,
+    'hi'
+  );
+});
+
+test('wasEdited and channelLabel read both platforms', () => {
+  assert.equal(wasEdited({ editedTimestamp: 1700000000000 }), true);
+  assert.equal(wasEdited({ editedAt: new Date() }), true);
+  assert.equal(wasEdited({ editedTimestamp: null, editedAt: null }), false);
+  assert.equal(wasEdited(null), false);
+  assert.equal(channelLabel({ channel: '<#1>', channelId: '2' }), '<#1>');
+  assert.equal(channelLabel({ channel: null, channelId: '2' }), '<#2>');
+  assert.equal(channelLabel({}), 'a channel');
+});
+
+test('snapshots: forget by id and by server', () => {
+  const snaps = new MessageSnapshots();
+  const withFile = (id, guildId) => ({
+    id,
+    guildId,
+    partial: false,
+    content: '',
+    attachments: [att(id, `${id}.png`, 'image/png', 1)],
+    stickers: [],
+    embeds: [],
+  });
+  for (const [id, g] of [
+    ['a', 'g1'],
+    ['b', 'g1'],
+    ['c', 'g2'],
+  ])
+    snaps.note(withFile(id, g));
+  snaps.forget(['a', 'missing']);
+  assert.deepEqual([...snaps.items.keys()], ['b', 'c']);
+  snaps.forgetGuild('g1');
+  assert.deepEqual([...snaps.items.keys()], ['c']);
 });

@@ -93,7 +93,10 @@ export function summariseMessage(message) {
   const textKnown = typeof content === 'string';
   const attachments = toList(message?.attachments).map(describeAttachment);
   const stickers = toList(message?.stickers ?? message?.stickerItems).map(describeSticker);
-  const embeds = toList(message?.embeds).map(describeEmbed);
+  // A link preview repeats a link that is in the text: only embeds that add something are listed.
+  const embeds = toList(message?.embeds)
+    .map(describeEmbed)
+    .filter((e) => !(textKnown && e.url && content.includes(e.url)));
   return {
     textKnown,
     text: textKnown ? content : '',
@@ -105,7 +108,7 @@ export function summariseMessage(message) {
 }
 
 /** A file name as a code span: no backticks or line breaks in it, so it cannot break out of the field. */
-const codeSpan = (name, max = 80) => {
+export const codeSpan = (name, max = 80) => {
   const clean = String(name).replace(/[`\r\n]+/g, "'");
   return `\`${clean.length > max ? `${clean.slice(0, max - 1)}…` : clean}\``;
 };
@@ -149,18 +152,24 @@ export const UNKNOWN_CONTENT = "*Content unknown — the message wasn't in Sylo'
 const UNKNOWN_TEXT = "*Text unknown — the message wasn't in Sylo's cache*";
 const NO_TEXT = '*No text*';
 
+/** The note for text the platform keeps from Sylo (Discord without the Message Content intent). */
+export const CONTENT_UNAVAILABLE = '*Content not available (Message Content intent is off)*';
+
 /**
  * The embed fields for a deleted message: the text (or why there is none), then the attachments, stickers
  * and embeds it carried.
  * @param {ReturnType<typeof summariseMessage>} summary
+ * @param {{ contentAvailable?: boolean }} [opts]  false when the platform sends no message text to this bot
  * @returns {{ name: string, value: string }[]}
  */
-export function deletedMessageFields(summary) {
+export function deletedMessageFields(summary, { contentAvailable = true } = {}) {
   const fields = [];
   if (!summary.textKnown) {
     fields.push({ name: 'Content', value: summary.hasExtras ? UNKNOWN_TEXT : UNKNOWN_CONTENT });
   } else if (summary.text) {
     fields.push({ name: 'Content', value: truncate(summary.text) });
+  } else if (!contentAvailable) {
+    fields.push({ name: 'Content', value: CONTENT_UNAVAILABLE });
   } else if (!summary.hasExtras) {
     fields.push({ name: 'Content', value: NO_TEXT });
   }
@@ -184,6 +193,13 @@ export function deletedMessageFields(summary) {
   }
   return fields;
 }
+
+/** Was this message edited? discord.js has `editedTimestamp`, the Fluxer SDK `editedAt`. */
+export const wasEdited = (message) => Boolean(message?.editedTimestamp ?? message?.editedAt);
+
+/** The channel as text for an entry's first line: the object, or a mention by id when it was not cached. */
+export const channelLabel = (message) =>
+  message?.channel ?? (message?.channelId ? `<#${message.channelId}>` : 'a channel');
 
 const keyOf = (a) => a.id || a.url || a.name;
 
@@ -231,7 +247,7 @@ export function attachmentChangeFields(changes) {
 export class MessageSnapshots {
   constructor(max = 2000) {
     this.max = max;
-    /** @type {Map<string, { attachments: object[], stickers: object[], embeds: object[] }>} */
+    /** @type {Map<string, { guildId: string | null, attachments: object[], stickers: object[], embeds: object[] }>} */
     this.items = new Map();
   }
 
@@ -242,7 +258,7 @@ export class MessageSnapshots {
     const { attachments, stickers, embeds, hasExtras } = summariseMessage(message);
     this.items.delete(id);
     if (!hasExtras) return;
-    this.items.set(id, { attachments, stickers, embeds });
+    this.items.set(id, { guildId: message.guildId ?? null, attachments, stickers, embeds });
     if (this.items.size > this.max) this.items.delete(this.items.keys().next().value);
   }
 
@@ -256,5 +272,15 @@ export class MessageSnapshots {
       stickers: { value: snap.stickers, enumerable: true },
       embeds: { value: snap.embeds, enumerable: true },
     });
+  }
+
+  /** Forget these messages (a bulk delete does not log their files). */
+  forget(ids) {
+    for (const id of ids) this.items.delete(id);
+  }
+
+  /** Forget everything of one server (Sylo was removed from it). */
+  forgetGuild(guildId) {
+    for (const [id, snap] of this.items) if (snap.guildId === guildId) this.items.delete(id);
   }
 }

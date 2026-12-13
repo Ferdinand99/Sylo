@@ -280,3 +280,18 @@ test('channel and role ids in a change get their names, and nothing else does', 
   });
   assert.deepEqual(names, { [CH.general]: '#general', [ROLE.member]: '@Member' });
 });
+
+test('logging: turned on from a config without the image-copies option, an undo turns it off', async () => {
+  // Saved before the option existed: no key. Then switched on.
+  const earlier = { channel: CH.general, events: { messageDelete: true } };
+  await setGuildModule(G, 'logging', { config: earlier });
+  await runWithCapture(async () => {
+    await setGuildModule(G, 'logging', { config: { ...earlier, attachDeletedImages: true } });
+    await recordAudit(G, { actor: 'Ann', action: 'module:logging', detail: 'settings saved' });
+  });
+  const row = (await listAuditPage(G, { limit: 1 })).rows[0];
+  const entry = await getAuditEntry(G, row.id);
+  assert.equal((await getGuildModule(G, 'logging')).config.attachDeletedImages, true);
+  await undoModule(guild, 'logging', entry.change);
+  assert.equal((await getGuildModule(G, 'logging')).config.attachDeletedImages, false);
+});

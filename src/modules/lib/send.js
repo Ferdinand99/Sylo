@@ -24,6 +24,24 @@ async function usableChannel(guildId, channelId) {
 }
 
 /**
+ * Can Sylo post in this channel, and attach files there? Never throws. A platform that does not report
+ * permissions counts as allowing files (the send then tells).
+ * @returns {Promise<{ usable: boolean, canAttach: boolean }>}
+ */
+export async function channelAccess(guildId, channelId) {
+  const channel = await usableChannel(guildId, channelId);
+  if (!channel) return { usable: false, canAttach: false };
+  try {
+    const parsed = splitPlatformGuildId(guildId);
+    const me = clientFor(parsed.platform)?.guilds.cache.get(parsed.rawId)?.members.me;
+    const perms = me ? channel.permissionsFor(me) : null;
+    return { usable: true, canAttach: perms ? perms.has('AttachFiles') : true };
+  } catch {
+    return { usable: true, canAttach: true };
+  }
+}
+
+/**
  * Send to a channel and return a reference to the message, or null on any
  * failure (missing channel, no permission, …). Never throws.
  * @returns {Promise<{ channelId: string, messageId: string } | null>}

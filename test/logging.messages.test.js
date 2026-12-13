@@ -14,13 +14,16 @@ const LOG_CH = '910000000000000451';
 
 let sent;
 let failFiles;
+let allowAttach;
 beforeEach(() => {
   sent = [];
   failFiles = false;
+  allowAttach = true;
   const channel = {
     id: LOG_CH,
     isTextBased: () => true,
-    permissionsFor: () => ({ has: () => true }),
+    // The send check asks for a list (view, send, embed); the file check for 'AttachFiles' alone.
+    permissionsFor: () => ({ has: (p) => (Array.isArray(p) ? true : p !== 'AttachFiles' || allowAttach) }),
     send: async (payload) => {
       if (failFiles && payload.files) throw new Error('Missing Permissions');
       sent.push(payload);
@@ -29,7 +32,7 @@ beforeEach(() => {
   };
   const guild = {
     id: GID,
-    members: {},
+    members: { me: { id: 'bot' } },
     channels: { cache: new Map([[LOG_CH, channel]]), fetch: async () => channel },
   };
   runtime.clients.discord = { guilds: { cache: new Map([[GID, guild]]) } };
@@ -51,7 +54,7 @@ const att = (id, name, contentType, size) => ({
   name,
   contentType,
   size,
-  url: `https://cdn.example/${name}`,
+  url: `https://cdn.discordapp.com/attachments/1/2/${name}`,
 });
 const message = (over = {}) => ({
   id: '1',
@@ -65,7 +68,11 @@ const message = (over = {}) => ({
   ...over,
 });
 const withFiles = (...list) => new Map(list.map((a) => [a.id, a]));
-const png = (bytes) => ({ ok: true, status: 200, body: Buffer.alloc(bytes, 7) });
+const PNG_HEAD = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+const png = (bytes) => ({
+  status: 200,
+  body: Buffer.concat([Buffer.from(PNG_HEAD), Buffer.alloc(Math.max(0, bytes - 8), 7)]),
+});
 
 test('the image copies are off by default and stay as saved when an input does not say', () => {
   assert.equal(normaliseLoggingConfig({}).attachDeletedImages, false);
@@ -76,7 +83,11 @@ test('the image copies are off by default and stay as saved when an input does n
     normaliseLoggingConfig({ attachDeletedImages: false }, { attachDeletedImages: true }).attachDeletedImages,
     false
   );
-  assert.equal(normaliseLoggingConfig({ attachDeletedImages: 'yes' }).attachDeletedImages, true);
+  // Only a real true turns it on: the text "false" (an import) and other truthy values do not.
+  assert.equal(normaliseLoggingConfig({ attachDeletedImages: 'false' }).attachDeletedImages, false);
+  assert.equal(normaliseLoggingConfig({ attachDeletedImages: 'yes' }).attachDeletedImages, false);
+  assert.equal(normaliseLoggingConfig({ attachDeletedImages: 1 }).attachDeletedImages, false);
+  assert.equal(normaliseLoggingConfig({}, { attachDeletedImages: 'true' }).attachDeletedImages, false);
   assert.equal(normaliseLoggingConfig({ channel: 'nope' }).channel, '');
 });
 
@@ -127,7 +138,7 @@ test('option on: a copy of the image goes with the entry', async () => {
   });
   assert.equal(sent.length, 1);
   assert.equal(sent[0].files.length, 1);
-  assert.equal(sent[0].files[0].name, 'deleted-1-cat.png');
+  assert.equal(sent[0].files[0].name, 'deleted-image-1.png');
   assert.equal(sent[0].files[0].attachment.length, 100);
   assert.match(field(sent[0], 'Image copies').value, /Attached below: 1 image/);
 });
@@ -185,7 +196,7 @@ test('option on, not an image: nothing is fetched and there is no "Image copies"
   assert.equal(field(sent[0], 'Attachments').value.split('\n').length, 2);
 });
 
-test('option on, the bot may not attach files: the entry is posted without them', async () => {
+test('option on, the channel refuses the files for some reason: the entry is posted without them', async () => {
   failFiles = true;
   const msg = message({ attachments: withFiles(att('a1', 'cat.png', 'image/png', 100)) });
   await logDeletedMessage(msg, { ...CONFIG, attachDeletedImages: true }, GID, {
@@ -193,8 +204,75 @@ test('option on, the bot may not attach files: the entry is posted without them'
   });
   assert.equal(sent.length, 1);
   assert.equal(sent[0].files, undefined);
-  assert.match(field(sent[0], 'Image copies').value, /cannot attach files/);
+  assert.match(field(sent[0], 'Image copies').value, /did not accept the files/);
   assert.ok(!field(sent[0], 'Image copies').value.includes('Attached below'));
+});
+
+test('option on, no Attach Files permission: nothing is downloaded and the entry says why', async () => {
+  allowAttach = false;
+  let downloads = 0;
+  const msg = message({ attachments: withFiles(att('a1', 'cat.png', 'image/png', 100)) });
+  await logDeletedMessage(msg, { ...CONFIG, attachDeletedImages: true }, GID, {
+    download: async () => {
+      downloads += 1;
+      return png(100);
+    },
+  });
+  assert.equal(downloads, 0, 'the permission is checked before any download');
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].files, undefined);
+  assert.match(field(sent[0], 'Image copies').value, /Attach Files permission/);
+});
+
+test('option on, the log channel is gone: nothing is downloaded', async () => {
+  let downloads = 0;
+  runtime.clients.discord.guilds.cache.get(GID).channels.cache.clear();
+  runtime.clients.discord.guilds.cache.get(GID).channels.fetch = async () => null;
+  const msg = message({ attachments: withFiles(att('a1', 'cat.png', 'image/png', 100)) });
+  await logDeletedMessage(msg, { ...CONFIG, attachDeletedImages: true }, GID, {
+    download: async () => {
+      downloads += 1;
+      return png(100);
+    },
+  });
+  assert.equal(downloads, 0);
+});
+
+test("option on, a link that is not the platform's own is not fetched", async () => {
+  let downloads = 0;
+  const bad = { ...att('a1', 'cat.png', 'image/png', 100), url: 'https://evil.example/cat.png' };
+  await logDeletedMessage(
+    message({ attachments: withFiles(bad) }),
+    { ...CONFIG, attachDeletedImages: true },
+    GID,
+    {
+      download: async () => {
+        downloads += 1;
+        return png(100);
+      },
+    }
+  );
+  assert.equal(downloads, 0);
+  assert.match(
+    field(sent[0], 'Image copies').value,
+    /`cat\.png` \(not on the platform's own image servers\)/
+  );
+});
+
+test('a file name with a backtick cannot break the "Not attached" note', async () => {
+  const msg = message({ attachments: withFiles(att('a1', 'a`b.png', 'image/png', 100)) });
+  await logDeletedMessage(msg, { ...CONFIG, attachDeletedImages: true }, GID, {
+    download: async () => ({ status: 404, body: Buffer.alloc(0) }),
+  });
+  assert.match(field(sent[0], 'Image copies').value, /^Not attached: `a'b\.png` \(/);
+});
+
+test('Discord without the Message Content intent: the entry says the text is not available', async () => {
+  await logDeletedMessage(message({ content: '' }), CONFIG, GID, { intentMessageContent: false });
+  assert.equal(field(sent[0], 'Content').value, '*Content not available (Message Content intent is off)*');
+  sent.length = 0;
+  await logDeletedMessage(message({ content: '' }), CONFIG, GID, { intentMessageContent: true });
+  assert.equal(field(sent[0], 'Content').value, '*No text*');
 });
 
 // --- through the dispatcher, the way the gateway reaches the module ---
@@ -250,19 +328,48 @@ test('the edit handler: a text edit shows Before and After, an added attachment 
   assert.equal(field(sent[0], 'Attachments added (1)').value, 'Image — `new.gif` (512 B)');
 });
 
-test('the edit handler: nothing changed, nothing logged; an unknown old message does not crash', async () => {
+test('the edit handler: nothing changed, nothing logged', async () => {
   await setGuildModule(GID, 'logging', { enabled: true, config: CONFIG });
   const same = message({ content: 'same', url: 'https://x/m' });
   await dispatch('messageUpdate', GID, { old: same, new: same });
   assert.equal(sent.length, 0);
+});
 
-  // Fluxer hands over null when the old message was not cached.
+test('the edit handler: an old message Sylo never had is logged only when the new one was edited', async () => {
+  await setGuildModule(GID, 'logging', { enabled: true, config: CONFIG });
+  // Not edited (a link preview, a pin): not logged. Fluxer hands over null, discord.js a partial.
+  await dispatch('messageUpdate', GID, { old: null, new: message({ content: 'hello', url: 'https://x/m' }) });
+  await dispatch('messageUpdate', GID, {
+    old: { partial: true, content: null },
+    new: message({ content: 'hello', url: 'https://x/m', editedTimestamp: null }),
+  });
+  assert.equal(sent.length, 0);
+
   await dispatch('messageUpdate', GID, {
     old: null,
-    new: message({ content: 'edited', url: 'https://x/m' }),
+    new: message({ content: 'edited', url: 'https://x/m', editedTimestamp: 1700000000000 }),
   });
   assert.equal(sent.length, 1);
   assert.equal(field(sent[0], 'Before').value, UNKNOWN_CONTENT);
   assert.equal(field(sent[0], 'After').value, 'edited');
   assert.equal(field(sent[0], 'Attachments removed'), undefined, 'cannot tell, so says nothing');
+
+  // Fluxer: `editedAt`.
+  await dispatch('messageUpdate', GID, {
+    old: null,
+    new: message({ content: 'again', url: 'https://x/m', editedAt: new Date() }),
+  });
+  assert.equal(sent.length, 2);
+});
+
+test('the edit handler: no "undefined" when the new message has no author, link or channel object', async () => {
+  await setGuildModule(GID, 'logging', { enabled: true, config: CONFIG });
+  await dispatch('messageUpdate', GID, {
+    old: message({ content: 'old' }),
+    new: { id: '1', partial: true, content: 'new', channelId: '123', author: null, editedTimestamp: 1 },
+  });
+  assert.equal(sent.length, 1);
+  const description = sent[0].embeds[0].data.description;
+  assert.ok(!description.includes('undefined'), description);
+  assert.equal(description, 'In <#123> by unknown');
 });

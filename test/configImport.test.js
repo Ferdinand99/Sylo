@@ -131,6 +131,27 @@ test('apply stores the normalised config, writes an audit row per item and one f
   );
 });
 
+test('logging: the image-copies option is on only for a real true, and an older file keeps the stored value', async () => {
+  const { guild } = fakeGuild();
+  const doc = (config) =>
+    file({
+      modules: [
+        { moduleId: 'logging', enabled: true, config: { events: { messageDelete: true }, ...config } },
+      ],
+    });
+  const apply = async (config) => {
+    const { results } = await applyImport(guild, doc(config), ['module:logging'], { actor: 'Test' });
+    assert.equal(results[0].ok, true, JSON.stringify(results));
+    return (await getGuildModule(GID, 'logging')).config.attachDeletedImages;
+  };
+
+  // The text "false" (and any other value that is not a boolean) is not a yes.
+  assert.equal(await apply({ channel: CH.general, attachDeletedImages: 'false' }), false);
+  assert.equal(await apply({ channel: CH.general, attachDeletedImages: true }), true);
+  // A file from before the option existed does not switch it off.
+  assert.equal(await apply({ channel: CH.bots }), true);
+});
+
 test('only the ticked items are applied, and an unchanged one is reported rather than written', async () => {
   const doc = file({
     modules: [

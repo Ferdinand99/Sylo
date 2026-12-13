@@ -30,10 +30,10 @@ function:
 - **Server logging** — mirrors message edits/deletions to a log channel: the text,
   and the type, name and size of the attachments, stickers and embeds. Optionally
   (off by default, per server) Sylo downloads the images of a deleted message and
-  re-posts them in the log channel; it keeps no copy of its own. On Fluxer, Sylo
-  remembers in memory only which files, stickers and embeds recent messages
-  carried, until the message is deleted or the list is full, so that a deletion can
-  be logged.
+  re-posts them in the log channel; it keeps no copy of its own. On Fluxer, in
+  servers that use logging for deleted or edited messages, Sylo remembers in memory
+  only which files, stickers and embeds recent messages carried, until the message
+  is deleted or the list is full, so that a deletion can be logged.
 - **Leveling** — counts that a message was sent (not its text) to award XP.
 - **Bridge (beta)** — in a channel that a server linked to a channel on the other
   platform (Discord or Fluxer), copies each new and edited message to the linked
