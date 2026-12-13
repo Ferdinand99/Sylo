@@ -48,7 +48,7 @@ export const PERMISSION_TABLE = Object.freeze(
     [29, 'ManageWebhooks', 'ManageWebhooks', 'Manage Webhooks'],
     [30, 'ManageGuildExpressions', 'ManageExpressions', 'Manage Expressions'],
     [31, 'UseApplicationCommands', null, 'Use Application Commands'],
-    [32, 'RequestToSpeak', null, 'Request to Speak'],
+    [32, 'RequestToSpeak', 'RequestToSpeak', 'Request to Speak'],
     [33, 'ManageEvents', null, 'Manage Events'],
     [34, 'ManageThreads', 'ManageThreads', 'Manage Threads'],
     [35, 'CreatePublicThreads', 'CreatePublicThreads', 'Create Public Threads'],
@@ -103,6 +103,7 @@ const FLUXER_BIT = Object.freeze({
   ManageRoles: 28,
   ManageWebhooks: 29,
   ManageExpressions: 30,
+  RequestToSpeak: 32,
   // Fluxer's thread permissions (packages/constants ThreadPermissionUtils); the SDK's flag table does not list them yet.
   ManageThreads: 34,
   CreatePublicThreads: 35,
