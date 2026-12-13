@@ -1,5 +1,49 @@
 # Changelog
 
+## [5.4.0](https://github.com/Ferdinand99/Sylo/compare/v5.3.1...v5.4.0) (2026-12-12)
+
+
+### Features
+
+* **applications:** a private discussion thread with the applicant ([7e82165](https://github.com/Ferdinand99/Sylo/commit/7e8216560fa963c7d52c608e9ab36bcc7fb4ae03))
+* **applications:** choose the icon on each form's panel button ([c0dfb3d](https://github.com/Ferdinand99/Sylo/commit/c0dfb3d20e65de169a6d4e631886a9177ff66b6c))
+* **applications:** several panels, each with its own channel, title, text and forms ([d0741af](https://github.com/Ferdinand99/Sylo/commit/d0741af8412b2dcd399e4c791f792cd92e14abbb))
+* live role while members stream, and an online members counter (Presence intent) ([9ca996a](https://github.com/Ferdinand99/Sylo/commit/9ca996aff3ec6e4d90b1ead22758bc1f07366848))
+* **suggestions:** read the full suggestion and see author names in the dashboard ([5968a99](https://github.com/Ferdinand99/Sylo/commit/5968a99d6c66c99dd0288c0e3b6d39090553fb90))
+* **tickets:** core logic, live-update hub and images for web tickets ([45e7c22](https://github.com/Ferdinand99/Sylo/commit/45e7c228d7971d86140442ed4495d8fb55cc462c))
+* **tickets:** data layer for web tickets ([4b04559](https://github.com/Ferdinand99/Sylo/commit/4b045591f44fd55d9a2a1be6ce5c8deef3db9f61))
+* **tickets:** member API and member pages for web tickets ([3349897](https://github.com/Ferdinand99/Sylo/commit/33498978fa893da32ec0e09c6deab8dfd9b30ee3))
+* **tickets:** settings, panels, link, Fluxer and docs for web tickets ([3a9aebd](https://github.com/Ferdinand99/Sylo/commit/3a9aebd09ee1593bab40633b3ac58faaa774d539))
+* **tickets:** staff API and shared inbox for DM and web tickets ([9dab419](https://github.com/Ferdinand99/Sylo/commit/9dab41910d92ea3c1ae9489c68fe42bf36c3a4f4))
+
+
+### Bug Fixes
+
+* **applications:** name the refused menu form, and stop thread setup on a decision ([e5fcae1](https://github.com/Ferdinand99/Sylo/commit/e5fcae1f19fd897e1137207c57e502ad979a0081))
+* **applications:** no orphan discussion thread, and review round 2 nits ([b978dfd](https://github.com/Ferdinand99/Sylo/commit/b978dfdd5ce9617873c3a9fd089098aeac49a1dd))
+* **applications:** review round 1 for panels, icons and the discussion thread ([2a4098d](https://github.com/Ferdinand99/Sylo/commit/2a4098dea8042e629d98c217a787f220c7fd20a3))
+* **dashboard:** batch and bound the name lookup, keep temporary errors out of the not-found memory ([f193ea8](https://github.com/Ferdinand99/Sylo/commit/f193ea8c247b23ab0b161a0fe794c0e3a3dc2e1d))
+* **dashboard:** name missing intents as the Developer Portal does, and show a blocked switch as off ([c73d672](https://github.com/Ferdinand99/Sylo/commit/c73d672a3be38912f19ee7f85ab1cab9304f643e))
+* **dashboard:** show names instead of ids for applicants, temporary roles, shop and counting ([0329346](https://github.com/Ferdinand99/Sylo/commit/032934649845021f27ae6df0a10978d0ec41aa23))
+* **deps:** update ws for GHSA-37g9-w4hg-h9qr ([#426](https://github.com/Ferdinand99/Sylo/issues/426)) ([4245bdd](https://github.com/Ferdinand99/Sylo/commit/4245bdd5a65f41e6a12125b6e0027b0b76b9fc85))
+* findings from the Chrome test of 5.4 ([9c0afdb](https://github.com/Ferdinand99/Sylo/commit/9c0afdb91a5d43402951452fb0a9b6148f5402f9))
+* findings from the Discord and Fluxer client tests of 5.4 ([5ec2c57](https://github.com/Ferdinand99/Sylo/commit/5ec2c5798a5b804043f6ce5484ab4f75b2a4b2ae))
+* **live-role:** keep the live role powerless and at the bottom of the role list ([9e4555d](https://github.com/Ferdinand99/Sylo/commit/9e4555d827e17c6eab1436fd0949fd6a70877235))
+* **live-role:** keep the Presence intent off by default ([6adccac](https://github.com/Ferdinand99/Sylo/commit/6adccaca50fa1a3ee4cb1f0c10e2f36f15cfa35b))
+* **live-role:** one list of powerful permissions, and take an unsafe role off its holders ([9eec7dc](https://github.com/Ferdinand99/Sylo/commit/9eec7dc6acb10c13d84cff6d72ba427b07bc8687))
+* **live-role:** use only a role Sylo creates, stop before mass removals, and do nothing without both intents ([9b8d376](https://github.com/Ferdinand99/Sylo/commit/9b8d3766c8bf172f0e558731c58b3d541be093c0))
+* **migrate:** copy in one transaction, keyset chunks, test the table order ([#429](https://github.com/Ferdinand99/Sylo/issues/429)) ([5e53a6a](https://github.com/Ferdinand99/Sylo/commit/5e53a6a1d17450eff7ee59a96255755965f36cdf))
+* **suggestions:** rate limit staff decisions from the dashboard ([#439](https://github.com/Ferdinand99/Sylo/issues/439)) ([c73705f](https://github.com/Ferdinand99/Sylo/commit/c73705f67aa87748e8b70459a3e97274ec73b95f))
+* **tickets:** accept real ticket ids in the member page's API paths ([70d6af6](https://github.com/Ferdinand99/Sylo/commit/70d6af6eb941fb95206c2541e65a34a89d5a79eb))
+* **tickets:** bound upload and lock waits, separate stream caps, tidy GIFs and the DM picker ([acfccb2](https://github.com/Ferdinand99/Sylo/commit/acfccb29e8d8e84e560bcb922d524eec51bb89c0))
+* **tickets:** browser smoke and final review fixes ([ee7ae60](https://github.com/Ferdinand99/Sylo/commit/ee7ae6091674514ab34de82352514d0c28c9f5ea))
+* **tickets:** lock the ticket for replies and closes, harden the hub, GIFs and uploads ([bc377bf](https://github.com/Ferdinand99/Sylo/commit/bc377bfe5f4b8b772575605b039a3c5d122b1dfb))
+* **tickets:** member page fixes from review ([597499a](https://github.com/Ferdinand99/Sylo/commit/597499a4fcfa19886176bce52452dcf67f598e28))
+* **tickets:** refuse ids past int32, scope notesFor to the server, state the upgrade assertion ([c6263a5](https://github.com/Ferdinand99/Sylo/commit/c6263a519c350869cc362fd189b986922345334d))
+* **tickets:** scope member reads in the data layer and close the review findings ([09c2e42](https://github.com/Ferdinand99/Sylo/commit/09c2e42255eada8e67cc8e7fcbb9a40706f7180c))
+* **tickets:** staff inbox fills the content area ([2b244f9](https://github.com/Ferdinand99/Sylo/commit/2b244f98cdcc0fcdca35081938d90e0eaa1f6bb1))
+* **tickets:** staff inbox fixes from review ([74af04c](https://github.com/Ferdinand99/Sylo/commit/74af04c8d8adf334cf3cf9e645bab884e0837230))
+
 ## [5.3.1](https://github.com/Ferdinand99/Sylo/compare/v5.3.0...v5.3.1) (2026-11-28)
 
 

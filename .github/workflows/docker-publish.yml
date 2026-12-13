@@ -8,8 +8,9 @@ on:
   push:
     branches: [main]
     # Docs / template / licence-only commits don't change the image — skip the
-    # multi-arch build+push of :main for them. (The pull_request trigger below
-    # keeps no filter so a required "validate" check never hangs on a docs PR.)
+    # multi-arch build+push of :main for them. Pull requests that only touch
+    # these files skip the build and the test run too (no branch protection
+    # requires these checks).
     paths-ignore:
       - '**.md'
       - 'docs/**'
@@ -19,6 +20,13 @@ on:
       - 'apps/**'
   pull_request:
     branches: [main]
+    paths-ignore:
+      - '**.md'
+      - 'docs/**'
+      - 'unraid/**'
+      - 'ca_profile.xml'
+      - 'LICENSE'
+      - 'apps/**'
   workflow_dispatch:
 
 concurrency:
