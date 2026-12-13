@@ -1,5 +1,12 @@
 # Changelog
 
+## [5.4.1](https://github.com/Ferdinand99/Sylo/compare/v5.4.0...v5.4.1) (2026-12-13)
+
+
+### Bug Fixes
+
+* **logging:** show attachments of deleted messages and offer image copies ([#451](https://github.com/Ferdinand99/Sylo/issues/451)) ([b3698aa](https://github.com/Ferdinand99/Sylo/commit/b3698aa7eb22207b45680ff1017b15475d333109))
+
 ## [5.4.0](https://github.com/Ferdinand99/Sylo/compare/v5.3.1...v5.4.0) (2026-12-12)
 
 
