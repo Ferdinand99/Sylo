@@ -266,12 +266,29 @@ describe('Logging', () => {
     renderAtGuild(<Logging />, GUILD);
     expect(await screen.findByText(/separate from the mod-log channel/)).toBeTruthy();
     expect(screen.getByRole('group', { name: 'Members' })).toBeTruthy();
-    const boxes = () => screen.getAllByRole('checkbox');
+    // The events only: the image-copy option sits beside them and is not one of them.
+    const boxes = () =>
+      screen.getAllByRole('checkbox').filter((b) => !/deleted images/.test(b.closest('label').textContent));
     expect(boxes().filter((b) => b.checked)).toHaveLength(1);
     fireEvent.click(screen.getByRole('button', { name: 'Select all' }));
     expect(boxes().every((b) => b.checked)).toBe(true);
     fireEvent.click(screen.getByRole('button', { name: 'Clear all' }));
     expect(boxes().some((b) => b.checked)).toBe(false);
+    expect(screen.getByRole('checkbox', { name: 'Attach a copy of deleted images' }).checked).toBe(false);
+  });
+
+  it('offers the deleted-image copies, off until switched on, with the privacy note', async () => {
+    getModuleConfig.mockResolvedValue({
+      config: { channel: CHANNEL, attachDeletedImages: true, events: {} },
+      channels,
+      logEvents,
+    });
+    renderAtGuild(<Logging />, GUILD);
+    const box = await screen.findByRole('checkbox', { name: 'Attach a copy of deleted images' });
+    expect(box.checked).toBe(true);
+    expect(screen.getByText(/visible to everyone who can read the log channel/)).toBeTruthy();
+    fireEvent.click(box);
+    expect(box.checked).toBe(false);
   });
 });
 

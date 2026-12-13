@@ -1,11 +1,21 @@
 // Server logging module: posts member / message / role / channel events to a
 // configured log channel. config shape:
-//   { channel: "<id>", events: { memberJoin, memberLeave, memberBan,
-//     memberUnban, memberTimeout, nickChange, roleChange, messageDelete,
+//   { channel: "<id>", attachDeletedImages: false, events: { memberJoin, memberLeave,
+//     memberBan, memberUnban, memberTimeout, nickChange, roleChange, messageDelete,
 //     messageEdit, messageBulkDelete, roleCreateDelete, channelCreateDelete } }
 import { EmbedBuilder, AuditLogEvent } from 'discord.js';
 import { on } from './dispatch.js';
 import { sendToChannel } from './lib/send.js';
+import { log as appLog } from '../lib/log.js';
+import {
+  summariseMessage,
+  deletedMessageFields,
+  attachmentChanges,
+  attachmentChangeFields,
+  truncate,
+  UNKNOWN_CONTENT,
+} from './lib/messageContent.js';
+import { fetchImageCopies } from './lib/deletedImages.js';
 
 const COLORS = { add: 0x3fb950, remove: 0xf85149, edit: 0xd29922, info: 0x4aa3df };
 
@@ -27,17 +37,29 @@ export const LOG_EVENTS = [
 
 const want = (config, key) => Boolean(config?.channel) && config?.events?.[key];
 
-function log(guildId, config, embed) {
-  return sendToChannel(guildId, config.channel, { embeds: [embed.setTimestamp(Date.now())] });
+/**
+ * The settings as stored. `attachDeletedImages` keeps its saved value when the input does not mention it
+ * (an older client, an old export, an undo of a change from before the option existed).
+ * @param {any} input
+ * @param {any} [prev]  what is stored now
+ */
+export function normaliseLoggingConfig(input, prev) {
+  const isId = (v) => /^\d{17,20}$/.test(v ?? '');
+  const attach =
+    input?.attachDeletedImages === undefined ? prev?.attachDeletedImages : input.attachDeletedImages;
+  return {
+    channel: isId(input?.channel) ? input.channel : '',
+    attachDeletedImages: Boolean(attach),
+    events: Object.fromEntries(LOG_EVENTS.map(([key]) => [key, Boolean(input?.events?.[key])])),
+  };
+}
+
+function log(guildId, config, embed, extra = {}) {
+  return sendToChannel(guildId, config.channel, { embeds: [embed.setTimestamp(Date.now())], ...extra });
 }
 
 function base(color, title) {
   return new EmbedBuilder().setColor(color).setTitle(title);
-}
-
-function truncate(text, max = 1024) {
-  if (!text) return '*none*';
-  return text.length > max ? `${text.slice(0, max - 1)}…` : text;
 }
 
 // --- member events -------------------------------------------------------
@@ -148,28 +170,89 @@ on('logging', 'guildMemberUpdate', ({ old: o, new: n }, config, guildId) => {
 
 // --- message events ----------------------------------------------------
 
+/**
+ * Post the log entry for a deleted message: its text, and what it carried besides (attachments, stickers,
+ * embeds). With the "attach a copy of deleted images" option on, the images are fetched first (a download
+ * cap and a time limit apply) and go along as files; whatever cannot be had is named in the entry.
+ * @param {any} message
+ * @param {any} config
+ * @param {string} guildId
+ * @param {{ download?: Function, limits?: object }} [copyOpts]  for tests
+ */
+export async function logDeletedMessage(message, config, guildId, copyOpts) {
+  const summary = summariseMessage(message);
+  const build = (notes) => {
+    const embed = base(COLORS.remove, 'Message deleted')
+      .setDescription(`In ${message.channel} by ${message.author ? message.author.tag : 'unknown'}`)
+      .addFields(...deletedMessageFields(summary));
+    if (notes.length) embed.addFields({ name: 'Image copies', value: truncate(notes.join('\n')) });
+    return embed;
+  };
+
+  const notes = [];
+  let files = [];
+  if (config.attachDeletedImages && summary.attachments.some((a) => a.kind === 'image')) {
+    try {
+      const copies = await fetchImageCopies(summary.attachments, copyOpts);
+      files = copies.files;
+      if (files.length)
+        notes.push(`Attached below: ${files.length} ${files.length === 1 ? 'image' : 'images'}.`);
+      for (const s of copies.skipped)
+        notes.push(`Not attached: \`${s.name.replace(/`/g, "'")}\` (${s.reason})`);
+    } catch (err) {
+      appLog.warn('logging', 'copying deleted images failed:', err);
+      notes.push('Not attached: the copy could not be made.');
+    }
+  }
+
+  const sent = await log(guildId, config, build(notes), files.length ? { files } : {});
+  // No permission to attach files here: the entry is still worth more without them.
+  if (!sent && files.length) {
+    return log(
+      guildId,
+      config,
+      build([
+        ...notes.filter((n) => !n.startsWith('Attached')),
+        'Not attached: Sylo cannot attach files in the log channel.',
+      ])
+    );
+  }
+  return sent;
+}
+
 on('logging', 'messageDelete', (message, config, guildId) => {
   if (!want(config, 'messageDelete') || message.author?.bot) return;
-  return log(
-    guildId,
-    config,
-    base(COLORS.remove, 'Message deleted')
-      .setDescription(`In ${message.channel} by ${message.author ? message.author.tag : 'unknown'}`)
-      .addFields({ name: 'Content', value: truncate(message.content) })
-  );
+  // The copies take a moment to download: the entry is posted when they are in, but nothing else waits for it.
+  if (config.attachDeletedImages) {
+    void logDeletedMessage(message, config, guildId).catch((err) =>
+      appLog.error('module:logging', 'messageDelete entry failed:', err)
+    );
+    return;
+  }
+  return logDeletedMessage(message, config, guildId);
 });
 
 on('logging', 'messageUpdate', ({ old: o, new: n }, config, guildId) => {
-  if (!want(config, 'messageEdit') || n.author?.bot || o.content === n.content) return;
+  if (!want(config, 'messageEdit') || n.author?.bot) return;
+  // `o` is the message as it was before the edit: null (Fluxer) or a partial (discord.js) when Sylo never had it.
+  const before = typeof o?.content === 'string' ? o.content : null;
+  const after = typeof n.content === 'string' ? n.content : null;
+  const textChanged = before !== after;
+  const fields = [];
+  if (textChanged) {
+    fields.push(
+      { name: 'Before', value: before === null ? UNKNOWN_CONTENT : truncate(before) },
+      { name: 'After', value: after === null ? UNKNOWN_CONTENT : truncate(after) }
+    );
+  }
+  fields.push(...attachmentChangeFields(attachmentChanges(o, n)));
+  if (!fields.length) return;
   return log(
     guildId,
     config,
     base(COLORS.edit, 'Message edited')
       .setDescription(`In ${n.channel} by ${n.author?.tag} · [jump](${n.url})`)
-      .addFields(
-        { name: 'Before', value: truncate(o.content) },
-        { name: 'After', value: truncate(n.content) }
-      )
+      .addFields(...fields)
   );
 });
 

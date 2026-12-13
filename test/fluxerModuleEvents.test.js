@@ -91,6 +91,40 @@ test('message update and delete are keyed, a delete without a guild is ignored',
   );
 });
 
+test("a delete carries the files, stickers and embeds the message had (the SDK's delete event drops them)", async () => {
+  const { calls, fire } = setup();
+  const file = {
+    id: 'f1',
+    filename: 'cat.png',
+    contentType: 'image/png',
+    size: 2048,
+    url: 'https://cdn/cat.png',
+  };
+  await fire('messageCreate', {
+    id: 'm1',
+    guildId: RAW,
+    channelId: 'c1',
+    partial: false,
+    content: '',
+    author: { id: 'u1', bot: false },
+    attachments: new Map([['f1', file]]),
+    stickers: [{ name: 'Wave' }],
+    embeds: [],
+  });
+  const partial = { id: 'm1', guildId: RAW, partial: true, content: '', author: { id: 'u1' } };
+  await fire('messageDelete', partial);
+  const sent = calls.find((c) => c.event === 'messageDelete').payload;
+  assert.equal(sent.id, 'm1');
+  assert.equal(sent.partial, true);
+  assert.equal(sent.attachments[0].name, 'cat.png');
+  assert.equal(sent.attachments[0].kind, 'image');
+  assert.equal(sent.stickers[0].name, 'Wave');
+
+  // Used up: a second delete of the same id (or a message never seen) goes through as it is.
+  await fire('messageDelete', partial);
+  assert.equal(calls.filter((c) => c.event === 'messageDelete')[1].payload, partial);
+});
+
 test('bulk delete becomes a Map of partial messages plus the channel', async () => {
   const { calls, fire } = setup();
   await fire('messageDeleteBulk', { ids: ['a', 'b'], channelId: 'c1', guildId: RAW });

@@ -10,6 +10,7 @@ import { makePlatformGuildId } from '../lib/platformId.js';
 import { fluxerReactionAdd } from '../platform/fluxerEvents.js';
 import { beginModeration } from '../modules/lib/messageModeration.js';
 import { log } from '../lib/log.js';
+import { MessageSnapshots } from '../modules/lib/messageContent.js';
 import { syncAdminSnapshot, syncNewOwner } from './lib/adminSnapshot.js';
 import { noteGuildJoin } from './lib/guildJoins.js';
 import { restoreOldRoles } from '../platform/compat.js';
@@ -33,6 +34,8 @@ export function registerFluxerModuleEvents(
         log.error('fluxer', `${event} handler failed:`, err);
       }
     });
+  // What a message held (files, stickers, embeds): the SDK's delete event no longer has it (see MessageSnapshots).
+  const snapshots = new MessageSnapshots();
   const send = (name, rawGuildId, payload) => {
     const key = keyOf(rawGuildId);
     return key ? dispatch(name, key, payload) : undefined;
@@ -80,17 +83,19 @@ export function registerFluxerModuleEvents(
     send('voiceStateUpdate', newState.guildId, { old: oldState, new: newState })
   );
 
-  on('messageDelete', (message) => send('messageDelete', message.guildId, message));
+  on('messageDelete', (message) => send('messageDelete', message.guildId, snapshots.restore(message)));
   on('messageDeleteBulk', ({ ids, channelId, guildId }) => {
     const channel = client.channels.get?.(channelId) ?? client.channels.cache?.get(channelId) ?? null;
     const messages = new Map(ids.map((id) => [id, { id, channelId, guildId, partial: true }]));
     return send('messageDeleteBulk', guildId, { messages, channel });
   });
-  on('messageUpdate', (oldMessage, newMessage) =>
-    send('messageUpdate', newMessage.guildId, { old: oldMessage, new: newMessage })
-  );
+  on('messageUpdate', (oldMessage, newMessage) => {
+    snapshots.note(newMessage);
+    return send('messageUpdate', newMessage.guildId, { old: oldMessage, new: newMessage });
+  });
   on('messageCreate', async (message) => {
     if (!message.guildId) return;
+    snapshots.note(message);
     // `messageCreateAny` also carries bot / app / webhook messages — only the
     // sticky module opts into those. `messageCreate` stays human-only.
     // A command is not chat: AFK, leveling and counting never see one. It is still a
