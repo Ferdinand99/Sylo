@@ -123,13 +123,16 @@ export default function Servers() {
       removeRow(server, block);
       forgetGuild?.(server.id);
       notify(`Sylo left ${server.name}. Its data is deleted.`, 'info');
-      await load();
     } catch (err) {
       notify(err.message);
       // With these two the bot is no longer in the server.
-      if (err.code === 'not_found' || err.code === 'purge_failed') forgetGuild?.(server.id);
-      if (['name_mismatch', 'not_found', 'purge_failed'].includes(err.code)) await load();
+      if (err.code === 'not_found' || err.code === 'purge_failed') {
+        removeRow(server, block && err.code === 'purge_failed');
+        forgetGuild?.(server.id);
+      }
     }
+    // Not waited for: the dialog closes on the answer, not on the list.
+    load();
   }
 
   async function askLeave(server) {
@@ -140,6 +143,9 @@ export default function Servers() {
       body: (
         <>
           <p>The bot leaves the server at once and stops working for {members}.</p>
+          <p className="v2-field-hint">
+            {platformName(server.platform)} server, ID {shownId(server.id)}
+          </p>
           <Callout tone="warning">
             Everything Sylo has stored for it is deleted: settings, warnings, tickets and levels. This can't
             be undone.
@@ -229,6 +235,7 @@ export default function Servers() {
                     <div className="v2-servers-name">{b.name}</div>
                     <div className="v2-servers-sub">
                       {multi ? `${platformName(b.platform)} · ` : ''}Blocked {day(b.blockedAt)}
+                      <div>ID {shownId(b.id)}</div>
                     </div>
                   </div>
                   <button
@@ -290,8 +297,8 @@ export default function Servers() {
                         {[multi && platformName(s.platform), memberText(s.memberCount)]
                           .filter(Boolean)
                           .join(' · ')}
-                        <br />
-                        Added {day(s.addedAt)}
+                        <div>Added {day(s.addedAt)}</div>
+                        <div>ID {shownId(s.id)}</div>
                       </div>
                     </div>
                   </div>

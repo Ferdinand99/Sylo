@@ -136,7 +136,8 @@ describe('Servers: the list', () => {
     expect(within(harbor).getByText((1284).toLocaleString())).toBeTruthy();
     expect(within(harbor).getByText(formatDay(HARBOR.addedAt))).toBeTruthy();
     const flux = row('Harbor on Fluxer');
-    expect(within(flux).getByText('ID 333333333333333333')).toBeTruthy();
+    // Once for the wide table, once for the narrow one; the styles show one of them.
+    expect(within(flux).getAllByText('ID 333333333333333333')).toHaveLength(2);
     expect(within(flux).getByText('—')).toBeTruthy();
     expect(within(flux).queryByText('You manage this')).toBeNull();
     const owls = row('Night Owls');
@@ -321,8 +322,39 @@ describe('Servers: leaving', () => {
     await show();
     await leaveFlow();
     expect(notify).toHaveBeenCalledWith('Discord refused.');
-    expect(getOwnerServers).toHaveBeenCalledTimes(1);
+    // Read again all the same: a block that could not be taken back shows up under Blocked.
+    expect(getOwnerServers).toHaveBeenCalledTimes(2);
     expect(screen.getByRole('button', { name: 'Leave Night Owls' })).toBeTruthy();
+  });
+
+  it.each(['not_found', 'purge_failed'])(
+    'drops the row after %s even when the list cannot be read again',
+    async (code) => {
+      await show();
+      leaveServer.mockRejectedValueOnce(refusal(code === 'not_found' ? 404 : 500, code));
+      getOwnerServers.mockRejectedValue(new ApiError('Broken', { status: 500 }));
+      await leaveFlow(OWLS);
+      expect(names()).toEqual(['Pixel Harbor', 'Harbor on Fluxer']);
+    }
+  );
+
+  it('closes the dialog on the answer, without waiting for the list', async () => {
+    await show();
+    leaveServer.mockResolvedValueOnce({ ok: true, name: OWLS.name });
+    getOwnerServers.mockReturnValue(new Promise(() => {}));
+    await leaveFlow(OWLS);
+    expect(dialog()).toBeNull();
+    expect(names()).not.toContain('Night Owls');
+  });
+
+  it('tells servers with the same name apart by id, in the dialog and among the blocked', async () => {
+    await show();
+    await click(screen.getByRole('button', { name: 'Leave Harbor on Fluxer' }));
+    expect(inDialog().getByText('Fluxer server, ID 333333333333333333')).toBeTruthy();
+    await click(inDialog().getByRole('button', { name: 'Cancel' }));
+    await settle();
+    await click(chip('Blocked'));
+    expect(screen.getByText('ID 444444444444444444')).toBeTruthy();
   });
 
   it('takes the left server out of the switcher and does not stay on it', async () => {
