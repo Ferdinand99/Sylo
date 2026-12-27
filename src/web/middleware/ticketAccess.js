@@ -6,7 +6,7 @@ import { config } from '../../config.js';
 import { splitPlatformGuildId } from '../../lib/platformId.js';
 import { identityFor } from '../lib/accountAuth.js';
 import { fetchMemberFromGuild } from './auth.js';
-import { accountGuildAccessDetail, atLeast, checksLive, refreshStaleMember } from './access.js';
+import { accountGuildAccessDetail, atLeast, checksLive, isOffLimits, refreshStaleMember } from './access.js';
 import { getGuildModule } from '../../db/modules.js';
 import { withoutEveryone } from '../../db/guildSettings.js';
 
@@ -27,7 +27,7 @@ export async function accountTicketAccess(
     fetchMember,
     write,
   });
-  if (atLeast(level, 'inbox')) return level;
+  if (atLeast(level, 'inbox') || isOffLimits(guildId)) return level;
 
   const platform = splitPlatformGuildId(guildId)?.platform ?? 'discord';
   const userId = identityFor(account, platform)?.platformUserId ?? null;
@@ -66,9 +66,9 @@ export async function accountMaySeeTickets(account, guildId, options) {
  * @returns {Promise<import('./access.js').AccessLevel | 'login' | null>}
  */
 export async function ticketAccessLevel(req) {
-  if (!config.authEnabled) return 'edit';
-  if (!req.account) return 'login';
   const key = req.params.guildId;
+  if (!config.authEnabled) return isOffLimits(key) ? null : 'edit';
+  if (!req.account) return 'login';
   return accountTicketAccess(req.account, key, {
     live: checksLive(req, key),
     write: req.method !== 'GET' && req.method !== 'HEAD',

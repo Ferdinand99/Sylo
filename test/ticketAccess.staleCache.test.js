@@ -74,3 +74,16 @@ test('a ticket staff role that is still held keeps giving Inbox', async () => {
   await setGuildModule(GID, 'tickets', { enabled: true, config: { staffRoles: [STAFF_ROLE] } });
   assert.equal(await accountTicketAccess(accountOf(user), GID, { live: false, write: true }), 'inbox');
 });
+
+test('a ticket staff role gives nothing in a blocked server', async () => {
+  const { addBlockedServer, removeBlockedServer } = await import('../src/db/blockedServers.js');
+  const user = `8100000000000${String(++seq).padStart(5, '0')}`;
+  world(user, { stillStaff: true });
+  await setGuildModule(GID, 'tickets', { enabled: true, config: { staffRoles: [STAFF_ROLE] } });
+  const level = () => accountTicketAccess(accountOf(user), GID, { live: false, write: true });
+  assert.equal(await level(), 'inbox');
+  await addBlockedServer({ key: GID, name: 'Test', platform: 'discord' });
+  assert.equal(await level(), null);
+  await removeBlockedServer(GID);
+  assert.equal(await level(), 'inbox');
+});

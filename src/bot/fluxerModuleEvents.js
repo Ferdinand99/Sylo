@@ -178,7 +178,7 @@ export function registerFluxerModuleEvents(
     if (guild.available === false) return;
     const key = keyOf(guild.id);
     snapshots.forgetGuild(guild.id);
-    await purge(key);
+    await purge(key, guild);
     log.info('fluxer', `Left guild ${key} (${guild.name ?? 'unknown'}) — purged stored data`);
   });
 

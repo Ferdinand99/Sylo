@@ -546,6 +546,7 @@ For any request the above does not cover, contact the Operator (section 9).
 | --- | --- | --- |
 | Server configuration & module settings | As long as the Bot is in the server | Bot removed from the server; or the setting is changed or cleared |
 | Blocked servers (server ID and name, the platform, and who blocked it and when) | Until the Operator unblocks the server | The Operator unblocks it. It is kept when the Bot leaves the server, so that the Bot can leave again if it is added back |
+| Operator audit log (bot-wide changes made from the dashboard, including the name and ID of a server that was left, blocked or unblocked, and who did it) | The newest 500 entries | Pushed out by newer entries. It is kept when the Bot leaves the server |
 | Infractions / moderation case log | Indefinitely, as a moderation record | Staff remove the case; Bot removed. Not by `/forget` or admin-assisted erasure (a safety record). Inactive cases (`/case delete`, expired temp-bans) are kept for audit unless the server sets a "delete inactive cases after N days" limit |
 | Ban appeals | Indefinitely | `/forget`; admin-assisted erasure; Bot removed |
 | Config audit log (including the saved before and after of settings) | The newest 500 entries per server | Bot removed from the server. `/forget` does not remove the entries, which record a display name, but takes the member's ID out of their saved settings and out of their text |

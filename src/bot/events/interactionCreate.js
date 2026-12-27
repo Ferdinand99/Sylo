@@ -9,6 +9,8 @@ import { handleCustomSlash } from '../lib/customCommandSync.js';
 import { routeComponent } from '../lib/components.js';
 import { log } from '../../lib/log.js';
 import { inc } from '../../lib/metrics.js';
+import { isClosedServer } from '../../lib/closedServers.js';
+import { guildKeyOf } from '../../platform/platformOf.js';
 
 export const name = Events.InteractionCreate;
 
@@ -83,6 +85,9 @@ async function runContextMenu(interaction) {
 
 /** @param {import('discord.js').Interaction} interaction */
 export async function execute(interaction) {
+  // Nothing is answered for a server Sylo is leaving or has blocked (src/lib/closedServers.js). A DM has none.
+  const key = guildKeyOf(interaction);
+  if (key && isClosedServer(key)) return;
   if (interaction.isMessageComponent()) {
     await routeComponent(interaction);
     return;

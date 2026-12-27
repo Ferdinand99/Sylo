@@ -18,6 +18,7 @@ import './collectibleImages.js';
 import { memberFileIds } from './ticketWeb.js';
 import { deleteFiles, deleteGuildFiles } from '../lib/ticketFiles.js';
 import { closeUserStreams } from '../web/lib/ticketHub.js';
+import { closeServer } from '../lib/closedServers.js';
 
 // This file owns no table of its own — every DELETE below targets a table
 // bootstrapped by its owning file. But `registerPostgresBootstrap()` only
@@ -187,21 +188,44 @@ async function deleteTicketImages(guildId, remove) {
   }
 }
 
-/** guild key -> the purge of it that was asked for last. */
+/** guild key -> the purge of it that was asked for last, while it waits or runs. */
 const purging = new Map();
+/** guild object -> the purge made for its departure, kept unless it failed. */
+const departures = new WeakMap();
 
 /**
- * Remove all of a guild's stored data. Leaving from the dashboard and the guild-leave event both ask, so
- * purges of one server run one after the other.
+ * Remove all of a guild's stored data.
+ *
+ * Leaving from the dashboard and the guild-leave event both ask, for the same departure: both pass the guild
+ * object they are leaving as `membership` and get one purge between them, also when the second asks after
+ * the first has finished (by then the bot may be back, and storing again). A later membership is another
+ * object, so it is purged anew, after any purge still running.
+ * @param {string} guildId  the guild key
+ * @param {object} [membership]
+ * @returns {Promise<void>}
  */
-export function purgeGuild(guildId) {
-  const run = (purging.get(guildId) ?? Promise.resolve()).catch(() => {}).then(() => purgeNow(guildId));
-  purging.set(guildId, run);
-  const done = () => {
-    if (purging.get(guildId) === run) purging.delete(guildId);
-  };
-  run.then(done, done);
-  return run;
+export function purgeGuild(guildId, membership) {
+  const done = membership && departures.get(membership);
+  if (done) return done;
+  const current = purging.get(guildId);
+  let entry = current;
+  if (!current || (membership && current.membership && current.membership !== membership)) {
+    const open = closeServer(guildId);
+    entry = { membership };
+    entry.run = (current?.run ?? Promise.resolve()).catch(() => {}).then(() => purgeNow(guildId));
+    purging.set(guildId, entry);
+    const settled = () => {
+      open();
+      if (purging.get(guildId) === entry) purging.delete(guildId);
+    };
+    entry.run.then(settled, settled);
+  }
+  if (membership) {
+    entry.membership ??= membership;
+    departures.set(membership, entry.run);
+    entry.run.catch(() => departures.delete(membership));
+  }
+  return entry.run;
 }
 
 async function purgeNow(guildId) {

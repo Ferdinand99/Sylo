@@ -12,6 +12,7 @@ import { guildKey, guildKeyOf } from '../platform/platformOf.js';
 import { on } from './dispatch.js';
 import { accrueDaily, accrueHourly, pruneInsights, utcDay, utcHour } from '../db/insights.js';
 import { getTempChannel } from '../db/tempVoice.js';
+import { onBeforePurge } from '../db/purge.js';
 import { log } from '../lib/log.js';
 import { every } from './schedule.js';
 
@@ -54,7 +55,7 @@ const buf = new Map();
 // twice — a real double-count, not just an imprecision. One in-flight flush
 // per guild at a time; a second caller for the same guild is a no-op (the
 // first one flushes what's there; nothing is lost, just deferred to it).
-const flushing = new Set();
+const flushing = new Map(); // guild key -> the running flush
 
 function freshSlot(day) {
   return {
@@ -84,6 +85,7 @@ async function slot(guildId) {
     buf.set(guildId, s);
   } else if (s.day !== today) {
     await flushSlot(guildId, s); // settles open voice sessions up to now
+    if (buf.get(guildId) !== s) return s; // purged while it was written: count nowhere
     const carried = s.voiceStart; // keep tracking calls that span midnight
     s = freshSlot(today);
     s.voiceStart = carried;
@@ -107,72 +109,77 @@ async function settleVoice(s, now) {
 
 async function flushSlot(guildId, s) {
   if (flushing.has(guildId)) return; // already being flushed elsewhere — see `flushing` comment above
-  flushing.add(guildId);
+  const run = writeSlot(guildId, s);
+  flushing.set(guildId, run);
   try {
-    const now = Date.now();
-    await settleVoice(s, now);
-
-    const empty =
-      !s.messages &&
-      !s.joins &&
-      !s.leaves &&
-      !s.dayActives.size &&
-      s.voiceMinutes < 0.5 &&
-      !s.dayVoiceActives.size;
-    if (empty) return;
-
-    const voiceMins = Math.round(s.voiceMinutes);
-    const voiceChannels = Object.fromEntries(
-      [...s.voiceChannels].map(([k, v]) => [k, Math.round(v)]).filter(([, v]) => v > 0)
-    );
-    const common = {
-      joins: s.joins,
-      leaves: s.leaves,
-      messages: s.messages,
-      voiceMinutes: voiceMins,
-    };
-
-    try {
-      await accrueDaily(guildId, s.day, {
-        ...common,
-        activeCount: s.dayActives.size,
-        voiceActiveCount: s.dayVoiceActives.size,
-        voicePeak: s.voicePeakDay,
-        channels: Object.fromEntries(s.channels),
-        voiceChannels,
-      });
-      await accrueHourly(guildId, utcHour(now), {
-        ...common,
-        activeCount: s.hourActives.size,
-        voiceActiveCount: s.hourVoiceActives.size,
-        voicePeak: s.voicePeakFlush,
-      });
-    } catch (err) {
-      log.error('insights', `flush ${guildId}: ${err.message}`);
-      return;
-    }
-
-    // Reset per-flush accumulators; keep the day-scoped sets + open sessions.
-    // Subtracting (not hard-clearing) the exact amount just flushed means an
-    // event that lands in the `await` window above — a message arriving
-    // mid-flush, say — isn't wiped by the reset below; it survives into the
-    // next flush instead. The Map/Set fields below (channels, hourActives,
-    // …) don't get the same treatment: they're cosmetic breakdowns on an
-    // already-approximate rollup, and a hard clear here only risks losing an
-    // entry from that same narrow window, self-correcting next flush — not
-    // worth the complexity of a general Map/Set diff for that.
-    s.messages -= common.messages;
-    s.joins -= common.joins;
-    s.leaves -= common.leaves;
-    s.channels.clear();
-    s.hourActives.clear();
-    s.voiceMinutes -= voiceMins; // carry the sub-minute remainder
-    s.voiceChannels.clear();
-    s.hourVoiceActives.clear();
-    s.voicePeakFlush = 0;
+    await run;
   } finally {
     flushing.delete(guildId);
   }
+}
+
+async function writeSlot(guildId, s) {
+  const now = Date.now();
+  await settleVoice(s, now);
+
+  const empty =
+    !s.messages &&
+    !s.joins &&
+    !s.leaves &&
+    !s.dayActives.size &&
+    s.voiceMinutes < 0.5 &&
+    !s.dayVoiceActives.size;
+  if (empty) return;
+
+  const voiceMins = Math.round(s.voiceMinutes);
+  const voiceChannels = Object.fromEntries(
+    [...s.voiceChannels].map(([k, v]) => [k, Math.round(v)]).filter(([, v]) => v > 0)
+  );
+  const common = {
+    joins: s.joins,
+    leaves: s.leaves,
+    messages: s.messages,
+    voiceMinutes: voiceMins,
+  };
+
+  try {
+    await accrueDaily(guildId, s.day, {
+      ...common,
+      activeCount: s.dayActives.size,
+      voiceActiveCount: s.dayVoiceActives.size,
+      voicePeak: s.voicePeakDay,
+      channels: Object.fromEntries(s.channels),
+      voiceChannels,
+    });
+    await accrueHourly(guildId, utcHour(now), {
+      ...common,
+      activeCount: s.hourActives.size,
+      voiceActiveCount: s.hourVoiceActives.size,
+      voicePeak: s.voicePeakFlush,
+    });
+  } catch (err) {
+    log.error('insights', `flush ${guildId}: ${err.message}`);
+    return;
+  }
+
+  // Reset per-flush accumulators; keep the day-scoped sets + open sessions.
+  // Subtracting (not hard-clearing) the exact amount just flushed means an
+  // event that lands in the `await` window above — a message arriving
+  // mid-flush, say — isn't wiped by the reset below; it survives into the
+  // next flush instead. The Map/Set fields below (channels, hourActives,
+  // …) don't get the same treatment: they're cosmetic breakdowns on an
+  // already-approximate rollup, and a hard clear here only risks losing an
+  // entry from that same narrow window, self-correcting next flush — not
+  // worth the complexity of a general Map/Set diff for that.
+  s.messages -= common.messages;
+  s.joins -= common.joins;
+  s.leaves -= common.leaves;
+  s.channels.clear();
+  s.hourActives.clear();
+  s.voiceMinutes -= voiceMins; // carry the sub-minute remainder
+  s.voiceChannels.clear();
+  s.hourVoiceActives.clear();
+  s.voicePeakFlush = 0;
 }
 
 async function flushAll() {
@@ -180,7 +187,7 @@ async function flushAll() {
   for (const [guildId, s] of buf) {
     await flushSlot(guildId, s);
     // Drop a guild only once its day has rolled AND nobody is still in voice.
-    if (s.day !== today && s.voiceStart.size === 0) buf.delete(guildId);
+    if (s.day !== today && s.voiceStart.size === 0 && buf.get(guildId) === s) buf.delete(guildId);
   }
   try {
     await pruneInsights(RETENTION_DAYS, RETENTION_HOURS);
@@ -247,6 +254,13 @@ on('insights', 'voiceStateUpdate', async ({ old: before, new: after }) => {
   ).length;
   if (inVoice > s.voicePeakDay) s.voicePeakDay = inVoice;
   if (inVoice > s.voicePeakFlush) s.voicePeakFlush = inVoice;
+});
+
+// A purged server's counters go with it. A flush that is already writing is waited for, so that the purge
+// deletes what it wrote.
+onBeforePurge(async (guildId) => {
+  buf.delete(guildId);
+  await flushing.get(guildId)?.catch(() => {});
 });
 
 /** Write a single guild's in-memory counters to the DB now (the dashboard's

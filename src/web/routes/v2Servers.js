@@ -12,6 +12,7 @@ import { purgeGuild } from '../../db/purge.js';
 import { allGuilds, guildByKey, guildKey, platformOfGuild } from '../../platform/platformOf.js';
 import { hasLeft, leaveServer } from '../../platform/leaveServer.js';
 import { guildJoinedAt } from '../../bot/lib/guildJoins.js';
+import { closeServer } from '../../lib/closedServers.js';
 import { config } from '../../config.js';
 import { log } from '../../lib/log.js';
 
@@ -84,62 +85,90 @@ async function blockServer(req, key, name, platform) {
   return addBlockedServer({ key, name, platform, by: sessionUserId(req) ?? '' });
 }
 
+const refused = (error) => answer(502, { error, code: 'leave_failed' });
+
+/** Block (if asked), leave and purge one membership. */
+async function depart(req, key, guild, name, block) {
+  const platform = platformOfGuild(guild);
+  // Closed until the purge is done, so nothing is written for it on the way out.
+  const open = closeServer(key);
+  try {
+    // Blocked first, so the server cannot add the bot again between leaving and blocking.
+    const created = block && (await blockServer(req, key, name, platform));
+    try {
+      await leaveServer(guild);
+    } catch (err) {
+      log.warn('servers', `could not leave ${key}:`, err);
+      try {
+        if (created) await removeBlockedServer(key);
+      } catch (rollback) {
+        log.error('servers', `could not take back the block of ${key}:`, rollback);
+        return refused(
+          'The platform did not let Sylo leave that server, and the block could not be taken back: the server is still blocked. You can unblock it on this page.'
+        );
+      }
+      return refused('The platform did not let Sylo leave that server. Nothing was deleted.');
+    }
+    await audit(req, 'servers:leave', `left ${name} (${key})${block ? ' and blocked it' : ''}`);
+    log.info('servers', `an operator made Sylo leave ${key}${block ? ' and blocked it' : ''}`);
+
+    // Here as well as on the guild-leave event, which skips a server that is unavailable.
+    let result = answer(200, { ok: true, name });
+    try {
+      await purgeGuild(key, guild);
+    } catch (err) {
+      log.error('servers', `left ${key}, but could not purge it:`, err);
+      result = answer(500, {
+        error: 'Sylo left the server, but deleting its stored data failed. The log has the details.',
+        code: 'purge_failed',
+      });
+    }
+    return { ...result, departed: { ...result, name, platform } };
+  } finally {
+    open();
+  }
+}
+
 /**
- * One leave request. `before` is the answer of the request for the same server that ran just ahead of
- * this one, if there was one.
+ * One leave request. `before` is the result of the request for the same server that ran just ahead of
+ * this one, if there was one; its `departed` says that the bot has been made to leave.
  */
 async function leaveOne(req, key, before) {
   const confirmName = req.body?.confirmName;
   const block = req.body?.block === true;
+  const departed = before?.departed;
+  const found = guildByKey(key);
+  const guild = found && !hasLeft(found) && guildKey(found) === key ? found : null;
 
-  // The other request has done it: this one is no error, it only may still ask for the block.
-  if (before?.status === 200) {
-    const { name, platform } = before;
-    if (confirmName !== name) return mismatch();
-    if (block && (await blockServer(req, key, name, platform))) {
-      await audit(req, 'servers:block', `blocked ${name} (${key})`);
+  // Another request has done the leaving: this one is no error, it only may still ask for the block. When
+  // the bot is back in the server by then, a block means leaving again (below).
+  if (departed) {
+    if (confirmName !== departed.name) return { ...mismatch(), departed };
+    if (block && guild) return depart(req, key, guild, departed.name, true);
+    if (block && (await blockServer(req, key, departed.name, departed.platform))) {
+      await audit(req, 'servers:block', `blocked ${departed.name} (${key})`);
     }
-    return before;
+    return { status: departed.status, body: departed.body, departed };
   }
 
-  const guild = guildByKey(key);
-  if (!guild || hasLeft(guild) || guildKey(guild) !== key) {
-    return answer(404, { error: 'Sylo is not in that server.', code: 'not_found' });
-  }
+  if (!guild) return answer(404, { error: 'Sylo is not in that server.', code: 'not_found' });
   const name = serverName(guild, key);
   if (confirmName !== name) return mismatch();
-  const platform = platformOfGuild(guild);
-
-  // Blocked first, so the server cannot add the bot again between leaving and blocking.
-  const created = block && (await blockServer(req, key, name, platform));
-  try {
-    await leaveServer(guild);
-  } catch (err) {
-    log.warn('servers', `could not leave ${key}:`, err);
-    if (created) await removeBlockedServer(key);
-    return answer(502, {
-      error: 'The platform did not let Sylo leave that server. Nothing was deleted.',
-      code: 'leave_failed',
-    });
-  }
-  await audit(req, 'servers:leave', `left ${name} (${key})${block ? ' and blocked it' : ''}`);
-  log.info('servers', `an operator made Sylo leave ${key}${block ? ' and blocked it' : ''}`);
-
-  // Here as well as on the guild-leave event, which skips a server that is unavailable.
-  try {
-    await purgeGuild(key);
-  } catch (err) {
-    log.error('servers', `left ${key}, but could not purge it:`, err);
-    return answer(500, {
-      error: 'Sylo left the server, but deleting its stored data failed. The log has the details.',
-      code: 'purge_failed',
-    });
-  }
-  return { status: 200, body: { ok: true, name }, name, platform };
+  return depart(req, key, guild, name, block);
 }
 
-/** guild key -> the latest leave request for it, so that two at once take turns. */
-const leaveQueue = new Map();
+/** guild key -> the latest change asked for it, so that leaves and unblocks take turns. */
+const queue = new Map();
+
+async function inTurn(key, task) {
+  const run = (queue.get(key) ?? Promise.resolve()).catch(() => null).then(task);
+  queue.set(key, run);
+  try {
+    return await run;
+  } finally {
+    if (queue.get(key) === run) queue.delete(key);
+  }
+}
 
 router.post(
   '/servers/:key/leave',
@@ -148,16 +177,8 @@ router.post(
   writeLimit,
   asyncHandler(async (req, res) => {
     const { key } = req.params;
-    const run = (leaveQueue.get(key) ?? Promise.resolve())
-      .catch(() => null)
-      .then((before) => leaveOne(req, key, before));
-    leaveQueue.set(key, run);
-    try {
-      const { status, body } = await run;
-      res.status(status).json(body);
-    } finally {
-      if (leaveQueue.get(key) === run) leaveQueue.delete(key);
-    }
+    const { status, body } = await inTurn(key, (before) => leaveOne(req, key, before));
+    res.status(status).json(body);
   })
 );
 
@@ -168,10 +189,13 @@ router.post(
   writeLimit,
   asyncHandler(async (req, res) => {
     const { key } = req.params;
-    const entry = (await listBlockedServers()).find((b) => b.id === key);
-    if (await removeBlockedServer(key)) {
-      await audit(req, 'servers:unblock', `unblocked ${entry?.name ?? 'a server'} (${key})`);
-    }
+    await inTurn(key, async (before) => {
+      const entry = (await listBlockedServers()).find((b) => b.id === key);
+      if (await removeBlockedServer(key)) {
+        await audit(req, 'servers:unblock', `unblocked ${entry?.name ?? 'a server'} (${key})`);
+      }
+      return { departed: before?.departed };
+    });
     res.json({ ok: true });
   })
 );

@@ -4,7 +4,7 @@ import { purgeGuild } from '../../db/purge.js';
 import { hasLeft, leaveServer, markJoined } from '../../platform/leaveServer.js';
 import { log } from '../../lib/log.js';
 
-/** One departure per server at a time: several listeners hear the same join. */
+/** guild key -> the departures running for it: each guild object's own, and the last of them. */
 const leaving = new Map();
 
 async function leaveAndPurge(key, guild, purge) {
@@ -17,7 +17,7 @@ async function leaveAndPurge(key, guild, purge) {
   log.info('blocked-servers', `Left the blocked server ${key}`);
   // Something may have been written between the join and now.
   try {
-    await purge(key);
+    await purge(key, guild);
   } catch (err) {
     log.error('blocked-servers', `could not purge the blocked server ${key}:`, err);
   }
@@ -36,11 +36,21 @@ export function refuseBlockedServer(key, guild, { purge = purgeGuild } = {}) {
     markJoined(guild);
     return null;
   }
-  let run = leaving.get(key);
-  if (!run) {
-    run = leaveAndPurge(key, guild, purge).finally(() => leaving.delete(key));
-    leaving.set(key, run);
-  }
+  const current = leaving.get(key);
+  // Several listeners hear one join.
+  const heard = current?.runs.get(guild);
+  if (heard) return heard;
+  const entry = current ?? { runs: new Map() };
+  // Another guild object while a departure runs is another join: that one only left the older membership.
+  const run = current
+    ? current.last.then(() => (isBlockedServer(key) ? leaveAndPurge(key, guild, purge) : undefined))
+    : leaveAndPurge(key, guild, purge);
+  entry.runs.set(guild, run);
+  entry.last = run;
+  leaving.set(key, entry);
+  run.then(() => {
+    if (entry.last === run) leaving.delete(key);
+  });
   return run;
 }
 

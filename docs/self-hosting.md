@@ -284,8 +284,12 @@ is asking, so the page is switched off.
 - **Leave.** You type the server's exact name, and the bot leaves. Everything Sylo stored for that server
   is deleted, and that cannot be undone (an older database backup still holds it).
 - **Block this server** (a checkbox, off by default). If the bot is added to a blocked server again, it
-  leaves right away and stores nothing. Sylo keeps the server's id and name until you unblock it on the
-  same page, which is the only place blocks are made and removed.
+  leaves right away and stores nothing. Sylo keeps the server's id and name, who made the block and when,
+  until you unblock it on the same page, which is the only place blocks are made and removed.
+- **What is still recorded.** The operators' audit log keeps the name and id of a server that was left,
+  blocked or unblocked (its newest 500 entries).
+- **Restoring a backup.** Restoring an older SQLite backup also restores the blocks of that time. On
+  Postgres, restoring a backup from before 5.5 leaves the current blocks in place.
 
 To stop others from adding your bot at all, open your application in the Discord Developer Portal, set
 **Installation → Install Link** to **None**, and then turn **Bot → Public Bot** off.

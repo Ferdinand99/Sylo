@@ -21,6 +21,8 @@ import { allGuildKeys, guildByKey } from '../../platform/platformOf.js';
 import { getDashboardAccessRoles, guildsWithAccessRoles } from '../../db/guildSettings.js';
 import { adminKeysOf, identityFor } from '../lib/accountAuth.js';
 import { ROUTE_ACCESS } from '../lib/routeAccess.js';
+import { isClosedServer } from '../../lib/closedServers.js';
+import { hasLeft } from '../../platform/leaveServer.js';
 import {
   fetchMemberFromGuild,
   requireOwner,
@@ -61,6 +63,12 @@ function levelFromRoles(member, roles) {
 
 const NONE = Object.freeze({ level: null, member: null });
 
+/**
+ * Is the server nobody's to open: blocked, being left or purged, or left a moment ago and only still cached?
+ * @param {string} key  the guild key
+ */
+export const isOffLimits = (key) => isClosedServer(key) || hasLeft(guildByKey(key));
+
 // Without the Server Members intent (INTENT_GUILD_MEMBERS=false, Discord), the bot is not told when a
 // member's roles change or they leave, so its cached member could keep a role that was taken away.
 // Then the member is fetched from Discord before a role decides access: on every write, and for reads
@@ -100,6 +108,7 @@ export async function accountGuildAccessDetail(
   key,
   { live, fetchMember = fetchMemberFromGuild, write = false }
 ) {
+  if (isOffLimits(key)) return NONE;
   const platform = splitPlatformGuildId(key)?.platform ?? 'discord';
   const userId = identityFor(account, platform)?.platformUserId ?? null;
   const inSnapshot = adminKeysOf(account, allGuildKeys()).has(key);
@@ -139,6 +148,8 @@ export const checksLive = (req, key) => Boolean(req.viaToken) || !snapshotIsFres
  * @returns {Promise<AccessLevel | null>}
  */
 export async function requestGuildAccess(req, key) {
+  // A server Sylo is leaving or has blocked is nobody's to open, in open mode too.
+  if (isOffLimits(key)) return null;
   if (!config.authEnabled) return 'edit';
   if (!req.account) return null;
   return accountGuildAccess(req.account, key, {
@@ -207,6 +218,7 @@ const noAccess = (res) => res.status(403).json({ error: 'You do not manage this 
  */
 export const requireGuildAccess = useMiddleware(function requireGuildAccess(req, res, next) {
   if (!config.authEnabled) {
+    if (isOffLimits(req.params.guildId)) return noAccess(res);
     req.access = 'edit';
     return next();
   }
