@@ -136,6 +136,24 @@ async function depart(req, key, guild, name, block) {
   }
 }
 
+/** Block a server the bot has just left. Answers null, or the refusal when the bot is back and cannot leave. */
+async function blockDeparted(req, key, { name, platform }) {
+  const open = closeServer(key);
+  try {
+    if (!(await blockServer(req, key, name, platform))) return null;
+    await audit(req, 'servers:block', `blocked ${name} (${key})`);
+    // It may have come back while the block was being stored, too early for the join to be refused.
+    const back = memberOf(key);
+    if (back) await refuseBlockedServer(key, back);
+    if (!memberOf(key)) return null;
+    return refused(
+      'The server is blocked, but it added the bot again and the platform did not let Sylo leave.'
+    );
+  } finally {
+    open();
+  }
+}
+
 /**
  * One leave request. `before` is the result of the request for the same server that ran just ahead of
  * this one, if there was one; its `departed` says that the bot has been made to leave.
@@ -150,13 +168,8 @@ async function leaveOne(req, key, before) {
   // that is back in the server is another membership, which is left like any other (below).
   if (departed && !guild) {
     if (confirmName !== departed.name) return { ...mismatch(), departed };
-    if (block && (await blockServer(req, key, departed.name, departed.platform))) {
-      await audit(req, 'servers:block', `blocked ${departed.name} (${key})`);
-      // It may have come back while the block was being stored, too early for the join to be refused.
-      const back = memberOf(key);
-      if (back) await refuseBlockedServer(key, back);
-    }
-    return { status: departed.status, body: departed.body, departed };
+    const failed = block ? await blockDeparted(req, key, departed) : null;
+    return failed ?? { status: departed.status, body: departed.body, departed };
   }
 
   if (!guild) return answer(404, { error: 'Sylo is not in that server.', code: 'not_found' });

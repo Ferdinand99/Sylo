@@ -47,6 +47,10 @@ function SignedInShell() {
   // The drawer hands focus back here when it closes (Sidebar.jsx).
   // Only the newest reading of the server list counts, however late an older one answers.
   const guildsSeq = useRef(0);
+  // A list that is on screen stays when a later reading fails; the first one has nothing to fall back on.
+  function guildsFailed(mine, error) {
+    if (guildsSeq.current === mine) setState((s) => (s.loading ? { loading: false, guilds: [], error } : s));
+  }
   const navToggleRef = useRef(null);
   const topbarRef = useRef(null);
   const [theme, toggleTheme] = useTheme();
@@ -71,15 +75,20 @@ function SignedInShell() {
     const mine = ++guildsSeq.current;
     getGuilds()
       .then((guilds) => guildsSeq.current === mine && setState({ loading: false, guilds, error: null }))
-      .catch((error) => guildsSeq.current === mine && setState({ loading: false, guilds: [], error }));
+      .catch((error) => guildsFailed(mine, error));
   }, []);
 
   // The switcher's "Refresh server list": the server looks again for servers the bot joined, then the list is read again.
   async function refreshGuilds() {
     await refreshGuildList();
     const mine = ++guildsSeq.current;
-    const guilds = await getGuilds();
-    if (guildsSeq.current === mine) setState({ loading: false, guilds, error: null });
+    try {
+      const guilds = await getGuilds();
+      if (guildsSeq.current === mine) setState({ loading: false, guilds, error: null });
+    } catch (error) {
+      guildsFailed(mine, error);
+      throw error;
+    }
   }
 
   useEffect(() => {
@@ -112,8 +121,7 @@ function SignedInShell() {
     if (readLastGuildId() === id) clearLastGuildId();
     getGuilds()
       .then((guilds) => guildsSeq.current === mine && setState({ loading: false, guilds, error: null }))
-      // The list without that server stays; the next load reads it again.
-      .catch(() => {});
+      .catch((error) => guildsFailed(mine, error));
   }
 
   const { guilds, loading, error } = state;

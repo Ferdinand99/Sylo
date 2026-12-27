@@ -86,4 +86,9 @@ test('a ticket staff role gives nothing in a blocked server', async () => {
   assert.equal(await level(), null);
   await removeBlockedServer(GID);
   assert.equal(await level(), 'inbox');
+  // Closed while the settings are read.
+  const running = level();
+  await addBlockedServer({ key: GID, name: 'Test', platform: 'discord' });
+  assert.equal(await running, null);
+  await removeBlockedServer(GID);
 });

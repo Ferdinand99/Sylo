@@ -80,8 +80,8 @@ async function operator(guilds = []) {
   return session({ discordId, guilds });
 }
 // One sign-in for several tests: a file may only sign in so often a minute (as may an account change servers).
-let shared;
-const sharedOperator = () => (shared ??= operator());
+const shared = [];
+const sharedOperator = (n = 0) => (shared[n] ??= operator());
 const leave = (op, key, confirmName, block = false) =>
   op.post(`/servers/${key}/leave`, { confirmName, block });
 
@@ -243,7 +243,7 @@ test('a second join during a blocked departure is left too', async () => {
 
 test('a block asked for late is stored, and a bot that is back by then leaves', async () => {
   const { key } = addServer('Late');
-  const op = await operator();
+  const op = await sharedOperator(1);
   const release = holdPurge(key);
   const plain = leave(op, key, 'Late');
   await settle();
@@ -317,6 +317,37 @@ test('a bot that comes back while a late block is stored leaves', async () => {
   await removeBlockedServer(key);
 });
 
+test('a late block says so when the bot is back and cannot leave', async () => {
+  const { key } = addServer('Stuck');
+  const op = await sharedOperator(1);
+  const release = holdPurge(key);
+  const plain = leave(op, key, 'Stuck');
+  await settle();
+  const blocking = leave(op, key, 'Stuck', true);
+  await settle();
+  const { cache } = discord.guilds;
+  let back = null;
+  const answer = async () => {
+    throw new Error('refused');
+  };
+  cache.get = (id) => {
+    if (id === key && !back && isBlockedServer(key)) back = addServer('Stuck', { answer }, key).guild;
+    return Map.prototype.get.call(cache, id);
+  };
+  try {
+    release();
+    assert.equal((await plain).status, 200);
+    const res = await blocking;
+    assert.equal(res.status, 502);
+    assert.equal((await res.json()).code, 'leave_failed');
+  } finally {
+    delete cache.get;
+  }
+  assert.equal(isBlockedServer(key), true);
+  await removeBlockedServer(key);
+  assert.equal(isClosedServer(key), false);
+});
+
 test('a blocked server stays closed until it is left, also when it is unblocked meanwhile', async () => {
   const gate = deferred();
   const { guild, key } = addServer('Unblocked', { answer: () => gate.promise });
@@ -350,7 +381,7 @@ test('a server that closes while the member is looked up gives no access', async
 test('a block asked for late is stored also when the first cleanup failed', async () => {
   const gate = deferred();
   const { key } = addServer('LateFailed', { answer: () => gate.promise });
-  const op = await operator();
+  const op = await sharedOperator(1);
   db.exec('ALTER TABLE polls RENAME TO polls_away');
   try {
     const plain = leave(op, key, 'LateFailed');
@@ -469,7 +500,7 @@ test('the bridge still tells the server on its other end', async () => {
   const gone = addServer('Bridged', { channels: { cache: new Map([['ca', channel('ca')]]) } });
   const other = addServer('Other', { channels: { cache: new Map([['cb', channel('cb')]]) } });
   await createLink({ guildA: gone.key, channelA: 'ca', guildB: other.key, channelB: 'cb' });
-  const op = await sharedOperator();
+  const op = await sharedOperator(1);
   assert.equal((await leave(op, gone.key, 'Bridged', true)).status, 200);
   assert.ok(
     sent.some(([id, text]) => id === 'cb' && /Bridge ended/.test(text)),

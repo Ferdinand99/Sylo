@@ -17,7 +17,13 @@ import { withoutEveryone } from '../../db/guildSettings.js';
  * token's sign-in snapshot of guilds is never refreshed and must not outlast lost rights.
  * @returns {Promise<import('./access.js').AccessLevel | null>}
  */
-export async function accountTicketAccess(
+export async function accountTicketAccess(account, guildId, options) {
+  const level = await lookUpTicketAccess(account, guildId, options);
+  // It may have closed while the settings or the member were read.
+  return isOffLimits(guildId) ? null : level;
+}
+
+async function lookUpTicketAccess(
   account,
   guildId,
   { live, fetchMember = fetchMemberFromGuild, write = false }
@@ -27,7 +33,7 @@ export async function accountTicketAccess(
     fetchMember,
     write,
   });
-  if (atLeast(level, 'inbox') || isOffLimits(guildId)) return level;
+  if (atLeast(level, 'inbox')) return level;
 
   const platform = splitPlatformGuildId(guildId)?.platform ?? 'discord';
   const userId = identityFor(account, platform)?.platformUserId ?? null;
@@ -43,8 +49,6 @@ export async function accountTicketAccess(
     // without the Server Members intent the cached member may still hold a staff role that was taken away.
     if (!known) await refreshStaleMember(guildId, userId, { write });
     const member = known ?? (await fetchMember(guild, userId));
-    // It may have closed while the member was looked up.
-    if (isOffLimits(guildId)) return null;
     if (member?.roles.cache.some((r) => staffRoles.includes(r.id))) return 'inbox';
   } catch {
     /* fall through */
