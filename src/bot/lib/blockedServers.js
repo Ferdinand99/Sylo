@@ -2,12 +2,23 @@
 import { isBlockedServer, loadBlockedServers } from '../../db/blockedServers.js';
 import { purgeGuild } from '../../db/purge.js';
 import { hasLeft, leaveServer, markJoined } from '../../platform/leaveServer.js';
+import { closeServer } from '../../lib/closedServers.js';
 import { log } from '../../lib/log.js';
 
 /** guild key -> the departures running for it: each guild object's own, and the last of them. */
 const leaving = new Map();
 
 async function leaveAndPurge(key, guild, purge) {
+  // Closed by itself as well as by the block, which can be taken away meanwhile.
+  const open = closeServer(key);
+  try {
+    await leaveAndPurgeClosed(key, guild, purge);
+  } finally {
+    open();
+  }
+}
+
+async function leaveAndPurgeClosed(key, guild, purge) {
   try {
     await leaveServer(guild);
   } catch (err) {

@@ -56,6 +56,7 @@ const buf = new Map();
 // per guild at a time; a second caller for the same guild is a no-op (the
 // first one flushes what's there; nothing is lost, just deferred to it).
 const flushing = new Map(); // guild key -> the running flush
+const rolling = new Map(); // guild key -> the change to a new day that is running
 
 function freshSlot(day) {
   return {
@@ -84,13 +85,26 @@ async function slot(guildId) {
     s = freshSlot(today);
     buf.set(guildId, s);
   } else if (s.day !== today) {
-    await flushSlot(guildId, s); // settles open voice sessions up to now
-    if (buf.get(guildId) !== s) return s; // purged while it was written: count nowhere
-    const carried = s.voiceStart; // keep tracking calls that span midnight
-    s = freshSlot(today);
-    s.voiceStart = carried;
-    buf.set(guildId, s);
+    // One roll-over per guild: the events that arrive while yesterday is written share the new slot.
+    let roll = rolling.get(guildId);
+    if (!roll) {
+      roll = rollOver(guildId, s, today).finally(() => rolling.delete(guildId));
+      rolling.set(guildId, roll);
+    }
+    return roll;
   }
+  return s;
+}
+
+/** Write yesterday's slot and start today's. A guild purged meanwhile gets no slot: its event counts nowhere. */
+async function rollOver(guildId, old, today) {
+  await flushing.get(guildId)?.catch(() => {}); // the timer may be writing it
+  if (buf.get(guildId) !== old) return old;
+  await flushSlot(guildId, old); // settles open voice sessions up to now
+  if (buf.get(guildId) !== old) return old;
+  const s = freshSlot(today);
+  s.voiceStart = old.voiceStart; // keep tracking calls that span midnight
+  buf.set(guildId, s);
   return s;
 }
 
@@ -187,7 +201,8 @@ async function flushAll() {
   for (const [guildId, s] of buf) {
     await flushSlot(guildId, s);
     // Drop a guild only once its day has rolled AND nobody is still in voice.
-    if (s.day !== today && s.voiceStart.size === 0 && buf.get(guildId) === s) buf.delete(guildId);
+    if (s.day !== today && s.voiceStart.size === 0 && buf.get(guildId) === s && !rolling.has(guildId))
+      buf.delete(guildId);
   }
   try {
     await pruneInsights(RETENTION_DAYS, RETENTION_HOURS);

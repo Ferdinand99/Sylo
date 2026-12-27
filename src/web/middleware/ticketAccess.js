@@ -43,6 +43,8 @@ export async function accountTicketAccess(
     // without the Server Members intent the cached member may still hold a staff role that was taken away.
     if (!known) await refreshStaleMember(guildId, userId, { write });
     const member = known ?? (await fetchMember(guild, userId));
+    // It may have closed while the member was looked up.
+    if (isOffLimits(guildId)) return null;
     if (member?.roles.cache.some((r) => staffRoles.includes(r.id))) return 'inbox';
   } catch {
     /* fall through */

@@ -45,6 +45,8 @@ function SignedInShell() {
   // styles.css) — above it this is unused, the sidebar is always visible.
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   // The drawer hands focus back here when it closes (Sidebar.jsx).
+  // Only the newest reading of the server list counts, however late an older one answers.
+  const guildsSeq = useRef(0);
   const navToggleRef = useRef(null);
   const topbarRef = useRef(null);
   const [theme, toggleTheme] = useTheme();
@@ -66,15 +68,18 @@ function SignedInShell() {
   }, [paletteOpen]);
 
   useEffect(() => {
+    const mine = ++guildsSeq.current;
     getGuilds()
-      .then((guilds) => setState({ loading: false, guilds, error: null }))
-      .catch((error) => setState({ loading: false, guilds: [], error }));
+      .then((guilds) => guildsSeq.current === mine && setState({ loading: false, guilds, error: null }))
+      .catch((error) => guildsSeq.current === mine && setState({ loading: false, guilds: [], error }));
   }, []);
 
   // The switcher's "Refresh server list": the server looks again for servers the bot joined, then the list is read again.
   async function refreshGuilds() {
     await refreshGuildList();
-    setState({ loading: false, guilds: await getGuilds(), error: null });
+    const mine = ++guildsSeq.current;
+    const guilds = await getGuilds();
+    if (guildsSeq.current === mine) setState({ loading: false, guilds, error: null });
   }
 
   useEffect(() => {
@@ -101,11 +106,12 @@ function SignedInShell() {
   // The bot has left a server (the Servers page): it goes out of the switcher at once, the selection does
   // not stay on it, and the list is read again.
   function forgetGuild(id) {
+    const mine = ++guildsSeq.current;
     setState((s) => ({ ...s, guilds: s.guilds.filter((g) => g.id !== id) }));
     setLastGuildId((current) => (current === id ? null : current));
     if (readLastGuildId() === id) clearLastGuildId();
     getGuilds()
-      .then((guilds) => setState({ loading: false, guilds, error: null }))
+      .then((guilds) => guildsSeq.current === mine && setState({ loading: false, guilds, error: null }))
       // The list without that server stays; the next load reads it again.
       .catch(() => {});
   }

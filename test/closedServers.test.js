@@ -25,6 +25,7 @@ const { execute: onInteraction } = await import('../src/bot/events/interactionCr
 const { handleMessage } = await import('../src/bot/framework/router.js');
 const { execute: onGuildDelete } = await import('../src/bot/events/guildDelete.js');
 const { refuseBlockedServer } = await import('../src/bot/lib/blockedServers.js');
+const { isClosedServer } = await import('../src/lib/closedServers.js');
 
 const discord = runtime.clients.discord;
 const settle = () => new Promise((resolve) => setTimeout(resolve, 30));
@@ -78,6 +79,9 @@ async function operator(guilds = []) {
   config.ownerIds.push(discordId);
   return session({ discordId, guilds });
 }
+// One sign-in for several tests: a file may only sign in so often a minute (as may an account change servers).
+let shared;
+const sharedOperator = () => (shared ??= operator());
 const leave = (op, key, confirmName, block = false) =>
   op.post(`/servers/${key}/leave`, { confirmName, block });
 
@@ -254,6 +258,95 @@ test('a block asked for late is stored, and a bot that is back by then leaves', 
   await removeBlockedServer(key);
 });
 
+test('a bot that is back under another name is not left on the old name', async () => {
+  const { key } = addServer('Before');
+  const op = await sharedOperator();
+  const release = holdPurge(key);
+  const plain = leave(op, key, 'Before');
+  await settle();
+  const blocking = leave(op, key, 'Before', true);
+  await settle();
+  const back = addServer('After', {}, key).guild;
+  release();
+  assert.equal((await plain).status, 200);
+  assert.equal((await blocking).status, 409);
+  assert.equal(back.left.length, 0);
+  assert.equal(isBlockedServer(key), false);
+});
+
+test('a leave after an unblock is not answered with an older leave', async () => {
+  const { key } = addServer('Twice');
+  const op = await sharedOperator();
+  const release = holdPurge(key);
+  const first = leave(op, key, 'Twice');
+  await settle();
+  const unblock = op.post(`/servers/blocked/${key}/remove`);
+  await settle();
+  const second = leave(op, key, 'Twice');
+  await settle();
+  const back = addServer('Twice', {}, key).guild;
+  release();
+  assert.equal((await first).status, 200);
+  assert.equal((await unblock).status, 200);
+  assert.equal((await second).status, 200);
+  assert.equal(back.left.length, 1);
+});
+
+test('a bot that comes back while a late block is stored leaves', async () => {
+  const { key } = addServer('Between');
+  const op = await sharedOperator();
+  const release = holdPurge(key);
+  const plain = leave(op, key, 'Between');
+  await settle();
+  const blocking = leave(op, key, 'Between', true);
+  await settle();
+  const { cache } = discord.guilds;
+  let back = null;
+  cache.get = (id) => {
+    if (id === key && !back && isBlockedServer(key)) back = addServer('Between', {}, key).guild;
+    return Map.prototype.get.call(cache, id);
+  };
+  try {
+    release();
+    assert.equal((await plain).status, 200);
+    assert.equal((await blocking).status, 200);
+  } finally {
+    delete cache.get;
+  }
+  assert.equal(back?.left.length, 1);
+  await removeBlockedServer(key);
+});
+
+test('a blocked server stays closed until it is left, also when it is unblocked meanwhile', async () => {
+  const gate = deferred();
+  const { guild, key } = addServer('Unblocked', { answer: () => gate.promise });
+  await addBlockedServer({ key, name: 'Unblocked', platform: 'discord' });
+  const leaving = refuseBlockedServer(key, guild);
+  await removeBlockedServer(key);
+  assert.equal(isClosedServer(key), true);
+  gate.resolve();
+  await leaving;
+  assert.equal(isClosedServer(key), false);
+});
+
+test('a server that closes while the member is looked up gives no access', async () => {
+  const { key } = addServer('Lookup');
+  const account = { identities: [{ platform: 'discord', platformUserId: 'u1', guildIds: [key] }] };
+  const member = { id: 'u1', permissions: { has: () => true }, roles: { cache: new Map() } };
+  const access = async (fetchMember) =>
+    (await accountGuildAccessDetail(account, key, { live: true, fetchMember })).level;
+  assert.equal(await access(async () => member), 'edit');
+  const release = holdPurge(key);
+  let purge;
+  const level = await access(async () => {
+    purge = purgeGuild(key);
+    return member;
+  });
+  assert.equal(level, null);
+  release();
+  await purge;
+});
+
 test('a block asked for late is stored also when the first cleanup failed', async () => {
   const gate = deferred();
   const { key } = addServer('LateFailed', { answer: () => gate.promise });
@@ -340,6 +433,24 @@ test('a flush that is running finishes before the purge deletes', async () => {
   assert.equal(insightRows(key), 0);
 });
 
+test('events that arrive while the day changes share the new day', async () => {
+  const { key } = addServer('Midnight');
+  const old = await insights.slot(key);
+  old.day = '2026-01-01';
+  old.joins = 1;
+  const count = async () => ((await insights.slot(key)).messages += 1);
+  await Promise.all([count(), count(), count()]);
+  assert.notEqual(insights.buf.get(key), old);
+  assert.equal(insights.buf.get(key).messages, 3);
+  // A purge during the change leaves no slot behind.
+  insights.buf.get(key).day = '2026-01-02';
+  const late = count();
+  await purgeGuild(key);
+  await late;
+  assert.equal(insights.buf.has(key), false);
+  assert.equal(insightRows(key), 0);
+});
+
 test('a server Sylo has just left is not in the server list', async () => {
   const { key } = addServer('Switcher');
   const op = await operator([{ id: key, owner: true }]);
@@ -358,7 +469,7 @@ test('the bridge still tells the server on its other end', async () => {
   const gone = addServer('Bridged', { channels: { cache: new Map([['ca', channel('ca')]]) } });
   const other = addServer('Other', { channels: { cache: new Map([['cb', channel('cb')]]) } });
   await createLink({ guildA: gone.key, channelA: 'ca', guildB: other.key, channelB: 'cb' });
-  const op = await operator();
+  const op = await sharedOperator();
   assert.equal((await leave(op, gone.key, 'Bridged', true)).status, 200);
   assert.ok(
     sent.some(([id, text]) => id === 'cb' && /Bridge ended/.test(text)),

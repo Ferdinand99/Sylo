@@ -103,12 +103,14 @@ export async function refreshStaleMember(key, userId, { write }) {
  * otherwise any signed-in token could make the bot look people up in every server it is in.
  * @returns {Promise<{ level: AccessLevel | null, member: object | null }>}
  */
-export async function accountGuildAccessDetail(
-  account,
-  key,
-  { live, fetchMember = fetchMemberFromGuild, write = false }
-) {
+export async function accountGuildAccessDetail(account, key, options) {
   if (isOffLimits(key)) return NONE;
+  const found = await lookUpAccess(account, key, options);
+  // It may have closed while the member was looked up.
+  return isOffLimits(key) ? NONE : found;
+}
+
+async function lookUpAccess(account, key, { live, fetchMember = fetchMemberFromGuild, write = false }) {
   const platform = splitPlatformGuildId(key)?.platform ?? 'discord';
   const userId = identityFor(account, platform)?.platformUserId ?? null;
   const inSnapshot = adminKeysOf(account, allGuildKeys()).has(key);

@@ -11,6 +11,7 @@ import { recordBotAudit } from '../../db/botAudit.js';
 import { purgeGuild } from '../../db/purge.js';
 import { allGuilds, guildByKey, guildKey, platformOfGuild } from '../../platform/platformOf.js';
 import { hasLeft, leaveServer } from '../../platform/leaveServer.js';
+import { refuseBlockedServer } from '../../bot/lib/blockedServers.js';
 import { guildJoinedAt } from '../../bot/lib/guildJoins.js';
 import { closeServer } from '../../lib/closedServers.js';
 import { config } from '../../config.js';
@@ -85,6 +86,12 @@ async function blockServer(req, key, name, platform) {
   return addBlockedServer({ key, name, platform, by: sessionUserId(req) ?? '' });
 }
 
+/** The server the bot is in now under this key, or null. */
+function memberOf(key) {
+  const guild = guildByKey(key);
+  return guild && !hasLeft(guild) && guildKey(guild) === key ? guild : null;
+}
+
 const refused = (error) => answer(502, { error, code: 'leave_failed' });
 
 /** Block (if asked), leave and purge one membership. */
@@ -137,16 +144,17 @@ async function leaveOne(req, key, before) {
   const confirmName = req.body?.confirmName;
   const block = req.body?.block === true;
   const departed = before?.departed;
-  const found = guildByKey(key);
-  const guild = found && !hasLeft(found) && guildKey(found) === key ? found : null;
+  const guild = memberOf(key);
 
-  // Another request has done the leaving: this one is no error, it only may still ask for the block. When
-  // the bot is back in the server by then, a block means leaving again (below).
-  if (departed) {
+  // Another request has done the leaving: this one is no error, it only may still ask for the block. A bot
+  // that is back in the server is another membership, which is left like any other (below).
+  if (departed && !guild) {
     if (confirmName !== departed.name) return { ...mismatch(), departed };
-    if (block && guild) return depart(req, key, guild, departed.name, true);
     if (block && (await blockServer(req, key, departed.name, departed.platform))) {
       await audit(req, 'servers:block', `blocked ${departed.name} (${key})`);
+      // It may have come back while the block was being stored, too early for the join to be refused.
+      const back = memberOf(key);
+      if (back) await refuseBlockedServer(key, back);
     }
     return { status: departed.status, body: departed.body, departed };
   }
