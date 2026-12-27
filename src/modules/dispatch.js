@@ -3,6 +3,7 @@
 // each handler whose module is enabled for that guild, passing the module's
 // stored config.
 import { isModuleEnabled, getGuildModule } from '../db/modules.js';
+import { isBlockedServer } from '../db/blockedServers.js';
 import { log } from '../lib/log.js';
 
 /** @type {Map<string, Array<{ moduleId: string, fn: Function }>>} */
@@ -27,7 +28,8 @@ export function on(moduleId, eventName, fn) {
  * @param {any} payload
  */
 export async function dispatch(eventName, guildId, payload) {
-  if (!guildId) return;
+  // A blocked server the bot is on its way out of: nothing is done with it, so nothing is stored.
+  if (!guildId || isBlockedServer(guildId)) return;
   const list = handlers.get(eventName);
   if (!list) return;
   for (const { moduleId, fn } of list) {

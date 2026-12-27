@@ -24,6 +24,14 @@ export function writeLastGuildId(guildId) {
   }
 }
 
+export function clearLastGuildId() {
+  try {
+    localStorage.removeItem(LAST_GUILD_KEY);
+  } catch {
+    // ignore, see writeLastGuildId
+  }
+}
+
 // An Inbox person's choice to see the whole dashboard instead of the focused moderator view. One choice
 // for this browser, which belongs to one person.
 const SHOW_EVERYTHING_KEY = 'sylo:v2:showEverything';

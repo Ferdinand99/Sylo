@@ -1954,6 +1954,20 @@ export const MIGRATIONS = [
       );
     `);
   },
+
+  // 91: servers the bot leaves as soon as it is added to them (db/blockedServers.js, which says why the column is
+  // not called guild_id). Postgres: the bootstrap there.
+  (database) => {
+    database.exec(`
+      CREATE TABLE IF NOT EXISTS blocked_servers (
+        server_key TEXT PRIMARY KEY,
+        name       TEXT NOT NULL DEFAULT '',
+        platform   TEXT NOT NULL,
+        blocked_by TEXT NOT NULL DEFAULT '',
+        blocked_at INTEGER NOT NULL
+      );
+    `);
+  },
 ];
 
 /** Highest schema version this build knows how to run. */

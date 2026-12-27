@@ -187,8 +187,24 @@ async function deleteTicketImages(guildId, remove) {
   }
 }
 
-/** Remove all of a guild's stored data. */
-export async function purgeGuild(guildId) {
+/** guild key -> the purge of it that was asked for last. */
+const purging = new Map();
+
+/**
+ * Remove all of a guild's stored data. Leaving from the dashboard and the guild-leave event both ask, so
+ * purges of one server run one after the other.
+ */
+export function purgeGuild(guildId) {
+  const run = (purging.get(guildId) ?? Promise.resolve()).catch(() => {}).then(() => purgeNow(guildId));
+  purging.set(guildId, run);
+  const done = () => {
+    if (purging.get(guildId) === run) purging.delete(guildId);
+  };
+  run.then(done, done);
+  return run;
+}
+
+async function purgeNow(guildId) {
   for (const fn of beforePurge) {
     try {
       await fn(guildId);

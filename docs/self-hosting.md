@@ -15,6 +15,7 @@ the optional Postgres backend instead.
 - [Discord application setup](#discord-application-setup)
 - [Running on Fluxer](fluxer.md) (separate page)
 - [Dashboard authentication](#dashboard-authentication)
+- [Servers your bot is in](#servers-your-bot-is-in)
 - [Behind a reverse proxy](#behind-a-reverse-proxy)
 - [Docker](#docker)
 - [Unraid](#unraid)
@@ -268,6 +269,26 @@ missing; web tickets cannot be switched on until it is there.
   staff inbox: an older tab of the same person is told to ask by itself instead), 2 picture uploads being read
   at once (the rest are told to try again), and 3 new tickets an hour, 20 messages a minute and 10 pictures per 10
   minutes for each member and server.
+
+---
+
+## Servers your bot is in
+
+The operators (the accounts in `OWNER_IDS` / `FLUXER_OWNER_IDS`) have a **Servers** page in the
+dashboard. It needs a [dashboard login](#dashboard-authentication): without one there is no telling who
+is asking, so the page is switched off.
+
+- **What it shows.** Each server the bot is in, on Discord and Fluxer: name, icon, platform, id, member
+  count, when the bot was added, and whether you manage it yourself. It never shows messages, member
+  lists, settings, or who owns the server or added the bot.
+- **Leave.** You type the server's exact name, and the bot leaves. Everything Sylo stored for that server
+  is deleted, and that cannot be undone (an older database backup still holds it).
+- **Block this server** (a checkbox, off by default). If the bot is added to a blocked server again, it
+  leaves right away and stores nothing. Sylo keeps the server's id and name until you unblock it on the
+  same page, which is the only place blocks are made and removed.
+
+To stop others from adding your bot at all, open your application in the Discord Developer Portal, set
+**Installation → Install Link** to **None**, and then turn **Bot → Public Bot** off.
 
 ---
 

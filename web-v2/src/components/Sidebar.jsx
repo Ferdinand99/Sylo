@@ -2,7 +2,7 @@ import { useEffect, useRef, useSyncExternalStore } from 'react';
 import { Link, useLocation } from 'react-router-dom';
 import { useAccess } from '../access.jsx';
 import { useOverview } from '../OverviewContext.jsx';
-import { useOperator } from '../useOperator.js';
+import { useOpenMode, useOperator } from '../useOperator.js';
 import { navModel } from '../overviewModel.js';
 import { Icon } from './icons.jsx';
 import { BetaTag } from './Beta.jsx';
@@ -112,6 +112,7 @@ export default function Sidebar({ activeGuildId, open, onClose, returnFocusRef }
   // Guild-scoped links need a selected server. Without one (a fresh visit to the picker) their groups
   // are left out.
   const operator = useOperator();
+  const openMode = useOpenMode();
   // An Inbox-level person gets the moderation tools only (access.jsx); a switch at the top of the
   // sidebar changes to the full, still locked, navigation and back.
   const { focused, canFocus, showEverything, setShowEverything, levelKnown } = useAccess();
@@ -122,6 +123,7 @@ export default function Sidebar({ activeGuildId, open, onClose, returnFocusRef }
     guildId: activeGuildId,
     data,
     operator,
+    openMode,
     focused: Boolean(activeGuildId) && (focused || settling),
   });
 

@@ -1,7 +1,7 @@
 import { Suspense, useEffect, useRef, useState } from 'react';
 import { Link, Outlet, ScrollRestoration, useLocation, useParams } from 'react-router-dom';
 import { getGuilds, getPublicSession, refreshGuildList } from '../api.js';
-import { readLastGuildId, writeLastGuildId } from '../util.js';
+import { clearLastGuildId, readLastGuildId, writeLastGuildId } from '../util.js';
 import { isPublicPath } from '../publicRoutes.js';
 import { OverviewProvider } from '../OverviewContext.jsx';
 import { AccessBadge, AccessProvider } from '../access.jsx';
@@ -98,6 +98,18 @@ function SignedInShell() {
     writeLastGuildId(id);
   }
 
+  // The bot has left a server (the Servers page): it goes out of the switcher at once, the selection does
+  // not stay on it, and the list is read again.
+  function forgetGuild(id) {
+    setState((s) => ({ ...s, guilds: s.guilds.filter((g) => g.id !== id) }));
+    setLastGuildId((current) => (current === id ? null : current));
+    if (readLastGuildId() === id) clearLastGuildId();
+    getGuilds()
+      .then((guilds) => setState({ loading: false, guilds, error: null }))
+      // The list without that server stays; the next load reads it again.
+      .catch(() => {});
+  }
+
   const { guilds, loading, error } = state;
 
   return (
@@ -158,7 +170,7 @@ function SignedInShell() {
               <main className="v2-page">
                 <Announcement />
                 <Suspense fallback={<p className="v2-state">Loading…</p>}>
-                  <Outlet context={{ guilds, guildsLoading: loading, guildsError: error }} />
+                  <Outlet context={{ guilds, guildsLoading: loading, guildsError: error, forgetGuild }} />
                 </Suspense>
               </main>
             </div>

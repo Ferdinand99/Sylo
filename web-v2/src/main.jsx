@@ -28,6 +28,7 @@ import './styles/p2.css';
 import './styles/p3-look.css';
 import './styles/bridge.css';
 import './styles/support.css';
+import './styles/servers.css';
 
 createRoot(document.getElementById('root')).render(
   <StrictMode>

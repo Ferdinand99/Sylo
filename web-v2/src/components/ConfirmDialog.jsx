@@ -11,15 +11,32 @@ import { createRoot } from 'react-dom/client';
 // Focus starts on Cancel so a stray Enter never confirms a destructive action.
 // `typeToConfirm` keeps the confirm button disabled until that exact text is
 // typed — for wipe-everything actions.
+// `onConfirm` runs the action while the dialog stays open with a busy button, so it cannot be started
+// twice; it is given `{ checked }`, the state of the optional `checkbox`, and reports its own errors.
 
 const CLOSE_MS = 150;
 
-function Dialog({ title, body, confirmLabel, cancelLabel, tone, typeToConfirm, onDone }) {
+function Dialog({
+  title,
+  body,
+  confirmLabel,
+  cancelLabel,
+  tone,
+  typeToConfirm,
+  checkbox,
+  onConfirm,
+  busyLabel,
+  onDone,
+}) {
   const ref = useRef(null);
   const cancelRef = useRef(null);
   const settled = useRef(false);
   const [open, setOpen] = useState(false);
   const [typed, setTyped] = useState('');
+  const [checked, setChecked] = useState(false);
+  const [busy, setBusy] = useState(false);
+  // A ref too: a second submit can arrive before the busy state is drawn.
+  const running = useRef(false);
   const titleId = useId();
   const bodyId = useId();
   const inputId = useId();
@@ -35,6 +52,27 @@ function Dialog({ title, body, confirmLabel, cancelLabel, tone, typeToConfirm, o
     const raf = requestAnimationFrame(() => setOpen(true));
     return () => cancelAnimationFrame(raf);
   }, []);
+
+  async function confirm() {
+    if (!canConfirm || running.current || settled.current) return;
+    if (!onConfirm) {
+      finish(true);
+      return;
+    }
+    running.current = true;
+    setBusy(true);
+    try {
+      await onConfirm({ checked });
+    } finally {
+      running.current = false;
+      finish(true);
+    }
+  }
+
+  // Escape, the backdrop and Cancel: not while the action runs, which cannot be called off.
+  function cancel() {
+    if (!running.current) finish(false);
+  }
 
   function finish(result) {
     if (settled.current) return;
@@ -59,13 +97,13 @@ function Dialog({ title, body, confirmLabel, cancelLabel, tone, typeToConfirm, o
       onCancel={(e) => {
         // Escape: animate out instead of the browser's instant close.
         e.preventDefault();
-        finish(false);
+        cancel();
       }}
       // Any other way the browser closes it still settles the promise.
       onClose={() => finish(false)}
       onMouseDown={(e) => {
         // A press on the backdrop (the dialog element itself, outside the panel).
-        if (e.target === ref.current) finish(false);
+        if (e.target === ref.current) cancel();
       }}
     >
       <form
@@ -73,7 +111,7 @@ function Dialog({ title, body, confirmLabel, cancelLabel, tone, typeToConfirm, o
         method="dialog"
         onSubmit={(e) => {
           e.preventDefault();
-          if (canConfirm) finish(true);
+          confirm();
         }}
       >
         <h2 id={titleId} className="v2-dialog-title">
@@ -83,6 +121,20 @@ function Dialog({ title, body, confirmLabel, cancelLabel, tone, typeToConfirm, o
           <div id={bodyId} className="v2-dialog-body">
             {body}
           </div>
+        ) : null}
+        {checkbox ? (
+          <label className="v2-check v2-dialog-check">
+            <input
+              type="checkbox"
+              checked={checked}
+              disabled={busy}
+              onChange={(e) => setChecked(e.target.checked)}
+            />
+            <span>
+              {checkbox.label}
+              {checkbox.hint ? <span className="v2-dialog-check-hint">{checkbox.hint}</span> : null}
+            </span>
+          </label>
         ) : null}
         {needsTyping ? (
           <div className="v2-dialog-type">
@@ -95,20 +147,22 @@ function Dialog({ title, body, confirmLabel, cancelLabel, tone, typeToConfirm, o
               autoComplete="off"
               spellCheck={false}
               value={typed}
+              readOnly={busy}
               onChange={(e) => setTyped(e.target.value)}
             />
           </div>
         ) : null}
         <div className="v2-dialog-actions">
-          <button ref={cancelRef} type="button" className="v2-btn-ghost" onClick={() => finish(false)}>
+          <button ref={cancelRef} type="button" className="v2-btn-ghost" disabled={busy} onClick={cancel}>
             {cancelLabel}
           </button>
           <button
             type="submit"
             className={tone === 'danger' ? 'v2-btn-danger-solid' : 'v2-btn-primary'}
-            disabled={!canConfirm}
+            disabled={!canConfirm || busy}
+            aria-busy={busy || undefined}
           >
-            {confirmLabel}
+            {busy && busyLabel ? busyLabel : confirmLabel}
           </button>
         </div>
       </form>
@@ -121,7 +175,9 @@ function Dialog({ title, body, confirmLabel, cancelLabel, tone, typeToConfirm, o
  * cancel / Escape / backdrop click.
  *
  * @param {{ title: string, body?: import('react').ReactNode, confirmLabel?: string,
- *   cancelLabel?: string, tone?: 'danger' | 'default', typeToConfirm?: string }} options
+ *   cancelLabel?: string, tone?: 'danger' | 'default', typeToConfirm?: string,
+ *   checkbox?: { label: string, hint?: string }, busyLabel?: string,
+ *   onConfirm?: (answer: { checked: boolean }) => unknown }} options
  * @returns {Promise<boolean>}
  */
 export function confirmDialog({
@@ -131,6 +187,9 @@ export function confirmDialog({
   cancelLabel = 'Cancel',
   tone = 'danger',
   typeToConfirm,
+  checkbox,
+  onConfirm,
+  busyLabel,
 } = {}) {
   if (typeof document === 'undefined') return Promise.resolve(false);
   return new Promise((resolve) => {
@@ -158,6 +217,9 @@ export function confirmDialog({
         cancelLabel={cancelLabel}
         tone={tone}
         typeToConfirm={typeToConfirm}
+        checkbox={checkbox}
+        onConfirm={onConfirm}
+        busyLabel={busyLabel}
         onDone={onDone}
       />
     );

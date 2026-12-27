@@ -74,6 +74,7 @@
   letter-spacing: -0.01em;
   line-height: 1.3;
   margin: 0 0 8px;
+  overflow-wrap: anywhere;
 }
 .v2-dialog-body {
   color: var(--text-muted);
@@ -95,9 +96,20 @@
   color: var(--text-muted);
   margin-bottom: 6px;
 }
+/* A name with extra spaces must show them, or it cannot be typed. */
 .v2-dialog-type code {
   color: var(--text);
   user-select: all;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.v2-dialog-check {
+  margin: 14px 0 0;
+}
+.v2-dialog-check-hint {
+  display: block;
+  color: var(--text-muted);
+  font-size: var(--fs-sm);
 }
 .v2-dialog-type input {
   width: 100%;

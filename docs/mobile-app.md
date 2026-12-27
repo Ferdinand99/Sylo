@@ -708,6 +708,15 @@ its account is an operator.
 | `GET /api/v2/roadmap/admin` and `POST /api/v2/roadmap/admin[/:id/approve, reject, status, edit, delete]` | Operators only | The roadmap review board |
 | `GET /api/v2/account` | Bearer token or session | Includes `operator: true` for an operator |
 
+The dashboard's [Servers page](self-hosting.md#servers-your-bot-is-in) has operator routes too. The app
+has no screen for them. They answer `403` with `code: "login_required"` on a dashboard without a login.
+
+| Method and path | Auth | Answer |
+| --- | --- | --- |
+| `GET /api/v2/servers` | Operators only | `{ servers: [{ id, name, icon, platform, memberCount, addedAt, mine }], blocked: [{ id, name, platform, blockedAt }] }` |
+| `POST /api/v2/servers/:key/leave` | Operators only | `{ confirmName, block }` → `{ ok, name }`; `404 not_found`, `409 name_mismatch`, `502 leave_failed`, `500 purge_failed` |
+| `POST /api/v2/servers/blocked/:key/remove` | Operators only | `{ ok }`, also when it was not blocked |
+
 ## Update notice (operators)
 
 Operators also get the update notice (feature `update-notice`): whether a newer Sylo release is out, what

@@ -202,10 +202,11 @@ const FOCUSED_PEOPLE = new Set(['moderation', 'member-data']);
 /**
  * The sidebar as groups. `guildId` is null before a server is picked (links are then null and shown
  * disabled). `operator` is whether the server marks the viewer as the bot owner (OWNER_IDS): the bot
- * pages (Bot personalizer, Health, Roadmap admin, Stats cache) only exist for them. `focused` is the
+ * pages (Servers, Bot personalizer, Health, Roadmap admin, Stats cache) only exist for them. `openMode` is a
+ * dashboard without a login, where Servers is left out (the server refuses it there). `focused` is the
  * moderator view for an Inbox-level person (see useAccess in access.jsx).
  */
-export function navModel({ guildId, data, operator, focused = false }) {
+export function navModel({ guildId, data, operator, openMode = false, focused = false }) {
   const g = (path) => (guildId ? `/guilds/${guildId}${path}` : null);
   const waiting = data?.attention?.waiting ?? {};
   const betaPages = data?.betaPages ?? [];
@@ -289,6 +290,7 @@ export function navModel({ guildId, data, operator, focused = false }) {
   ];
   const bot = operator
     ? [
+        ...(openMode ? [] : [{ key: 'servers', label: 'Servers', icon: 'server', href: '/servers' }]),
         { key: 'personalizer', label: 'Bot personalizer', icon: 'id', href: '/settings' },
         { key: 'health', label: 'Health', icon: 'pulse', href: '/health' },
         { key: 'roadmap-admin', label: 'Roadmap admin', icon: 'megaphone', href: '/roadmap/admin' },

@@ -233,6 +233,7 @@ describe('navModel', () => {
         .map((i) => i.label ?? '');
     expect(labels(everyone)).not.toContain('Bot personalizer');
     expect(navModel({ guildId: G, data, operator: true }).bot.map((i) => i.label)).toEqual([
+      'Servers',
       'Bot personalizer',
       'Health',
       'Roadmap admin',

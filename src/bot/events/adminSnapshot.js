@@ -5,10 +5,12 @@ import { Events } from 'discord.js';
 import { guildKey } from '../../platform/platformOf.js';
 import { syncAdminSnapshot, syncNewOwner } from '../lib/adminSnapshot.js';
 import { noteGuildJoin } from '../lib/guildJoins.js';
+import { refuseBlockedServer } from '../lib/blockedServers.js';
 
 /** @param {import('discord.js').Client} client */
 export function register(client) {
   client.on(Events.GuildCreate, (guild) => {
+    if (refuseBlockedServer(guildKey(guild), guild)) return;
     noteGuildJoin('discord', guildKey(guild), guild, { ready: client.isReady() });
   });
   client.on(Events.GuildMemberUpdate, (_old, member) => {
