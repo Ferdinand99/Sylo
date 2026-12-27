@@ -8,11 +8,12 @@ import { log } from '../../lib/log.js';
 /** guild key -> the departures running for it: each guild object's own, and the last of them. */
 const leaving = new Map();
 
+/** @returns {Promise<'left' | 'leave_failed' | 'purge_failed'>} */
 async function leaveAndPurge(key, guild, purge) {
   // Closed by itself as well as by the block, which can be taken away meanwhile.
   const open = closeServer(key);
   try {
-    await leaveAndPurgeClosed(key, guild, purge);
+    return await leaveAndPurgeClosed(key, guild, purge);
   } finally {
     open();
   }
@@ -23,7 +24,7 @@ async function leaveAndPurgeClosed(key, guild, purge) {
     await leaveServer(guild);
   } catch (err) {
     log.error('blocked-servers', `could not leave the blocked server ${key}:`, err);
-    return;
+    return 'leave_failed';
   }
   log.info('blocked-servers', `Left the blocked server ${key}`);
   // Something may have been written between the join and now.
@@ -31,16 +32,18 @@ async function leaveAndPurgeClosed(key, guild, purge) {
     await purge(key, guild);
   } catch (err) {
     log.error('blocked-servers', `could not purge the blocked server ${key}:`, err);
+    return 'purge_failed';
   }
+  return 'left';
 }
 
 /**
  * Call for every join, before anything is done with it. Answers null for a server that is not blocked, so
- * the caller carries on in the same tick; otherwise the (never rejecting) departure.
+ * the caller carries on in the same tick; otherwise the (never rejecting) departure and how it went.
  * @param {string} key  the guild key
  * @param {any} guild
  * @param {{ purge?: typeof purgeGuild }} [opts]
- * @returns {Promise<void> | null}
+ * @returns {Promise<'left' | 'leave_failed' | 'purge_failed' | undefined> | null}
  */
 export function refuseBlockedServer(key, guild, { purge = purgeGuild } = {}) {
   if (!isBlockedServer(key)) {

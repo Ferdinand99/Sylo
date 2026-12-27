@@ -93,6 +93,11 @@ function memberOf(key) {
 }
 
 const refused = (error) => answer(502, { error, code: 'leave_failed' });
+const purgeFailed = () =>
+  answer(500, {
+    error: 'Sylo left the server, but deleting its stored data failed. The log has the details.',
+    code: 'purge_failed',
+  });
 
 /** Block (if asked), leave and purge one membership. */
 async function depart(req, key, guild, name, block) {
@@ -125,10 +130,7 @@ async function depart(req, key, guild, name, block) {
       await purgeGuild(key, guild);
     } catch (err) {
       log.error('servers', `left ${key}, but could not purge it:`, err);
-      result = answer(500, {
-        error: 'Sylo left the server, but deleting its stored data failed. The log has the details.',
-        code: 'purge_failed',
-      });
+      result = purgeFailed();
     }
     return { ...result, departed: { ...result, name, platform } };
   } finally {
@@ -143,12 +145,15 @@ async function blockDeparted(req, key, { name, platform }) {
     if (!(await blockServer(req, key, name, platform))) return null;
     await audit(req, 'servers:block', `blocked ${name} (${key})`);
     // It may have come back while the block was being stored, too early for the join to be refused.
-    const back = memberOf(key);
-    if (back) await refuseBlockedServer(key, back);
-    if (!memberOf(key)) return null;
-    return refused(
-      'The server is blocked, but it added the bot again and the platform did not let Sylo leave.'
-    );
+    for (let back = memberOf(key); back; back = memberOf(key)) {
+      const outcome = await refuseBlockedServer(key, back);
+      if (outcome === 'purge_failed') return purgeFailed();
+      if (outcome !== 'left')
+        return refused(
+          'The server is blocked, but it added the bot again and the platform did not let Sylo leave.'
+        );
+    }
+    return null;
   } finally {
     open();
   }

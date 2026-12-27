@@ -317,6 +317,42 @@ test('a bot that comes back while a late block is stored leaves', async () => {
   await removeBlockedServer(key);
 });
 
+test('a late block follows every membership, and says when the second clean-up fails', async () => {
+  const { key } = addServer('Again');
+  const op = await sharedOperator(1);
+  const release = holdPurge(key);
+  const plain = leave(op, key, 'Again');
+  await settle();
+  const blocking = leave(op, key, 'Again', true);
+  await settle();
+  const { cache } = discord.guilds;
+  const back = [];
+  const answer = () => {
+    if (back.length === 1) back.push(addServer('Again', { answer }, key).guild);
+    else db.exec('ALTER TABLE polls RENAME TO polls_away');
+  };
+  cache.get = (id) => {
+    if (id === key && !back.length && isBlockedServer(key))
+      back.push(addServer('Again', { answer }, key).guild);
+    return Map.prototype.get.call(cache, id);
+  };
+  try {
+    release();
+    assert.equal((await plain).status, 200);
+    const res = await blocking;
+    assert.equal(res.status, 500);
+    assert.equal((await res.json()).code, 'purge_failed');
+  } finally {
+    delete cache.get;
+    db.exec('ALTER TABLE polls_away RENAME TO polls');
+  }
+  assert.deepEqual(
+    back.map((g) => g.left.length),
+    [1, 1]
+  );
+  await removeBlockedServer(key);
+});
+
 test('a late block says so when the bot is back and cannot leave', async () => {
   const { key } = addServer('Stuck');
   const op = await sharedOperator(1);

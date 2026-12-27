@@ -18,6 +18,7 @@ import { withoutEveryone } from '../../db/guildSettings.js';
  * @returns {Promise<import('./access.js').AccessLevel | null>}
  */
 export async function accountTicketAccess(account, guildId, options) {
+  if (isOffLimits(guildId)) return null;
   const level = await lookUpTicketAccess(account, guildId, options);
   // It may have closed while the settings or the member were read.
   return isOffLimits(guildId) ? null : level;
