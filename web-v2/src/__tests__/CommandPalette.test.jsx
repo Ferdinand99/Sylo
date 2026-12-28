@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import CommandPalette, { isApplePlatform, isPaletteShortcut } from '../components/CommandPalette.jsx';
 
 vi.mock('../OverviewContext.jsx', () => ({ useOverview: vi.fn() }));
-vi.mock('../useOperator.js', () => ({ useOperator: vi.fn() }));
+vi.mock('../useOperator.js', () => ({ useOperator: vi.fn(), useOpenMode: vi.fn() }));
 vi.mock('../api.js', () => ({ searchMembers: vi.fn(), searchInbox: vi.fn() }));
 vi.mock('../moduleForms/index.js', () => ({
   v2Href: (card, guildId) => `/guilds/${guildId}/m/${card.id}`,

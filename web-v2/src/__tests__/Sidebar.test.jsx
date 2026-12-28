@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import Sidebar from '../components/Sidebar.jsx';
 
 vi.mock('../OverviewContext.jsx', () => ({ useOverview: vi.fn() }));
-vi.mock('../useOperator.js', () => ({ useOperator: vi.fn() }));
+vi.mock('../useOperator.js', () => ({ useOperator: vi.fn(), useOpenMode: vi.fn() }));
 vi.mock('../moduleForms/index.js', () => ({
   v2Href: (card, guildId) => `/guilds/${guildId}/m/${card.id}`,
 }));

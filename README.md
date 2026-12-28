@@ -272,6 +272,8 @@ endpoints, tokens and permissions: [docs/mobile-app.md](docs/mobile-app.md).
   only dashboard since 5.0. Old dashboard links open the matching page in it. It covers every module, the builders for embeds, reaction
   roles, custom commands and the welcome channel, tickets, moderation, appeals,
   insights and the operator pages. The command list and the roadmap are public.
+- **Servers (operators).** See which servers the bot is in, leave one and delete its data, or block it
+  ([details](docs/self-hosting.md#servers-your-bot-is-in)).
 - **Public pages.** Shareable leaderboards (`/leaderboard/:id`, `/lb/:slug`),
   member verification (`/verify`) and ban appeals (`/appeal`). These pages are
   server-rendered and use no JavaScript framework.

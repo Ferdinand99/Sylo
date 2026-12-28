@@ -15,6 +15,7 @@ import { getGuildModule } from '../db/modules.js';
 import { syncAdminSnapshot, syncNewOwner } from './lib/adminSnapshot.js';
 import { noteGuildJoin } from './lib/guildJoins.js';
 import { restoreOldRoles } from '../platform/compat.js';
+import { leaveBlockedServers, refuseBlockedServer } from './lib/blockedServers.js';
 
 const keyOf = (rawGuildId) => (rawGuildId ? makePlatformGuildId('fluxer', rawGuildId) : null);
 
@@ -160,16 +161,24 @@ export function registerFluxerModuleEvents(
   on('inviteCreate', (invite) => send('inviteCreate', invite.guildSnapshot?.id, invite));
   on('inviteDelete', (payload) => send('inviteDelete', payload.guildId, payload));
   on('guildCreate', (guild) => {
+    // A blocked server is left instead (see lib/blockedServers.js); nothing is noted or dispatched.
+    const refused = refuseBlockedServer(keyOf(guild.id), guild, { purge });
+    if (refused) return refused;
     // The dashboard looks for the new server on the lists of the people who run it (src/web/lib/guildListRefresh.js).
     noteGuildJoin('fluxer', keyOf(guild.id), guild, { ready: client.isReady?.() !== false });
     return send('guildCreate', guild.id, guild);
   });
+  // Blocked servers that added the bot while it was offline, or that were unavailable when it connected.
+  on('guildAvailable', (guild) => refuseBlockedServer(keyOf(guild.id), guild, { purge }) ?? undefined);
+  on('ready', () =>
+    leaveBlockedServers(client.guilds?.cache?.values() ?? [], (guild) => keyOf(guild.id), { purge })
+  );
   on('guildDelete', async (guild) => {
     // Also fires when a guild merely becomes unavailable; don't wipe data then.
     if (guild.available === false) return;
     const key = keyOf(guild.id);
     snapshots.forgetGuild(guild.id);
-    await purge(key);
+    await purge(key, guild);
     log.info('fluxer', `Left guild ${key} (${guild.name ?? 'unknown'}) — purged stored data`);
   });
 

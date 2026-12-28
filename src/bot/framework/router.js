@@ -17,6 +17,7 @@ import { guildKeyOf, platformOfClient } from '../../platform/platformOf.js';
 import { hasActiveQuestionnaire } from '../lib/dmQuestionnaire.js';
 import { log } from '../../lib/log.js';
 import { inc } from '../../lib/metrics.js';
+import { isClosedServer } from '../../lib/closedServers.js';
 
 const NO_ARGS = { subcommand: null, values: {} };
 
@@ -95,6 +96,9 @@ export async function handleMessage(
   { commands, prefix: defaultPrefix, botId = message.client?.user?.id }
 ) {
   if (message.author?.bot || typeof message.content !== 'string') return;
+  // Nothing is answered for a server Sylo is leaving or has blocked.
+  const key = guildKeyOf(message);
+  if (key && isClosedServer(key)) return;
   // A DM written in the middle of a DM questionnaire is an answer, even when it looks like a command.
   if (!message.guild && hasActiveQuestionnaire(platformOfClient(message.client), message.author?.id)) return;
   const prefix = await prefixFor(message, defaultPrefix);

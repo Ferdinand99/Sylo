@@ -15,6 +15,7 @@ import cookieSession from 'cookie-session';
 import { config } from '../../config.js';
 import { splitPlatformGuildId } from '../../lib/platformId.js';
 import { allGuildKeys, guildByKey, guildKey, platformOfGuild } from '../../platform/platformOf.js';
+import { hasLeft } from '../../platform/leaveServer.js';
 import { BUILD } from '../../bot/lib/buildInfo.js';
 import { getBotMasterRoles } from '../../db/guildSettings.js';
 import {
@@ -180,16 +181,19 @@ export function manageableGuilds(req) {
  * @returns {Array<{ id: string, name: string, icon: string|null, platform: 'discord'|'fluxer' }>}
  */
 export function guildEntries(keys) {
-  return [...keys]
-    .map((key) => guildByKey(key))
-    .filter(Boolean)
-    .map((g) => ({
-      id: guildKey(g),
-      name: g.name,
-      icon: g.iconURL({ size: 32 }),
-      platform: platformOfGuild(g),
-    }))
-    .sort((a, b) => a.name.localeCompare(b.name));
+  return (
+    [...keys]
+      .map((key) => guildByKey(key))
+      // A server Sylo has just left stays cached until the platform says it is gone.
+      .filter((g) => g && !hasLeft(g))
+      .map((g) => ({
+        id: guildKey(g),
+        name: g.name,
+        icon: g.iconURL({ size: 32 }),
+        platform: platformOfGuild(g),
+      }))
+      .sort((a, b) => a.name.localeCompare(b.name))
+  );
 }
 
 // --- login redirects -----------------------------------------------------------------

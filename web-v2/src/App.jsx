@@ -20,6 +20,7 @@ const Personalizer = lazy(() => import('./pages/Personalizer.jsx'));
 const Account = lazy(() => import('./pages/Account.jsx'));
 const Health = lazy(() => import('./pages/Health.jsx'));
 const Stats = lazy(() => import('./pages/Stats.jsx'));
+const Servers = lazy(() => import('./pages/Servers.jsx'));
 const CommandList = lazy(() => import('./pages/CommandList.jsx'));
 const Roadmap = lazy(() => import('./pages/Roadmap.jsx'));
 const RoadmapAdmin = lazy(() => import('./pages/RoadmapAdmin.jsx'));
@@ -105,6 +106,7 @@ export const appRoutes = (
         <Route path="roadmap/admin" element={<RoadmapAdmin />} />
         <Route path="health" element={<Health />} />
         <Route path="stats" element={<Stats />} />
+        <Route path="servers" element={<Servers />} />
         <Route path="*" element={<NotFound />} />
       </Route>
     </Route>

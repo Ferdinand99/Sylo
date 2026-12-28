@@ -6,7 +6,7 @@ import { config } from '../../config.js';
 import { splitPlatformGuildId } from '../../lib/platformId.js';
 import { identityFor } from '../lib/accountAuth.js';
 import { fetchMemberFromGuild } from './auth.js';
-import { accountGuildAccessDetail, atLeast, checksLive, refreshStaleMember } from './access.js';
+import { accountGuildAccessDetail, atLeast, checksLive, isOffLimits, refreshStaleMember } from './access.js';
 import { getGuildModule } from '../../db/modules.js';
 import { withoutEveryone } from '../../db/guildSettings.js';
 
@@ -17,7 +17,14 @@ import { withoutEveryone } from '../../db/guildSettings.js';
  * token's sign-in snapshot of guilds is never refreshed and must not outlast lost rights.
  * @returns {Promise<import('./access.js').AccessLevel | null>}
  */
-export async function accountTicketAccess(
+export async function accountTicketAccess(account, guildId, options) {
+  if (isOffLimits(guildId)) return null;
+  const level = await lookUpTicketAccess(account, guildId, options);
+  // It may have closed while the settings or the member were read.
+  return isOffLimits(guildId) ? null : level;
+}
+
+async function lookUpTicketAccess(
   account,
   guildId,
   { live, fetchMember = fetchMemberFromGuild, write = false }
@@ -66,9 +73,9 @@ export async function accountMaySeeTickets(account, guildId, options) {
  * @returns {Promise<import('./access.js').AccessLevel | 'login' | null>}
  */
 export async function ticketAccessLevel(req) {
-  if (!config.authEnabled) return 'edit';
-  if (!req.account) return 'login';
   const key = req.params.guildId;
+  if (!config.authEnabled) return isOffLimits(key) ? null : 'edit';
+  if (!req.account) return 'login';
   return accountTicketAccess(req.account, key, {
     live: checksLive(req, key),
     write: req.method !== 'GET' && req.method !== 'HEAD',

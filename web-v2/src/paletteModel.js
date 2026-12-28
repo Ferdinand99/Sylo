@@ -71,10 +71,10 @@ const ALIASES = { tickets: 'modmail' };
  * module that is switched off: the person may be looking for where to switch it on), and the other servers.
  * An item is `{ key, group, label, hint, href, icon, keywords }`; `href` is relative to the dashboard base.
  * In the focused moderator view (`focused`) it lists only what that view's sidebar shows, and no module pages.
- * @param {{ guildId: string|null, data: object|null, operator: boolean, focused?: boolean, guilds?: Array<{id: string, name: string}> }} src
+ * @param {{ guildId: string|null, data: object|null, operator: boolean, openMode?: boolean, focused?: boolean, guilds?: Array<{id: string, name: string}> }} src
  */
-export function paletteItems({ guildId, data, operator, guilds = [], focused = false }) {
-  const nav = navModel({ guildId, data, operator, focused });
+export function paletteItems({ guildId, data, operator, openMode = false, guilds = [], focused = false }) {
+  const nav = navModel({ guildId, data, operator, openMode, focused });
   const items = [];
   const seen = new Set();
   const add = (item) => {

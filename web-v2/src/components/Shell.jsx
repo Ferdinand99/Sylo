@@ -1,7 +1,7 @@
 import { Suspense, useEffect, useRef, useState } from 'react';
 import { Link, Outlet, ScrollRestoration, useLocation, useParams } from 'react-router-dom';
 import { getGuilds, getPublicSession, refreshGuildList } from '../api.js';
-import { readLastGuildId, writeLastGuildId } from '../util.js';
+import { clearLastGuildId, readLastGuildId, writeLastGuildId } from '../util.js';
 import { isPublicPath } from '../publicRoutes.js';
 import { OverviewProvider } from '../OverviewContext.jsx';
 import { AccessBadge, AccessProvider } from '../access.jsx';
@@ -45,6 +45,12 @@ function SignedInShell() {
   // styles.css) — above it this is unused, the sidebar is always visible.
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   // The drawer hands focus back here when it closes (Sidebar.jsx).
+  // Only the newest reading of the server list counts, however late an older one answers.
+  const guildsSeq = useRef(0);
+  // A list that is on screen stays when a later reading fails; the first one has nothing to fall back on.
+  function guildsFailed(mine, error) {
+    if (guildsSeq.current === mine) setState((s) => (s.loading ? { loading: false, guilds: [], error } : s));
+  }
   const navToggleRef = useRef(null);
   const topbarRef = useRef(null);
   const [theme, toggleTheme] = useTheme();
@@ -66,15 +72,23 @@ function SignedInShell() {
   }, [paletteOpen]);
 
   useEffect(() => {
+    const mine = ++guildsSeq.current;
     getGuilds()
-      .then((guilds) => setState({ loading: false, guilds, error: null }))
-      .catch((error) => setState({ loading: false, guilds: [], error }));
+      .then((guilds) => guildsSeq.current === mine && setState({ loading: false, guilds, error: null }))
+      .catch((error) => guildsFailed(mine, error));
   }, []);
 
   // The switcher's "Refresh server list": the server looks again for servers the bot joined, then the list is read again.
   async function refreshGuilds() {
     await refreshGuildList();
-    setState({ loading: false, guilds: await getGuilds(), error: null });
+    const mine = ++guildsSeq.current;
+    try {
+      const guilds = await getGuilds();
+      if (guildsSeq.current === mine) setState({ loading: false, guilds, error: null });
+    } catch (error) {
+      guildsFailed(mine, error);
+      throw error;
+    }
   }
 
   useEffect(() => {
@@ -96,6 +110,18 @@ function SignedInShell() {
   function selectGuild(id) {
     setLastGuildId(id);
     writeLastGuildId(id);
+  }
+
+  // The bot has left a server (the Servers page): it goes out of the switcher at once, the selection does
+  // not stay on it, and the list is read again.
+  function forgetGuild(id) {
+    const mine = ++guildsSeq.current;
+    setState((s) => ({ ...s, guilds: s.guilds.filter((g) => g.id !== id) }));
+    setLastGuildId((current) => (current === id ? null : current));
+    if (readLastGuildId() === id) clearLastGuildId();
+    getGuilds()
+      .then((guilds) => guildsSeq.current === mine && setState({ loading: false, guilds, error: null }))
+      .catch((error) => guildsFailed(mine, error));
   }
 
   const { guilds, loading, error } = state;
@@ -158,7 +184,7 @@ function SignedInShell() {
               <main className="v2-page">
                 <Announcement />
                 <Suspense fallback={<p className="v2-state">Loading…</p>}>
-                  <Outlet context={{ guilds, guildsLoading: loading, guildsError: error }} />
+                  <Outlet context={{ guilds, guildsLoading: loading, guildsError: error, forgetGuild }} />
                 </Suspense>
               </main>
             </div>

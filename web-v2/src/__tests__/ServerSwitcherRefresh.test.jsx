@@ -53,6 +53,27 @@ describe('"Refresh server list" in the server switcher', () => {
     expect(screen.getByText('Server list refreshed.')).toBeTruthy();
   });
 
+  it('does not load for ever when a refresh overtakes the first reading and fails', async () => {
+    let answerFirst;
+    getGuilds
+      .mockReturnValueOnce(new Promise((resolve) => (answerFirst = resolve)))
+      .mockRejectedValue(new Error('Broken'));
+    const router = createMemoryRouter(
+      [{ element: <Shell />, children: [{ path: '/', element: <GuildPicker /> }] }],
+      { initialEntries: ['/'] }
+    );
+    await act(async () => {
+      render(<RouterProvider router={router} />);
+    });
+    expect(screen.getAllByText(/Loading/).length).toBeGreaterThan(0);
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Refresh server list' }));
+    });
+    expect(screen.queryByText(/Loading/)).toBeNull();
+    await act(async () => answerFirst([HOME]));
+    expect(screen.queryByText(/Loading/)).toBeNull();
+  });
+
   it('shows why when the server refuses (the 30 second limit) and keeps the list', async () => {
     refreshGuildList.mockRejectedValue(new Error('The server list was just refreshed. Wait a few seconds.'));
     render(

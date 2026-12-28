@@ -12,6 +12,7 @@ import { startBackupSchedule } from './db/backup.js';
 import { checkDatabaseRole } from './db/dbRole.js';
 import { startRetentionSchedule } from './db/retention.js';
 import { startBot } from './bot/index.js';
+import { loadBlockedServers } from './db/blockedServers.js';
 import { startFluxerBot } from './bot/fluxerBot.js';
 import { startSchedules, stopSchedules } from './modules/schedule.js';
 import { startWeb } from './web/server.js';
@@ -108,6 +109,8 @@ async function main() {
   warnIfDataFolderIsNotAVolume();
   // Postgres: one warning when the database role is stronger than Sylo needs (see db/dbRole.js).
   await checkDatabaseRole(log);
+  // Before any platform connects, so a blocked server is known from its first event.
+  await loadBlockedServers();
   // Every configured platform starts in parallel; one that is not configured is never loaded.
   await Promise.all([config.discordEnabled && startBot(), config.fluxerEnabled && startFluxerBot()]);
   httpServer = await startWeb(config.webPort);

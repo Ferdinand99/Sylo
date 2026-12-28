@@ -659,3 +659,10 @@ export const getMemberData = (guildId, user) =>
   apiFetch(`/api/v2/guilds/${gid(guildId)}/member-data?user=${encodeURIComponent(user ?? '')}`);
 export const forgetMemberData = (guildId, userId, reason) =>
   postJson(`/api/v2/guilds/${gid(guildId)}/member-data/forget`, { userId, reason, confirm: true });
+
+// The bot owner's list of the servers the bot is in (operators only).
+export const getOwnerServers = () => apiFetch('/api/v2/servers');
+export const leaveServer = (key, { confirmName, block }) =>
+  postJson(`/api/v2/servers/${encodeURIComponent(key)}/leave`, { confirmName, block });
+export const unblockServer = (key) =>
+  postJson(`/api/v2/servers/blocked/${encodeURIComponent(key)}/remove`, {});
