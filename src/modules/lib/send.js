@@ -41,20 +41,25 @@ export async function channelAccess(guildId, channelId) {
   }
 }
 
+/** Keep the send error for callers that need to diagnose a failed post. Never log the raw error. */
+export async function postToChannelResult(guildId, channelId, payload) {
+  const channel = await usableChannel(guildId, channelId);
+  if (!channel) return { message: null, error: null };
+  try {
+    const msg = await channel.send(payload);
+    return { message: { channelId, messageId: msg.id }, error: null };
+  } catch (error) {
+    return { message: null, error };
+  }
+}
+
 /**
  * Send to a channel and return a reference to the message, or null on any
  * failure (missing channel, no permission, …). Never throws.
  * @returns {Promise<{ channelId: string, messageId: string } | null>}
  */
 export async function postToChannel(guildId, channelId, payload) {
-  const channel = await usableChannel(guildId, channelId);
-  if (!channel) return null;
-  try {
-    const msg = await channel.send(payload);
-    return { channelId, messageId: msg.id };
-  } catch {
-    return null;
-  }
+  return (await postToChannelResult(guildId, channelId, payload)).message;
 }
 
 /**

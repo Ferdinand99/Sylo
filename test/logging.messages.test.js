@@ -3,6 +3,10 @@
 import './helpers/tmpDb.js';
 import test, { afterEach, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
+import { once } from 'node:events';
+import { createServer } from 'node:http';
+import { ChannelType, Client, PermissionFlagsBits } from 'discord.js';
+import { log as appLog } from '../src/lib/log.js';
 import { runtime } from '../src/runtime.js';
 import { dispatch } from '../src/modules/dispatch.js';
 import { setGuildModule } from '../src/db/modules.js';
@@ -131,6 +135,128 @@ test('delete, a message that was not cached says so', async () => {
   assert.match(sent[0].embeds[0].data.description, /by unknown/);
 });
 
+function useDiscordClient(t, rest) {
+  const client = new Client({ intents: [], rest });
+  t.after(() => client.destroy());
+  client.rest.setToken('test');
+  const bot = { id: '910000000000000453', username: 'bot', discriminator: '0', bot: true };
+  client.user = bot;
+  client.guilds._add({
+    id: GID,
+    name: 'Server',
+    roles: [{ id: GID, name: '@everyone', permissions: String(PermissionFlagsBits.Administrator) }],
+    members: [{ user: bot, roles: [] }],
+    channels: [{ id: LOG_CH, guild_id: GID, type: ChannelType.GuildText, name: 'log' }],
+  });
+  runtime.clients.discord = client;
+  return client;
+}
+
+// Exercise discord.js's channel, payload and REST code. Only the transport is replaced.
+async function sendThroughDiscord(t, rejectUpload) {
+  const requests = [];
+  useDiscordClient(t, {
+    makeRequest: async (url, { method, body }) => {
+      requests.push({ path: new URL(url).pathname, method, body });
+      if (rejectUpload && body instanceof FormData) {
+        return Response.json({ code: 50035, message: 'Invalid Form Body: private detail' }, { status: 400 });
+      }
+      return Response.json({ id: '910000000000000452', channel_id: LOG_CH });
+    },
+  });
+
+  const pngBody = Buffer.from(
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=',
+    'base64'
+  );
+  const gifBody = Buffer.from('R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==', 'base64');
+  const first = att('a1', 'cat.png', 'image/png', pngBody.length);
+  const second = att('a2', 'cat.gif', 'image/gif', gifBody.length);
+  const msg = message({ attachments: withFiles(first, second) });
+  const ok = await logDeletedMessage(msg, { ...CONFIG, attachDeletedImages: true }, GID, {
+    download: async (url) => ({ status: 200, body: url === first.url ? pngBody : gifBody }),
+  });
+  assert.equal(ok, true);
+  const upload = requests[0];
+  assert.equal(upload.method, 'POST');
+  assert.equal(upload.path, `/api/v10/channels/${LOG_CH}/messages`);
+  const form = await new Response(upload.body).formData();
+  for (const [i, bytes] of [pngBody, gifBody].entries()) {
+    const file = form.get(`files[${i}]`);
+    const ext = i === 0 ? 'png' : 'gif';
+    assert.equal(file.name, `deleted-image-${i + 1}.${ext}`);
+    assert.equal(file.type, `image/${ext}`);
+    assert.deepEqual(Buffer.from(await file.arrayBuffer()), bytes);
+  }
+  const payload = JSON.parse(form.get('payload_json'));
+  assert.deepEqual(payload.attachments, [{ id: '0' }, { id: '1' }]);
+  assert.match(payload.embeds[0].fields.at(-1).value, /Attached below: 2 images/);
+  return requests;
+}
+
+test('discord.js builds one multipart request for the log entry and both images', async (t) => {
+  const requests = await sendThroughDiscord(t, false);
+  assert.equal(requests.length, 1);
+});
+
+test('a rejected Discord upload reports its status and code in the log and the fallback entry', async (t) => {
+  const warn = t.mock.method(appLog, 'warn', () => {});
+  const requests = await sendThroughDiscord(t, true);
+  assert.equal(requests.length, 2);
+  const fallback = JSON.parse(requests[1].body);
+  assert.equal(fallback.attachments, undefined);
+  const note = fallback.embeds[0].fields.at(-1).value;
+  assert.match(note, /HTTP 400, code 50035/);
+  assert.doesNotMatch(note, /Attached below/);
+  assert.equal(warn.mock.callCount(), 1);
+  assert.match(warn.mock.calls[0].arguments.join(' '), /HTTP 400, code 50035/);
+  assert.doesNotMatch(JSON.stringify([note, warn.mock.calls[0].arguments]), /private detail|cat\.png/);
+});
+
+test('a silent HTTP receiver makes discord.js time out and Sylo explains the missing files', async (t) => {
+  const warn = t.mock.method(appLog, 'warn', () => {});
+  let attempts = 0;
+  let fallback;
+  const server = createServer(async (req, res) => {
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    if (req.headers['content-type'].startsWith('multipart/form-data')) {
+      attempts++;
+      // Let the real REST timer expire after the upload. The receiver never replies.
+      t.mock.timers.tick(client.rest.options.timeout);
+      return;
+    }
+    fallback = JSON.parse(Buffer.concat(chunks));
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ id: '910000000000000452', channel_id: LOG_CH }));
+  });
+  server.listen(0, 'localhost');
+  await once(server, 'listening');
+  t.after(() => {
+    server.close();
+    server.closeAllConnections();
+  });
+  const { address, family, port } = server.address();
+  const host = family === 'IPv6' ? `[${address}]` : address;
+  const client = useDiscordClient(t, { api: `http://${host}:${port}` });
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+
+  const msg = message({ attachments: withFiles(att('a1', 'cat.png', 'image/png', 100)) });
+  const ok = await logDeletedMessage(msg, { ...CONFIG, attachDeletedImages: true }, GID, {
+    download: async () => png(100),
+  });
+  assert.equal(ok, true);
+  assert.equal(attempts, client.rest.options.retries + 1);
+  assert.equal(fallback.attachments, undefined);
+  const note = fallback.embeds[0].fields.at(-1).value;
+  assert.equal(warn.mock.callCount(), 1);
+  const warning = warn.mock.calls[0].arguments.join(' ');
+  for (const text of [note, warning]) {
+    assert.match(text, /request timed out/);
+    assert.doesNotMatch(text, /code 20/);
+  }
+});
+
 test('option on: a copy of the image goes with the entry', async () => {
   const msg = message({ attachments: withFiles(att('a1', 'cat.png', 'image/png', 100)) });
   await logDeletedMessage(msg, { ...CONFIG, attachDeletedImages: true }, GID, {
@@ -204,10 +330,32 @@ test('option on, the channel refuses the files for some reason: the entry is pos
   });
   assert.equal(sent.length, 1);
   assert.equal(sent[0].files, undefined);
-  assert.match(field(sent[0], 'Image copies').value, /did not accept the files/);
+  assert.match(field(sent[0], 'Image copies').value, /could not send the files/);
   assert.ok(!field(sent[0], 'Image copies').value.includes('Attached below'));
 });
 
+for (const [cause, expected] of [
+  [{ statusCode: 413 }, 'HTTP 413'],
+  [{ code: 'ECONNRESET' }, 'ECONNRESET'],
+]) {
+  test(`a failed send reports ${expected} without exposing the error text`, async (t) => {
+    const warn = t.mock.method(appLog, 'warn', () => {});
+    const channel = runtime.clients.discord.guilds.cache.get(GID).channels.cache.get(LOG_CH);
+    const send = channel.send;
+    channel.send = async (payload) => {
+      if (payload.files) throw new TypeError('private detail', { cause });
+      return send(payload);
+    };
+    const msg = message({ attachments: withFiles(att('a1', 'cat.png', 'image/png', 100)) });
+    await logDeletedMessage(msg, { ...CONFIG, attachDeletedImages: true }, GID, {
+      download: async () => png(100),
+    });
+    const note = field(sent[0], 'Image copies').value;
+    assert.ok(note.includes(expected));
+    assert.ok(warn.mock.calls[0].arguments.join(' ').includes(expected));
+    assert.doesNotMatch(JSON.stringify([note, warn.mock.calls[0].arguments]), /private detail/);
+  });
+}
 test('option on, no Attach Files permission: nothing is downloaded and the entry says why', async () => {
   allowAttach = false;
   let downloads = 0;
