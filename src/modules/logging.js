@@ -5,7 +5,8 @@
 //     messageEdit, messageBulkDelete, roleCreateDelete, channelCreateDelete } }
 import { EmbedBuilder, AuditLogEvent } from 'discord.js';
 import { on } from './dispatch.js';
-import { sendToChannel, channelAccess } from './lib/send.js';
+import { sendToChannel, channelAccess, postToChannelResult } from './lib/send.js';
+import { causeCode, isNetworkError } from './lib/pollErrors.js';
 import { log as appLog } from '../lib/log.js';
 import { config as appConfig } from '../config.js';
 import { splitPlatformGuildId } from '../lib/platformId.js';
@@ -60,8 +61,12 @@ export function normaliseLoggingConfig(input, prev) {
   };
 }
 
-function log(guildId, config, embed, extra = {}) {
-  return sendToChannel(guildId, config.channel, { embeds: [embed.setTimestamp(Date.now())], ...extra });
+function logPayload(embed, extra = {}) {
+  return { embeds: [embed.setTimestamp(Date.now())], ...extra };
+}
+
+function log(guildId, config, embed) {
+  return sendToChannel(guildId, config.channel, logPayload(embed));
 }
 
 function base(color, title) {
@@ -176,6 +181,27 @@ on('logging', 'guildMemberUpdate', ({ old: o, new: n }, config, guildId) => {
 
 // --- message events ----------------------------------------------------
 
+// Discord errors can include the entire request. Only show numeric API details and known network codes.
+function imageSendFailure(error) {
+  if (!error) return 'log channel unavailable';
+  const details = [];
+  const status = error.status ?? error.statusCode ?? error.cause?.status ?? error.cause?.statusCode;
+  if (Number.isInteger(status) && status >= 100 && status <= 599) details.push(`HTTP ${status}`);
+  const code = error.code ?? error.cause?.code;
+  if (Number.isSafeInteger(code) && code >= 0) details.push(`code ${code}`);
+  if (details.length) return details.join(', ');
+  if (isNetworkError(error)) {
+    const network = causeCode(error);
+    if (
+      ['ECONNRESET', 'ECONNREFUSED', 'ETIMEDOUT', 'ENOTFOUND', 'AbortError', 'TimeoutError'].includes(network)
+    ) {
+      return network;
+    }
+    return 'network error';
+  }
+  return 'send failed';
+}
+
 /**
  * Post the log entry for a deleted message: its text, and what it carried besides (attachments, stickers,
  * embeds). With the "attach a copy of deleted images" option on, the images are fetched first (see
@@ -225,19 +251,21 @@ export async function logDeletedMessage(message, config, guildId, opts = {}) {
     }
   }
 
-  const sent = await log(guildId, config, build(notes), files.length ? { files } : {});
-  // The channel refused the files (whatever the reason): the entry is still worth more without them.
-  if (!sent && files.length) {
-    return log(
-      guildId,
-      config,
-      build([
-        ...notes.filter((n) => !n.startsWith('Attached')),
-        'Not attached: the log channel did not accept the files.',
-      ])
-    );
-  }
-  return sent;
+  if (!files.length) return log(guildId, config, build(notes));
+  const result = await postToChannelResult(guildId, config.channel, logPayload(build(notes), { files }));
+  if (result.message) return true;
+
+  // Keep the reason visible even when the other notes fill the field.
+  const reason = imageSendFailure(result.error);
+  appLog.warn('logging', `sending deleted images failed (${reason})`);
+  return log(
+    guildId,
+    config,
+    build([
+      `Not attached: Sylo could not send the files (${reason}).`,
+      ...notes.filter((n) => !n.startsWith('Attached')),
+    ])
+  );
 }
 
 on('logging', 'messageDelete', (message, config, guildId) => {
