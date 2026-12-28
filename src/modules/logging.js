@@ -184,6 +184,11 @@ on('logging', 'guildMemberUpdate', ({ old: o, new: n }, config, guildId) => {
 // Discord errors can include the entire request. Only show numeric API details and known network codes.
 function imageSendFailure(error) {
   if (!error) return 'log channel unavailable';
+  // The REST client aborts a send when its timer expires. DOMException codes are local to Node.
+  const failure = error.cause instanceof DOMException ? error.cause : error;
+  if (failure.name === 'AbortError' || failure.name === 'TimeoutError') return 'request timed out';
+  if (failure instanceof DOMException)
+    return failure.name === 'NetworkError' ? 'network error' : 'send failed';
   const details = [];
   const status = error.status ?? error.statusCode ?? error.cause?.status ?? error.cause?.statusCode;
   if (Number.isInteger(status) && status >= 100 && status <= 599) details.push(`HTTP ${status}`);
@@ -193,10 +198,13 @@ function imageSendFailure(error) {
   if (isNetworkError(error)) {
     const network = causeCode(error);
     if (
-      ['ECONNRESET', 'ECONNREFUSED', 'ETIMEDOUT', 'ENOTFOUND', 'AbortError', 'TimeoutError'].includes(network)
+      ['ETIMEDOUT', 'UND_ERR_CONNECT_TIMEOUT', 'UND_ERR_HEADERS_TIMEOUT', 'UND_ERR_BODY_TIMEOUT'].includes(
+        network
+      )
     ) {
-      return network;
+      return 'request timed out';
     }
+    if (['ECONNRESET', 'ECONNREFUSED', 'ENOTFOUND'].includes(network)) return network;
     return 'network error';
   }
   return 'send failed';
