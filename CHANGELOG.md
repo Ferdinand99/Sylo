@@ -1,5 +1,12 @@
 # Changelog
 
+## [5.5.0](https://github.com/Ferdinand99/Sylo/compare/v5.4.1...v5.5.0) (2026-12-28)
+
+
+### Features
+
+* **dashboard:** see, leave and block the servers your bot is in ([#458](https://github.com/Ferdinand99/Sylo/issues/458)) ([c01b9f1](https://github.com/Ferdinand99/Sylo/commit/c01b9f154a4ab563598a8a4402f0ccc0a86f1121))
+
 ## [5.4.1](https://github.com/Ferdinand99/Sylo/compare/v5.4.0...v5.4.1) (2026-12-13)
 
 
