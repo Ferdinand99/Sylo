@@ -11,6 +11,7 @@ import { registerCommands } from './registerCommands.js';
 import { resolveShardOptions } from './lib/shards.js';
 import { log } from '../lib/log.js';
 import { isStaleInteractionError } from '../lib/discordErrors.js';
+import { discordRest } from '../platform/discordRest.js';
 
 /** Build the gateway intent list from config. */
 function buildIntents() {
@@ -76,6 +77,7 @@ export async function loadEvents(client) {
  */
 export async function startBot() {
   const client = new Client({
+    rest: discordRest,
     intents: buildIntents(),
     // Internal sharding — every shard runs in this process, sharing one cache
     // and one DB connection. 'auto' stays at 1 shard until ~2,500+ guilds.
