@@ -1,5 +1,13 @@
 # Changelog
 
+## [5.5.1](https://github.com/Ferdinand99/Sylo/compare/v5.5.0...v5.5.1) (2026-12-29)
+
+
+### Bug Fixes
+
+* **discord:** send file uploads through the native multipart encoder ([#465](https://github.com/Ferdinand99/Sylo/issues/465)) ([ce35e64](https://github.com/Ferdinand99/Sylo/commit/ce35e64052160b22aad5b83510e4e56b571f0401)), closes [#462](https://github.com/Ferdinand99/Sylo/issues/462)
+* **logging:** explain failed uploads of deleted image copies ([#463](https://github.com/Ferdinand99/Sylo/issues/463)) ([8ca8cd2](https://github.com/Ferdinand99/Sylo/commit/8ca8cd265e5c594dade6fb069a57efcd3e1019f7)), closes [#462](https://github.com/Ferdinand99/Sylo/issues/462)
+
 ## [5.5.0](https://github.com/Ferdinand99/Sylo/compare/v5.4.1...v5.5.0) (2026-12-28)
 
 
