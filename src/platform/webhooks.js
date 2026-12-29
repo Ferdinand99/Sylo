@@ -12,6 +12,7 @@
 import { WebhookClient } from 'discord.js';
 import { splitPlatformGuildId } from '../lib/platformId.js';
 import { guildByKey } from './platformOf.js';
+import { discordRest } from './discordRest.js';
 
 /** No mention of anything: the copy shows names as text and pings nobody. */
 export const NO_MENTIONS = Object.freeze({ parse: [] });
@@ -51,7 +52,10 @@ export function forgetHook(hookId) {
 }
 
 async function discordHook(hook) {
-  return remember(`discord|${hook.id}`, () => new WebhookClient({ id: hook.id, token: hook.token }));
+  return remember(
+    `discord|${hook.id}`,
+    () => new WebhookClient({ id: hook.id, token: hook.token }, { rest: discordRest })
+  );
 }
 
 async function fluxerHook(guild, hook) {
