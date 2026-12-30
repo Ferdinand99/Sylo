@@ -37,11 +37,11 @@
     "@napi-rs/canvas": "^1.2.1",
     "better-sqlite3": "^13.2.0",
     "cookie-session": "^2.1.1",
-    "discord.js": "^14.28.0",
+    "discord.js": "^14.29.0",
     "dotenv": "^18.0.10",
     "ejs": "^7.0.2",
     "express": "^5.3.0",
-    "postgres": "^4.1.1",
+    "postgres": "^4.4.0",
     "undici": "8.14.1"
   },
   "devDependencies": {
